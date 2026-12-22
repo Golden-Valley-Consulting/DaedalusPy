@@ -1,0 +1,38 @@
+# ${name}
+
+Pipeline `${name}`: monta `${target_class}` (camada `${tier}`) a partir das fontes de `config.py`.
+
+| Arquivo | O que guarda |
+|---|---|
+| `base/` | A base do pipeline, um arquivo por tema (`config.py`: `PipelineConfig`, `Source`, `Target`; `step.py`: `ProcessStep`; `flow.py`: `FlowBuilder`): gerada pelo DaedalusPy, atualizada pelo `daedaluspy upgrade` |
+| `config.py` | `${prefix}Config(${client_names}, mask_key, logger)`: cada fonte num atributo (`self.pedidos = Source(...)`), o alvo em `self.target`, o logger e as mensagens de sucesso e de erro |
+| `steps.py` | Um `ProcessStep` por coisa que o pipeline faz; o step recebe no `__init__` a fonte que lê e registra as próprias métricas com `self.add_metric(...)` |
+| `flowbuilder.py` | `${prefix}Flow(config)`: a ordem dos steps |
+| `main.py` | `main(date_reference, ${client_names}, mask_key, logger)`: recebe tudo pronto de quem chama e devolve o `RunResult` |
+| `tests/` | Testes dos steps com `Entidade.fake()` |
+
+```bash
+daedaluspy check ${name}                    # plano numerado, sem dado nem credencial
+daedaluspy run ${name} --date 2026-12-18     # o CLI monta clientes, chave e logger; grava .daedaluspy/run_results.json
+daedaluspy create-step ${name} NomeDoStep    # novo step, já com teste
+daedaluspy test --unit ${name}               # testes dos steps (pytest)
+daedaluspy test ${name} --date 2026-12-18    # regras de ${target_class} no dado gravado
+```
+
+Em produção nada importa `daedaluspy`: com a lib `${lib}` instalada, o notebook ou o job monta o
+cliente do lake, a chave da máscara e o logger, e chama o `main`:
+
+```python
+${lake_imports}
+${runtime_imports}
+from ${name}.main import main
+
+${lake_build}
+${runtime_build}
+result = main("2026-12-18", ${client_args}, mask_key=mask_key, logger=logger)
+print(result.format())   # os steps, as métricas de cada um e o resumo
+result.summary           # RunSummary: total_steps, successful_steps, failed_steps, rows_read, rows_written, metrics
+```
+
+No fim de cada run o flow entrega ao `logger` o resumo (`success_message` ou `error_message` do
+config, com o `correlation_id` igual ao `invocation_id` do run_results.json). O e-mail sai só em erro.

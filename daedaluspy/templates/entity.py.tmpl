@@ -1,0 +1,28 @@
+from __future__ import annotations
+
+${imports}
+
+
+class ${classname}(BaseEntity):
+    """${description}
+
+    ${path_doc}
+    """
+
+    class Columns:
+${columns}
+
+    def __init__(${init_signature}):
+        """Configurações da entidade"""
+        self.data_layer = DataLayerOptions.${tier_upper}
+        self.path_prefix = "${path_prefix}"
+        self.filename = ${filename}
+        self.file_handler = HandlerFactory.get_file_handler("${extension}")
+        self.storage_provider = ${provider}
+        self.save_by = ${save_by}(${save_by_value})
+
+        # Contrato e governança
+        self.primary_key = ${primary_key}
+${domain_block}
+        self.version = 1
+${privacy_block}

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Reportar vulnerabilidade de segurança
+    url: https://github.com/Golden-Valley-Consulting/DaedalusPy/security/advisories/new
+    about: Use o reporte privado do GitHub. Não abra issue pública.

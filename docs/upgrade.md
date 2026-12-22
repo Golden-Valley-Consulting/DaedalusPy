@@ -1,0 +1,70 @@
+# Atualização
+
+O `daedaluspy upgrade` troca a base carimbada da lib e dos pipelines pela versão instalada.
+Entidades, domínios, finalidades, políticas, `config.py` e `steps.py` são seus e ficam como estão.
+
+## Passo a passo
+
+```console
+$ pip install -U daedaluspy
+$ daedaluspy upgrade --dry-run
+$ daedaluspy upgrade
+$ daedaluspy check
+$ daedaluspy test --unit
+```
+
+O `--dry-run` mostra o diff de cada arquivo sem gravar. Arquivo base editado à mão é recusado, e
+nada é gravado. Revise o diff e só então use `--force`, que descarta a sua edição.
+
+## Da 2.0 para a 2.1
+
+Leia a lista completa em "Como atualizar da 2.0", no [CHANGELOG](../CHANGELOG.md). O que mais
+afeta quem já tem dado gravado:
+
+### Regrave o dado mascarado
+
+O token da máscara mudou de formato. A 2.1 não aceita o token da 2.0: ela mascara de novo na
+leitura, e o join entre uma partição antiga e uma nova não casa. O `upgrade` não mexe no lake.
+
+```bash
+daedaluspy audit lake --date 2026-12-20
+daedaluspy backfill VendaCliente --dates 2026-12-17,2026-12-18
+daedaluspy audit lake --date 2026-12-20
+```
+
+O primeiro comando lista as partições antigas (`LAKE-07`). O segundo regrava as datas. No fim, o
+`LAKE-07` não deve mais aparecer.
+
+### Gere de novo os pipelines
+
+O pipeline da 2.0 não carrega na 2.1, porque tudo passou a chegar por parâmetro. Gere-o de novo com
+`create-pipeline` e `create-step`, e copie a regra de negócio de cada `execute`. A forma nova está em
+[Pipelines](pipeline_system.md).
+
+### Declare os donos
+
+Entidade sem dono não grava mais. Crie o domínio com [`create-domain`](cli.md#create-domain) e aponte-o
+em cada entidade. Veja [Dono da entidade](governance.md#dono-da-entidade).
+
+### Declare as leis de privacidade
+
+A LGPD deixou de ser fixa. O `upgrade` troca `LegalBasis.X` por `LGPD.X` nas finalidades. O resto é com você:
+
+1. Em `governance/organization.py`, declare `laws=(LGPD,)` em `Organization(...)`. Sem isso, o `check`
+   reprova toda entidade com dado pessoal (`PRIV-10`).
+2. Em cada `Recipient(...)`, declare `country=`. Não há mais país padrão.
+3. Nas entidades com `LegalHold`, troque `Art16.OBRIGACAO_LEGAL` por `LGPD.GUARDA_OBRIGACAO_LEGAL`. Os outros
+   motivos também passaram a começar com `LGPD.GUARDA_`.
+
+Os códigos `LGPD-01` a `LGPD-09` agora são `PRIV-01` a `PRIV-09`, e o comando `lgpd` se chama `privacy` (o nome
+antigo continua valendo). Veja [Leis de privacidade](privacy_laws.md).
+
+### Configure o cofre
+
+Em produção, a chave da máscara vem do cofre de `SECRETS_PROVIDER`. A variável `DATA_MASK_KEY` só
+vale em dev e CI.
+
+### Confira os pipelines arquivo a arquivo
+
+A saída agora se chama `<filename>_<timestamp UTC>.<ext>`. Toda entidade `SaveByFile` fora do raw
+precisa declarar `filename`. Veja [Pipeline arquivo a arquivo](file_by_file.md).

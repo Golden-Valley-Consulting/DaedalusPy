@@ -1,0 +1,3 @@
+# Ferramentas que constroem o pacote publicado no PyPI (python-publish.yml), em versão exata.
+build==1.6.1
+twine==7.0.0

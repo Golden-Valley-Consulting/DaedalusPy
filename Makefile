@@ -1,0 +1,83 @@
+# Makefile para DaedalusPy
+
+.PHONY: help install test test-cov test-fast lint format clean build integration-test demo-wheel
+
+help:
+	@echo "Comandos disponíveis:"
+	@echo "  install          - Instala o pacote em modo de desenvolvimento"
+	@echo "  test             - Executa todos os testes"
+	@echo "  test-cov         - Executa testes com cobertura"
+	@echo "  test-fast        - Executa testes rápidos (exclui testes lentos)"
+	@echo "  lint             - Executa ruff e mypy"
+	@echo "  format           - Aplica correções automáticas do ruff"
+	@echo "  clean            - Remove arquivos temporários"
+	@echo "  build            - Constrói o pacote"
+	@echo "  integration-test - Teste de integração completo"
+	@echo "  demo-wheel       - Demonstração da funcionalidade de wheel"
+
+install:
+	pip install -e .
+	pip install -r requirements-test.txt
+
+test:
+	pytest tests/ -v
+
+test-cov:
+	pytest tests/ -v --cov=daedaluspy --cov-report=html --cov-report=term-missing
+
+test-fast:
+	pytest tests/ -v -m "not slow"
+
+lint:
+	ruff check daedaluspy tests
+	mypy daedaluspy
+
+format:
+	ruff check --fix daedaluspy tests
+
+clean:
+	rm -rf build/
+	rm -rf dist/
+	rm -rf *.egg-info/
+	rm -rf .pytest_cache/
+	rm -rf .coverage
+	rm -rf htmlcov/
+	find . -type d -name __pycache__ -exec rm -rf {} +
+	find . -type f -name "*.pyc" -delete
+
+build: clean
+	python -m build
+
+# Publicação no PyPI: só via GitHub Release (Trusted Publishing). Veja CONTRIBUTING.md.
+
+# Comandos específicos para CI
+ci-install:
+	pip install --upgrade pip
+	pip install -e .
+	pip install -r requirements-test.txt
+
+ci-test:
+	pytest tests/ -v --tb=short --cov=daedaluspy --cov-report=xml
+
+# Teste de integração completo
+integration-test:
+	@echo "Executando teste de integração completo..."
+	mkdir -p temp_integration_test
+	cd temp_integration_test && \
+		python -m daedaluspy.cli create-lib integration_lib && \
+		python -m daedaluspy.cli create-data TestEntity --tier raw --cloud azure && \
+		python -m daedaluspy.cli create-service TestService --type api && \
+		python -m daedaluspy.cli create-pipeline test TestEntity --tier raw --output . && \
+		echo "✓ Teste de integração passou!" || echo "✗ Teste de integração falhou!"
+	rm -rf temp_integration_test
+
+# Demonstração de wheel
+demo-wheel:
+	@echo "Demonstrando funcionalidade de wheel..."
+	mkdir -p temp_wheel_demo
+	cd temp_wheel_demo && \
+		python -m daedaluspy.cli create-lib demo_wheel_lib && \
+		python -m daedaluspy.cli build-wheel demo_wheel_lib && \
+		python -m daedaluspy.cli install-library demo_wheel_lib --editable --test-import && \
+		echo "✓ Demonstração de wheel concluída!"
+	rm -rf temp_wheel_demo

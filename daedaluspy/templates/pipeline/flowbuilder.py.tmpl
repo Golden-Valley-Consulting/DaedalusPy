@@ -1,0 +1,23 @@
+"""Orquestração do pipeline ${name}."""
+from pathlib import Path
+from typing import Optional, Union
+
+from .base import FlowBuilder
+from .config import ${prefix}Config
+from .steps import (
+    ${first_step},
+)
+
+
+class ${prefix}Flow(FlowBuilder):
+    """Monta ${target_class} a partir das fontes de ${prefix}Config."""
+
+    def __init__(self, config: ${prefix}Config, run_results_dir: Optional[Union[str, Path]] = None) -> None:
+        # O run() faz collect(), roda cada step nesta ordem e termina com save().${each_file_comment}
+        super().__init__(
+            config=config,
+            steps=[
+                ${first_step}(${first_step_args}),
+            ],${each_file_kwargs}
+            run_results_dir=run_results_dir,
+        )

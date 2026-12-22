@@ -1,0 +1,8 @@
+# Lint do exemplo como num repositório de dados real: a lib corp_data e os pipelines
+# ficam na raiz, então corp_data é first-party.
+extend = "../../pyproject.toml"
+src = [".", "sparkJobsFiles"]
+
+# tools/logger vem dos templates 1.x do logger, que ainda serão reescritos (achado SEC-06
+# da auditoria: traceback e str(e) saem por e-mail). Fica fora do lint até lá.
+extend-exclude = ["corp_data/tools"]

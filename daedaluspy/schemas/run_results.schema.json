@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Golden-Valley-Consulting/DaedalusPy/main/daedaluspy/schemas/run_results.schema.json",
+  "title": "DaedalusPy run_results.json (schema_version 1)",
+  "type": "object",
+  "required": [
+    "metadata",
+    "command",
+    "args",
+    "status",
+    "exit_code",
+    "elapsed_s",
+    "summary",
+    "results"
+  ],
+  "properties": {
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "command": {
+      "type": "string"
+    },
+    "args": {
+      "type": "object"
+    },
+    "status": {
+      "enum": [
+        "success",
+        "failed",
+        "interrupted"
+      ]
+    },
+    "exit_code": {
+      "enum": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        130
+      ]
+    },
+    "elapsed_s": {
+      "type": "number",
+      "minimum": 0
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "ok",
+        "warn",
+        "error",
+        "skipped"
+      ],
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/result"
+      }
+    }
+  },
+  "$defs": {
+    "metadata": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "daedaluspy_version",
+        "generated_at",
+        "invocation_id",
+        "command"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1"
+        },
+        "daedaluspy_version": {
+          "type": "string"
+        },
+        "generated_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "invocation_id": {
+          "type": "string",
+          "minLength": 8
+        },
+        "command": {
+          "type": "string"
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": [
+        "node",
+        "type",
+        "phase",
+        "status",
+        "exit_code"
+      ],
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "entity",
+            "pipeline",
+            "service",
+            "project"
+          ]
+        },
+        "phase": {
+          "enum": [
+            "run",
+            "test",
+            "until",
+            "check",
+            "retention"
+          ]
+        },
+        "date_reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "success",
+            "warn",
+            "failed",
+            "skipped",
+            "interrupted"
+          ]
+        },
+        "exit_code": {
+          "enum": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            130
+          ]
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "started_at": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+            }
+          }
+        },
+        "report": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

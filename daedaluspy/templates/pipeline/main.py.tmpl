@@ -1,0 +1,58 @@
+"""
+Entrypoint do pipeline ${name}. Quem chama monta os clientes e passa aqui:
+o notebook do Synapse ou do Databricks, o job, ou o ``daedaluspy run`` no dev.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from ${lib}.governance.masks import MaskKey
+from ${lib}.tools.logger import Logger
+
+from .base import MissingDateReference, RunResult
+from .config import ${prefix}Config
+from .flowbuilder import ${prefix}Flow
+
+
+def main(
+    date_reference: date | datetime | str | None,
+${main_client_params}
+    mask_key: MaskKey | None,
+    logger: Logger,
+    run_results_dir: str | Path | None = None,${file_param}
+) -> RunResult:
+    """
+    Roda o pipeline para a data que o agendador passa (parâmetro do pipeline no Synapse ou
+    no ADF, parâmetro do job no Databricks). Sem data, falha: nada de date.today() escondido.
+    Os clientes, a chave e o logger chegam prontos; nada aqui lê variável de ambiente. No fim
+    do run o logger recebe o resumo (sucesso ou erro). Levanta exceção se falhar; nada é
+    gravado quando um step falha.
+
+    Devolve o RunResult: ``result.summary`` tem as métricas (steps, linhas lidas e gravadas,
+    métricas dos steps) e ``result.format()`` mostra o run como o terminal.
+
+    Args:
+        date_reference: a data de referência do run.
+${main_client_docs}
+        mask_key: chave da máscara do dado pessoal: MaskConfig(env_source=EnvSource...).mask_key().
+        logger: Logger da lib com os destinos do run (storage em todo run, e-mail só em erro).
+        run_results_dir: pasta do run_results.json; sem ela, o resultado só volta no RunResult.${file_doc}
+    """
+    if date_reference is None:
+        raise MissingDateReference(
+            ${main_example}
+            "Nada foi executado."
+        )
+    config = ${prefix}Config(${client_args}, mask_key=mask_key, logger=logger)
+    return ${prefix}Flow(config, run_results_dir=run_results_dir).run(date_reference${file_arg})
+
+
+if __name__ == "__main__":
+    import sys
+
+    print("${name}: o main recebe prontos os clientes do config (o lake e os serviços), a chave da "
+          "máscara e o logger. No dev, rode 'daedaluspy run ${name} --date AAAA-MM-DD'; no notebook ou "
+          "no job, monte-os e chame main(data, ...) com eles. Nada foi executado.", file=sys.stderr)
+    sys.exit(2)

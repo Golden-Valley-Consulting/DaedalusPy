@@ -1,0 +1,47 @@
+"""Serviço de integração ${service} (API HTTP)."""
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional
+
+import requests
+
+from .${auth_module} import ${auth_class}
+
+DEFAULT_TIMEOUT_S = 30
+
+
+@dataclass
+class ${service_class}:
+    """Chamadas à API ${service}. Resposta com erro levanta ``requests.HTTPError``."""
+
+    auth: ${auth_class}
+    headers: Dict[str, str] = field(default_factory=dict)
+    timeout: float = DEFAULT_TIMEOUT_S
+
+    def _url(self, resource: str) -> str:
+        return f"{self.auth.base_url.rstrip('/')}/{resource.lstrip('/')}"
+
+    def _headers(self) -> Dict[str, str]:
+        return {"Authorization": f"Bearer {self.auth.api_key}", **self.headers}
+
+    def get_data(self, resource: str, params: Optional[Dict[str, Any]] = None) -> Any:
+        """Busca um recurso da API."""
+        response = requests.get(self._url(resource), headers=self._headers(), params=params, timeout=self.timeout)
+        response.raise_for_status()
+        return response.json()
+
+    def post_data(self, resource: str, data: Dict[str, Any]) -> Any:
+        """Cria um recurso na API."""
+        response = requests.post(self._url(resource), headers=self._headers(), json=data, timeout=self.timeout)
+        response.raise_for_status()
+        return response.json()
+
+    def update_data(self, resource: str, data: Dict[str, Any]) -> Any:
+        """Atualiza um recurso existente na API."""
+        response = requests.put(self._url(resource), headers=self._headers(), json=data, timeout=self.timeout)
+        response.raise_for_status()
+        return response.json()
+
+    def delete_data(self, resource: str) -> None:
+        """Exclui um recurso da API."""
+        response = requests.delete(self._url(resource), headers=self._headers(), timeout=self.timeout)
+        response.raise_for_status()

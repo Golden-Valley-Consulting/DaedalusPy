@@ -1,0 +1,10 @@
+"""Teste do step ${step}, gerado pelo create-step. Roda sem lake, com dados falsos (Entidade.fake)."""
+${imports}
+from ..steps import ${step}
+
+
+def test_${step_snake}():
+${sources_block}${data_block}
+    result = ${step}(${step_args}).run(data)
+    assert result.success
+    # Confira aqui a única coisa que o step faz, ex.: assert (result.output[...] == ...).all()

@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Setup da biblioteca ${lib_name}, gerado pelo DaedalusPy."""
+from pathlib import Path
+
+from setuptools import find_packages, setup
+from setuptools.command.build_py import build_py
+
+PACKAGE = "${lib_name}"
+HERE = Path(__file__).parent
+
+
+class _BuildPy(build_py):
+    """Não empacota o próprio setup.py dentro do pacote."""
+
+    def find_package_modules(self, package, package_dir):
+        modules = super().find_package_modules(package, package_dir)
+        return [m for m in modules if not (package == PACKAGE and m[1] == "setup")]
+
+
+def _requirements():
+    path = HERE / "requirements.txt"
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+
+
+readme = HERE / "README.md"
+
+# Um extra por nuvem: a lib só importa o SDK quando um cliente daquela nuvem é usado.
+EXTRAS = {
+    "azure": ["azure-storage-blob>=12.19", "azure-identity>=1.16.1", "azure-keyvault-secrets>=4.7"],
+    "aws": ["boto3>=1.34"],
+    "gcp": ["google-cloud-storage>=2.14", "google-cloud-secret-manager>=2.18"],
+    "databricks": ["databricks-sdk>=0.30"],
+    "snowflake": [
+        "snowflake-connector-python>=4.8.1,!=5.0.*,!=5.1.*; python_version >= '3.11'",
+        "snowflake-connector-python>=4.7.3; python_version < '3.11'",
+    ],
+    "spark": ["pyspark>=3.5.8"],
+    "delta": ["deltalake>=1.7"],
+    "iceberg": ["pyiceberg[pyarrow]>=0.12"],
+    "sql": ["sqlalchemy>=2.0", "psycopg[binary]>=3.1"],
+    "tsql": ["sqlalchemy>=2.0", "pyodbc>=5.1"],
+    "dotenv": ["python-dotenv>=1.2.2"],
+}
+
+setup(
+    name=PACKAGE,
+    version=${version},
+    author=${author},
+    author_email=${email},
+    description=${description},
+    long_description=readme.read_text(encoding="utf-8") if readme.exists() else "",
+    long_description_content_type="text/markdown",
+    package_dir={PACKAGE: "."},
+    packages=[PACKAGE] + [
+        f"{PACKAGE}.{name}"
+        for name in find_packages(where=".", exclude=("build*", "dist*", "tests*", "*.egg-info"))
+    ],
+    cmdclass={"build_py": _BuildPy},
+    python_requires=">=${python_requires}",
+    install_requires=_requirements(),
+    # SDKs de nuvem são opcionais: pip install ${lib_name}[azure] (ou [aws], [gcp], [databricks], [snowflake], [spark], [delta], [iceberg], [sql], [tsql]).
+    extras_require=EXTRAS,
+    classifiers=[
+        "Programming Language :: Python :: 3",
+        "Operating System :: OS Independent",
+        "Topic :: Software Development :: Libraries :: Python Modules",
+    ],
+)

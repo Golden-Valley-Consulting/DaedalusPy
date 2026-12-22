@@ -1,0 +1,4 @@
+# Ferramentas do workflow security.yml, em versão exata. O Dependabot propõe as novas.
+actionlint-py==1.7.12.25
+pip-audit==2.10.1
+zizmor==1.33.1

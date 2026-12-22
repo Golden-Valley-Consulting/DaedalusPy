@@ -1,0 +1,28 @@
+# Varredura de segredo do histórico inteiro (workflow security.yml).
+# Rodar local: go install github.com/zricethezav/gitleaks/v8@v8.28.0 && gitleaks git --redact
+title = "DaedalusPy"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Valores fictícios dos testes, um a um. Não acrescente pasta nem regra: um segredo real em tests/ tem de aparecer."
+regexTarget = "secret"
+regexes = [
+    '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJjYW5hcmlvNzMxOCJ9\.c2lnbmF0dXJhLWNhbmFyaW8tNzMxOA$''',
+    '''^c2VncmVkby1lMmUtY2FuYXJpby01MjgxOTM=$''',
+    '''^c2VncmVkby1jYW5hcmlvLTczMTg0Ng==$''',
+    '''^c2VncmVkby1kby1jYW5hcmlv$''',
+    '''^c2VncmVkby1kby10ZXN0ZS1kZS1jb25leGFv$''',
+    '''^SenhaCanario7318x$''',
+    '''^mascara-canario-0123456789abcdef$''',
+    '''^segredo-ficticio-az-7731$''',
+    '''^senha-ficticia-db-9182$''',
+    '''^abcdEFGH1234segredo$''',
+    '''^AbCd0123456789xyZ=$''',
+    '''^s3cr3tT0kenCanario99$''',
+    '''^dapi0123456789abcdef0123456789abcdef$''',
+    '''^AKIAABCDEFGHIJKLMNOP$''',
+    # chave pública do emulador Azurite, documentada pela Microsoft
+    '''^Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==$''',
+]

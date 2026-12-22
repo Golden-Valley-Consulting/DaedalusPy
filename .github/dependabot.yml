@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7  # versão recém-publicada espera; correção de segurança não
+  - package-ecosystem: pip
+    directories:
+      - /
+      - /.github/requirements
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

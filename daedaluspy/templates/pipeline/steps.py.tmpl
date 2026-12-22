@@ -1,0 +1,11 @@
+"""Steps do pipeline ${name}: cada step faz uma coisa só, na ordem do FlowBuilder."""
+import pandas as pd
+
+from .base import ${steps_imports}
+
+
+class ${first_step}(ProcessStep):
+    """Começa o alvo ${target_class} a partir das fontes."""
+${init_block}
+    def execute(self, data: PipelineData) -> pd.DataFrame:
+        ${execute_body}

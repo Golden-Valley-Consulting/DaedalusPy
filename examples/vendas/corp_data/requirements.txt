@@ -1,0 +1,4 @@
+# Dependências da biblioteca corp_data
+pandas>=1.5
+pyarrow>=14.0.1
+# Conexões, conforme a nuvem: azure-storage-blob, azure-identity, boto3, google-cloud-storage

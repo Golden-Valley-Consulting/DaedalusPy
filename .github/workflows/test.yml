@@ -1,0 +1,122 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install
+        # ruff e mypy nas versões exatas de constraints-lint.txt (release novo não quebra o lint)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" -c constraints-lint.txt
+          python -m ruff --version
+          python -m mypy --version
+      - name: Ruff
+        # inclui examples/vendas, que tem ruff.toml próprio estendendo o do projeto
+        run: python -m ruff check .
+      - name: Mypy
+        run: python -m mypy daedaluspy
+
+  test:
+    name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: windows-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.13"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run pytest
+        # inclui tests/test_docs.py, que executa o Quick start dos READMEs e o guia docs/getting_started.md.
+        # Sem o extra cloud-tests, os testes de nuvem são pulados com o motivo (-rs mostra).
+        run: pytest tests/ --tb=short -rs
+
+  integration:
+    # Testes de nuvem com emuladores reais: Azurite (Azure Blob), moto (S3), gcp-storage-emulator,
+    # Spark local (Java 17+) e o roteiro ponta a ponta do CLI (scripts/e2e.sh).
+    name: Integração (Azurite, Spark, e2e)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Java 17 (Spark local)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Node (Azurite)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,cloud-tests]"
+          npm install --no-save --prefix "$RUNNER_TEMP/azurite" azurite@3.38.0
+          echo "AZURITE_BLOB_BIN=$RUNNER_TEMP/azurite/node_modules/.bin/azurite-blob" >> "$GITHUB_ENV"
+
+      - name: Run pytest (com emuladores)
+        run: pytest tests/ --tb=short -rs
+
+      - name: Roteiro ponta a ponta do CLI
+        run: bash scripts/e2e.sh
+
+  gate:
+    # Um nome só para a regra da main exigir: a matriz pode mudar sem mexer na regra.
+    name: CI aprovado
+    if: always()
+    needs: [lint, test, integration]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Todos os jobs passaram
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = "success" ] || exit 1; done

@@ -1,0 +1,14 @@
+"""Modelo de dados do serviço ${service}."""
+from dataclasses import asdict, dataclass
+from typing import Any, Dict, Optional  # noqa: F401  (Optional fica à mão para campos opcionais)
+
+
+@dataclass
+class ${model_class}:
+    """Um registro devolvido pelo serviço ${service}."""
+
+    ${columns}
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Converte o modelo para um dicionário."""
+        return asdict(self)

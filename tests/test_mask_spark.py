@@ -1,0 +1,392 @@
+"""
+AUD-01 no motor Spark: o marcador "já mascarado" (metadata do Parquet e metadata da
+coluna Spark) não abre dado. A leitura pela URI mascara nos executores conferindo o
+valor; a gravação de um DataFrame Spark com metadata forjada passa pelo mesmo
+``apply_masks`` do pandas e grava o token.
+"""
+from __future__ import annotations
+
+import io
+import json
+from datetime import date
+from decimal import Decimal
+
+from tests.lib_fixtures import MASK
+from tests.test_cloud_spark import (  # noqa: F401  (fixtures do Spark local, reaproveitadas)
+    DAY,
+    MASK_KEY,
+    NAMES,
+    _token,
+    lake,
+    lib,
+    local_client,
+    pytestmark,
+    seed,
+)
+
+pytestmark = pytestmark  # mesmas condições do Spark local (pyspark e Java)
+
+
+def _forged_clear(lib, client, names):  # noqa: F811
+    """Grava, sem a lib, a partição clear de VendaCliente com nome aberto e o marcador forjado."""
+    import pandas as pd
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from corp_data.governance.masks import PARQUET_KEY_ID_METADATA_KEY, PARQUET_METADATA_KEY
+
+    entity = lib.VendaCliente(DAY)
+    frame = entity.fake(rows=len(names), seed=3)
+    frame["nome_cliente"] = names
+    frame["desconto"] = 0
+    frame["valor_liquido"] = frame["valor_bruto"]
+    table = pa.Table.from_pandas(pd.DataFrame(frame), preserve_index=False)
+    metadata = dict(table.schema.metadata or {})
+    metadata[PARQUET_METADATA_KEY] = json.dumps({"nome_cliente": "hmac"}).encode()
+    metadata[PARQUET_KEY_ID_METADATA_KEY] = lib.mask.key_id().encode()
+    buffer = io.BytesIO()
+    pq.write_table(table.replace_schema_metadata(metadata), buffer)
+    client.write_bytes(entity.path_by_date(), buffer.getvalue())
+    return entity
+
+
+def test_spark_read_of_forged_parquet_masks_on_the_executors(lib, lake):  # noqa: F811
+    from vendas_venda_cliente_clear.base import Source, SparkEngine
+
+    client = local_client(lib, lake)
+    names = list(NAMES.values())
+    _forged_clear(lib, client, names)
+    frame = SparkEngine(lib.spark).read_source(Source(lib.VendaCliente), date(2026, 12, 18), client, lib.mask)
+    got = [row["nome_cliente"] for row in frame.select("nome_cliente").collect()]
+    assert not set(got) & set(names)
+    assert sorted(got) == sorted(_token(n) for n in names)
+
+
+def test_spark_write_with_forged_column_metadata_is_masked(lib, lake):  # noqa: F811
+    import pyarrow.parquet as pq
+    from pyspark.sql import functions as F  # noqa: N812
+    from vendas_venda_cliente_clear.base import MASK_METADATA_KEY, SparkEngine
+
+    client = seed(lib, lake)
+    engine = SparkEngine(lib.spark)
+    entity = lib.VendaCliente(DAY)
+    frame = entity.fake(rows=3, seed=5)
+    frame["desconto"] = Decimal("0.00")
+    frame["valor_liquido"] = frame["valor_bruto"]
+    spark_df = engine.from_pandas(frame, entity)
+    opened = spark_df.withColumn(
+        "nome_cliente", F.lit(NAMES[1]).alias("nome_cliente", metadata={MASK_METADATA_KEY: "hmac"}),
+    )
+    assert opened.schema["nome_cliente"].metadata[MASK_METADATA_KEY] == "hmac"  # o marcador mente
+    pandas_frame = engine.to_pandas(opened)
+    entity.write_data_by_date(pandas_frame, client, lib.mask)
+    stored = pq.read_table(io.BytesIO(client.read_bytes(entity.path_by_date()))).column("nome_cliente").to_pylist()
+    assert NAMES[1] not in stored and set(stored) == {_token(NAMES[1])}
+
+
+def test_spark_read_hides_undeclared_column_and_keeps_arquivo(lib, lake):  # noqa: F811
+    """AUD-20 no Spark: coluna fora do contrato sai ***; o _arquivo que a lib acrescenta fica."""
+    import pandas as pd
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from corp_data.data.clear.item_nota_fiscal import ItemNotaFiscal
+    from vendas_venda_cliente_clear.base import MASK_METADATA_KEY, Source, SparkEngine
+
+    from tests.governance_helpers import cpf
+
+    canary_cpf, canary_name = cpf("161803398", formatted=True), "Canarina Spark-Extra"
+    client = seed(lib, lake)
+    raw = lib.Cliente(DAY)
+    frame = pd.read_csv(io.BytesIO(client.read_bytes(raw.path_by_date())), dtype=str)
+    frame["observacao"] = [canary_cpf, canary_name, None]
+    client.write_bytes(raw.path_by_date(), frame.to_csv(index=False).encode("utf-8"))
+    engine = SparkEngine(lib.spark)
+    read = engine.read_source(Source(lib.Cliente), date(2026, 12, 18), client, lib.mask)
+    values = [row["observacao"] for row in read.select("observacao").collect()]
+    assert sorted(values, key=str) == sorted(["***", "***", None], key=str)
+    assert read.schema["observacao"].metadata[MASK_METADATA_KEY] == "redact"
+    assert engine.to_pandas(read).attrs["daedalus_masked"]["observacao"] == "redact"
+
+    item = ItemNotaFiscal(DAY).fake(rows=1, seed=2)
+    table = pa.Table.from_pandas(item.assign(documento=canary_cpf), preserve_index=False)
+    buffer = io.BytesIO()
+    pq.write_table(table, buffer)  # gravado fora da lib, com uma coluna a mais
+    from datetime import datetime, timezone
+
+    output = ItemNotaFiscal(DAY).output_name(datetime(2026, 12, 18, 10, 15, tzinfo=timezone.utc))
+    client.write_bytes(ItemNotaFiscal(DAY).path_by_file(output), buffer.getvalue())
+    files = engine.read_source(Source(ItemNotaFiscal), date(2026, 12, 18), client, lib.mask).toPandas()
+    assert files["documento"].tolist() == ["***"] and files["_arquivo"].tolist() == [output]
+    for text in (read.toPandas().to_string(), files.to_string()):
+        assert canary_cpf not in text and canary_name not in text
+
+
+def _config(name, engine_name, spark, source, target):
+    """O config em objeto: a fonte ``notas``, o alvo, a chave e (no Spark) a sessão, todos recebidos."""
+    from daedaluspy.pipeline_template.base import Engine, PipelineConfig
+    from tests.lib_fixtures import recording_logger
+
+    spark_engine = engine_name == "spark"
+    config = PipelineConfig(name=name, engine=Engine.SPARK if spark_engine else Engine.PANDAS, logger=recording_logger(),
+                            success_message="Success: teste.", error_message="Error: teste.", mask_key=MASK,
+                            spark_session=spark if spark_engine else None)
+    config.notas = source
+    config.target = target
+    return config
+
+
+def _copia(columns=None):
+    """Step que copia a fonte ``notas`` (só as ``columns``, quando dadas), no pandas ou no Spark."""
+    from daedaluspy.pipeline_template.base import ProcessStep
+
+    class Copia(ProcessStep):
+        """Copia a fonte."""
+
+        def __init__(self, notas):
+            super().__init__(reads=[notas])
+            self.notas = notas
+
+        def execute(self, data):
+            frame = data.read(self.notas)
+            if columns is None:
+                return frame
+            return frame.select(*columns) if hasattr(frame, "select") else frame[list(columns)]
+
+    return Copia
+
+
+def _arquivo_flow(engine_name, client, spark, step_columns=("chave", "valor", "_arquivo")):
+    """Leitura inteira de NotaFiscalCsv (raw) para um clear por data que declara _arquivo, no motor pedido."""
+    from daedaluspy.lib_template.data.base import Column, DataLayerOptions, HandlerFactory, SaveByDate
+    from daedaluspy.pipeline_template.base import FlowBuilder, Source, Target
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    class ReciboArquivo(NotaFiscalCsv):
+        """Os recibos no clear, uma partição por dia, com o arquivo de origem de cada linha."""
+
+        class Columns:
+            CHAVE = Column("chave", str, nullable=False)
+            VALOR = Column("valor", float)
+            ARQUIVO = Column("_arquivo", str)
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.data_layer = DataLayerOptions.CLEAR
+            self.path_prefix = "fiscal/recibo_arquivo"
+            self.filename = "recibo_arquivo"
+            self.file_handler = HandlerFactory.get_file_handler("parquet")
+            self.save_by = SaveByDate(date_reference)
+
+    config = _config("fiscal_recibo_arquivo_clear", engine_name, spark, Source(NotaFiscalCsv, client=client),
+                     Target(ReciboArquivo, client=client))
+    return FlowBuilder(config, steps=[_copia(step_columns)(config.notas)]), ReciboArquivo
+
+
+def test_spark_arquivo_is_the_output_name_like_pandas(lib, lake, tmp_path, monkeypatch):  # noqa: F811
+    """AUD-51: o _arquivo é o nome da saída, igual no Spark e no pandas, com CPF, e-mail, %20 e [ ] no nome."""
+    import re
+    from datetime import datetime, timezone
+
+    import pandas as pd
+
+    from daedaluspy.lib_template.data.base import LocalContainer
+    from daedaluspy.pipeline_template.base import FlowBuilder
+    from tests.governance_helpers import cpf
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    monkeypatch.setattr(FlowBuilder, "output_instant", staticmethod(
+        lambda: datetime(2026, 12, 18, 10, 15, 0, 123456, tzinfo=timezone.utc)))
+    canary, canary_fmt = cpf("739182645"), cpf("739182645", formatted=True)
+    names = {"a": f"nf_{canary}.csv", "b": f"contrato_{canary_fmt}.csv", "c": "nota fulano@example.com.csv",
+             "d": "nf2.csv", "e": "nota fiscal nº 1 #2 100%.csv", "f": "a+b=c;d,e.csv",
+             "g": f"recibo%20{canary_fmt}.csv", "h": "Recibo Maria Ficticia [assinado] {v2}.csv"}
+    client = LocalContainer(tmp_path / "notas", "datalake")
+    for chave, name in names.items():
+        NotaFiscalCsv(DAY).write_data_by_file(pd.DataFrame({"chave": [chave], "valor": [1.5]}), name, client, MASK)
+    pandas_flow, entity = _arquivo_flow("pandas", client, lib.spark)
+    pandas_flow.run(DAY.date())
+    path = entity(DAY).path_by_date()
+    by_pandas = pd.read_parquet(io.BytesIO(client.read_bytes(path)))
+    pandas_names = dict(zip(by_pandas["chave"], by_pandas["_arquivo"], strict=True))
+    assert len(set(pandas_names.values())) == len(names)
+    assert all(re.fullmatch(r"recibo_arquivo_20261218T1015001234\d\dZ\.parquet", v) for v in pandas_names.values())
+    spark_flow, _ = _arquivo_flow("spark", client, lib.spark)
+    spark_flow.run(DAY.date())  # o mesmo pipeline: os nomes vêm do controle
+    by_spark = pd.read_parquet(io.BytesIO(client.read_bytes(path)))
+    assert dict(zip(by_spark["chave"], by_spark["_arquivo"], strict=True)) == pandas_names
+    text = by_spark.to_string() + by_pandas.to_string()
+    assert canary not in text and canary_fmt not in text and "fulano@" not in text and "Ficticia" not in text
+
+
+def test_spark_each_file_names_the_output(lib, lake, tmp_path):  # noqa: F811
+    """O arquivo a arquivo no Spark grava <filename>_<timestamp>.parquet, como no pandas."""
+    import re
+
+    import pandas as pd
+
+    from daedaluspy.lib_template.data.base import DataLayerOptions, HandlerFactory, LocalContainer
+    from daedaluspy.pipeline_template.base import FlowBuilder, Source, Target
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    class NotaClear(NotaFiscalCsv):
+        """As notas no clear, um parquet por nota."""
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.data_layer = DataLayerOptions.CLEAR
+            self.path_prefix = "fiscal/nota_clear"
+            self.filename = "nota_clear"
+            self.file_handler = HandlerFactory.get_file_handler("parquet")
+
+    client = LocalContainer(tmp_path / "notas", "datalake")
+    for chave, name in {"a": "Recibo Maria Ficticia [assinado].csv", "b": "nf2.csv"}.items():
+        NotaFiscalCsv(DAY).write_data_by_file(pd.DataFrame({"chave": [chave], "valor": [1.5]}), name, client, MASK)
+    config = _config("fiscal_nota_clear", "spark", lib.spark, Source.each_file(NotaFiscalCsv, client=client),
+                     Target(NotaClear, client=client))
+    flow = FlowBuilder(config, steps=[_copia()(config.notas)], stop_on_file_error=True, reprocess_changed_files=True)
+    result = flow.run(DAY.date())
+    saved = sorted(client.list_paths("clear/fiscal/nota_clear"))
+    assert len(saved) == 2 and all(re.search(r"/nota_clear_\d{8}T\d{12}Z\.parquet$", p) for p in saved), saved
+    assert sorted(f["file"] for f in result.files) == sorted(p.rsplit("/", 1)[-1] for p in saved)
+    assert "Ficticia" not in str(result.to_dict())
+
+
+# ---------------------------------------------------------------------------
+# Rodada 5: AUD-44 (tipo sem valor) e AUD-45 (erro de leitura sem o nome de origem) no Spark
+# ---------------------------------------------------------------------------
+_PERSON = "Maria Ficticia Souza"
+
+
+def _spark_flow(source, target_entity, client, spark, run_results_dir):
+    """Pipeline Spark com uma fonte de arquivos (leitura inteira) e um alvo clear por data."""
+    from daedaluspy.pipeline_template.base import FlowBuilder, Target
+
+    config = _config("fiscal_nota_spark_clear", "spark", spark, source, Target(target_entity, client=client))
+    # o arquivo truncado só falha quando o Spark lê
+    return FlowBuilder(config, steps=[_copia(("chave", "valor"))(config.notas)], run_results_dir=run_results_dir)
+
+
+def _nota_parquet():
+    from daedaluspy.lib_template.data.base import AzureStorageProvider, HandlerFactory
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    class NotaParquet(NotaFiscalCsv):
+        """As notas do raw em Parquet, um arquivo por nota."""
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.path_prefix = "fiscal/nota_parquet"
+            self.file_handler = HandlerFactory.get_file_handler("parquet")
+            self.storage_provider = AzureStorageProvider(container="datalake")
+
+    return NotaParquet
+
+
+def _nota_clear():
+    from daedaluspy.lib_template.data.base import DataLayerOptions, HandlerFactory, SaveByDate
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    class NotaClear(NotaFiscalCsv):
+        """As notas no clear, um Parquet por dia."""
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.data_layer = DataLayerOptions.CLEAR
+            self.path_prefix = "fiscal/nota_clear"
+            self.filename = "nota_clear"
+            self.file_handler = HandlerFactory.get_file_handler("parquet")
+            self.save_by = SaveByDate(date_reference)
+
+    return NotaClear
+
+
+def test_spark_truncated_parquet_with_person_name_fails_without_the_name(lib, lake, tmp_path):  # noqa: F811
+    """O repro do auditor (test_spark_r5d): o Py4JJavaError traz file:/.../Laudo <nome>.parquet."""
+    import pandas as pd
+    import pytest
+
+    from daedaluspy.lib_template.data.base import LocalContainer
+    from daedaluspy.pipeline_template.base import PipelineFailed, Source
+
+    NotaParquet = _nota_parquet()
+    client = LocalContainer(tmp_path / "laudos", "datalake")
+    entity = NotaParquet(DAY)
+    entity.write_data_by_file(pd.DataFrame({"chave": ["a"], "valor": [1.5]}), "laudo_001.parquet", client, MASK)
+    bad = f"Laudo {_PERSON}.parquet"
+    client.write_bytes(entity.path_by_file(bad), b"PAR1" + b"\x00" * 64)  # truncado: sem rodapé
+    flow = _spark_flow(Source(NotaParquet, client=client), _nota_clear(), client, lib.spark, tmp_path / "run_results")
+    with pytest.raises(PipelineFailed) as caught:
+        flow.run(DAY.date())
+    error = caught.value.run_result.error
+    assert "Ficticia" not in error and "Ficticia" not in str(caught.value), error
+    assert "ao ler os arquivos de origem de NotaParquet" in error
+    assert "/***.parquet" in error or "o texto da exceção não é guardado" in error, error
+    assert "Ficticia" not in (tmp_path / "run_results" / "run_results.json").read_text(encoding="utf-8")
+
+
+def test_spark_reads_file_names_with_glob_characters(lib, lake, tmp_path):  # noqa: F811
+    """AUD-55: o Spark lia "[ ]" como padrão de busca do Hadoop (PATH_NOT_FOUND); a URI vai escapada."""
+    import pandas as pd
+
+    from daedaluspy.lib_template.data.base import LocalContainer
+    from daedaluspy.pipeline_template.base import Source
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    client = LocalContainer(tmp_path / "contratos", "datalake")
+    names = {"a": f"Contrato [assinado] {_PERSON}.csv", "b": "anexo {v2} 1*2?.csv", "c": "nota_001.csv",
+             "d": "nota_002.csv"}
+    for chave, name in names.items():
+        NotaFiscalCsv(DAY).write_data_by_file(pd.DataFrame({"chave": [chave], "valor": [1.5]}), name, client, MASK)
+    entity = NotaFiscalCsv(DAY)  # o multiLine continua: chave com quebra de linha entre aspas
+    client.write_bytes(entity.path_by_file(names["d"]), b'chave,valor\n"d\nquebrada",1.5\n')
+    flow = _spark_flow(Source(NotaFiscalCsv, client=client), _nota_clear(), client, lib.spark, tmp_path / "run_results")
+    result = flow.run(DAY.date())
+    assert result.rows_written == len(names)
+    saved = pd.read_parquet(io.BytesIO(client.read_bytes(_nota_clear()(DAY).path_by_date())))
+    assert sorted(saved["chave"]) == sorted(["a", "b", "c", "d\nquebrada"])
+    assert "Ficticia" not in (tmp_path / "run_results" / "run_results.json").read_text(encoding="utf-8")
+
+
+def test_spark_uri_error_keeps_the_source_name_hidden(lib, lake, tmp_path, capsys):  # noqa: F811
+    """AUD-59: nome com ``\\`` ou caractere de controle; o caminho é registrado antes do spark_uri."""
+    from daedaluspy.lib_template.data.base import LocalContainer
+    from daedaluspy.pipeline_template.base import Source
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    client = LocalContainer(tmp_path / "barras", "datalake")
+    # A lib recusa gravar esses nomes; eles chegam ao raw por fora (upload, cópia), direto no disco.
+    folder = (client.base / NotaFiscalCsv(DAY).path_by_file("nota_001.csv")).parent
+    folder.mkdir(parents=True, exist_ok=True)
+    for chave, name in {"a": f"Contrato\\{_PERSON}.csv", "b": f"Recibo\x01{_PERSON}.csv"}.items():
+        (folder / name).write_bytes(f"chave,valor\n{chave},1.5\n".encode())
+    flow = _spark_flow(Source(NotaFiscalCsv, client=client), _nota_clear(), client, lib.spark, tmp_path / "run_results")
+    texts = []
+    try:
+        flow.run(DAY.date())
+    except Exception as exc:  # noqa: BLE001 - o que importa é o texto, falhe ou não
+        texts.append(str(exc))
+    captured = capsys.readouterr()
+    texts += [captured.out, captured.err]
+    results = tmp_path / "run_results" / "run_results.json"
+    if results.exists():
+        texts.append(results.read_text(encoding="utf-8"))
+    leaks = [text for text in texts if "Ficticia" in text]
+    assert not leaks, leaks
+
+
+def test_spark_type_error_says_count_and_found_type_never_the_value(lib, lake, tmp_path):  # noqa: F811
+    """AUD-44 no Spark: o try_cast conta as linhas; a mensagem diz o tipo encontrado e não tem o valor."""
+    import pytest
+
+    from daedaluspy.lib_template.data.base import ContractError, LocalContainer
+    from daedaluspy.pipeline_template.base import Source, SparkEngine
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    client = LocalContainer(tmp_path / "tipos", "datalake")
+    entity = NotaFiscalCsv(DAY)
+    client.write_bytes(entity.path_by_file("nota_001.csv"), f"chave,valor\na,1.5\nb,{_PERSON}\nc,2\n".encode())
+    with pytest.raises(ContractError) as caught:
+        SparkEngine(lib.spark).read_source(Source(NotaFiscalCsv), date(2026, 12, 18), client, MASK,
+                                           names=lambda entity, path: "nota_clear_20261218T101500123456Z.parquet")
+    message = str(caught.value)
+    assert message.startswith("NotaFiscalCsv.valor: 1 de 3 linhas não converte para float (tipo encontrado: string;")
+    assert "o valor não é mostrado" in message and "Ficticia" not in message

@@ -1,0 +1,51 @@
+# ${lib}
+
+Biblioteca de dados gerada pelo DaedalusPy ${version}. Tudo que roda mora aqui: produção
+não depende do pacote `daedaluspy`.
+
+| Pasta | O que guarda |
+|---|---|
+| `data/base/` | Base das entidades, um arquivo por tema: `storage.py`, `clouds.py` (todas as nuvens), `tables.py` (Delta, Iceberg, SQL e T-SQL), `handlers.py`, `entity.py`, `columns.py`, `save_by.py` (gerados; `daedaluspy upgrade` atualiza) |
+| `data/raw`, `data/clear`, `data/model` | Entidades por camada (`daedaluspy create-data`) |
+| `governance/` | Domínios, finalidades, agente de tratamento e políticas da empresa (`domains.py`, `purposes.py`, `organization.py`, `policies.py`); tipos e máscara (`types.py`, `masks.py`, gerados). O glossário mora na coluna da entidade |
+| `tools/logger/` | Logger sem traceback, sem segredo e sem dado pessoal (gerado) |
+| `config/` | Configs de conexão no modelo da 1.x (`AzureConfig`, `DatabaseConfig`, `MaskConfig`... com `EnvSource.SPARK`, `DOTENV` ou `VAULT`) e segredos |
+| `service/` | Serviços de integração (`daedaluspy create-service`) |
+
+Cada destino tem o seu extra: `pip install "${lib}[azure]"`, `[aws]`, `[gcp]`, `[databricks]`,
+`[snowflake]`, `[delta]`, `[iceberg]`, `[sql]` (PostgreSQL e outros) ou `[tsql]` (SQL Server e Azure SQL).
+
+Variáveis de ambiente usadas em dev: `LAKE_LOCAL_ROOT` (lake em disco) e `DATA_MASK_KEY`
+(chave do HMAC que mascara dado pessoal em toda leitura). Ninguém lê a chave pelo nome: o
+`MaskConfig` lê `DATA_MASK_KEY` da fonte escolhida, como as outras configs:
+
+```python
+mask_key = MaskConfig(env_source=EnvSource.DOTENV, env_file_path=".env").mask_key()   # dev e testes
+mask_key = MaskConfig(env_source=EnvSource.SPARK, spark_session=spark).mask_key()     # Synapse, Databricks
+mask_key = MaskConfig(env_source=EnvSource.VAULT, secret_provider=cofre).mask_key()   # Key Vault
+```
+
+## Dado pessoal e leis de privacidade
+
+- A empresa escolhe as leis em `governance/organization.py`: `Organization(..., laws=(LGPD, GDPR))`.
+  Prontas: `LGPD`, `GDPR` e `CCPA`; outra é uma subclasse de `PrivacyLaw` no mesmo arquivo. Nenhuma vale por
+  padrão. Cada finalidade tem a base de cada lei: `legal_basis=(LGPD.CONTRATO, GDPR.CONTRACT)` (PRIV-10).
+- Toda leitura pela lib (`read_data_by_*`) devolve as colunas `personal` mascaradas: HMAC por
+  padrão, `PARTIAL` ou `REDACT` (padrão do dado sensível). Não existe opção para ler aberto.
+  Sem a chave, a leitura falha (`MaskKeyMissing`). A chave chega pelo `MaskConfig`, do Spark,
+  do `.env` (dev e testes) ou do cofre; no `daedaluspy run` o CLI usa o cofre de
+  `SECRETS_PROVIDER` e, só em dev e CI (`DAEDALUS_ENV=dev`), a variável `DATA_MASK_KEY`. O Parquet guarda só o identificador da
+  chave (`daedalus.mask_key`), e o marcador de coluna mascarada nunca basta: a lib confere o valor.
+- **A máscara não é controle de acesso.** O raw guarda o dado aberto: quem tem credencial do
+  storage lê sem a lib. Restrinja o acesso ao raw à identidade da ingestão (RBAC do container).
+  O `daedaluspy check` barra código que lê o lake por fora da entidade (PRIV-07) e o
+  `daedaluspy audit lake` acusa arquivo clear/model gravado sem a lib.
+- HMAC é pseudonimização, não anonimização (LGPD, art. 13, § 4º; GDPR, Art. 4(5)). A retenção
+  com `Erasure.ANONYMIZE` troca o valor por `***`, de forma irreversível.
+- A retenção roda pelo CLI: `daedaluspy retention --date AAAA-MM-DD` mostra o plano e
+  `--apply` executa. `legal_hold` (exceção da lei, ex.: `LGPD.GUARDA_OBRIGACAO_LEGAL`) impede a ação. A lib só declara o `Retention`.
+- `daedaluspy privacy ropa` gera o registro das operações a partir deste código, e
+  `daedaluspy privacy subject` acha um titular sem mostrar valor nem token.
+
+Isto é desenho técnico, não parecer jurídico: bases legais, finalidades, prazos e o registro
+das operações são validados pelo encarregado (DPO).

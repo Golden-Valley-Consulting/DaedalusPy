@@ -1,0 +1,15 @@
+include README.md
+include README.pt-BR.md
+include LICENSE
+include pyproject.toml
+include requirements*.txt
+recursive-include daedaluspy *.py
+recursive-include daedaluspy *.txt
+recursive-include daedaluspy *.md
+recursive-include daedaluspy *.tmpl
+recursive-include docs *.md
+recursive-exclude tests *
+global-exclude *.pyc
+global-exclude __pycache__
+global-exclude .git*
+global-exclude .pytest_cache

@@ -1,0 +1,31 @@
+"""Config do pipeline ${name}: as fontes, o alvo, os clientes que eles usam e o logger do run."""
+from typing import Any, Optional
+
+${entity_imports}
+from ${lib}.governance.masks import MaskKey
+from ${lib}.tools.logger import Logger
+
+from .base import ${pipeline_imports}
+
+
+class ${prefix}Config(PipelineConfig):
+    """${description}"""
+
+    def __init__(self, ${client_params}, mask_key: Optional[MaskKey], logger: Logger) -> None:
+        """
+        Args:
+${client_docs}
+            mask_key: chave da máscara do dado pessoal: MaskConfig(env_source=EnvSource...).mask_key().
+            logger: Logger da lib com os destinos do run (storage em todo run, e-mail só em erro).
+        """
+        super().__init__(
+            name="${name}",
+            tags=(${tags}),
+            engine=Engine.PANDAS,
+            logger=logger,
+            success_message="Success: Processamento de ${target_class} no ${system}.",
+            error_message="Error: Processamento de ${target_class} no ${system}.",
+            mask_key=mask_key,
+        )
+${sources_block}
+        self.target = Target(${target_class}, client=${target_client}, mode=WriteMode.${target_mode})

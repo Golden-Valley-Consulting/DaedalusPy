@@ -1,0 +1,5 @@
+# Versões exatas das ferramentas de lint do job "lint" do CI (pip install -e ".[dev]" -c constraints-lint.txt).
+# Têm de caber na faixa do extra dev do pyproject.toml; tests/test_lint_pins.py confere.
+# Para subir: troque aqui e no pyproject, rode "python -m ruff check ." e "python -m mypy daedaluspy".
+ruff==0.17.8
+mypy==2.5.0

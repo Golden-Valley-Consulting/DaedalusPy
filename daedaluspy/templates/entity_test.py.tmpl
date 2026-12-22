@@ -1,0 +1,15 @@
+"""Testes gerados pelo create-data para ${classname}: travam o caminho e o contrato."""
+from datetime import datetime  # noqa: F401  (usado quando a entidade pede date_reference)
+
+from ${lib}.data.${tier}.${module} import ${classname}
+
+
+def test_caminho_${layout_name}():
+    entidade = ${classname}(${init_call})
+    assert entidade.path_by_${suffix}(${file_arg}) == "${expected_path}"
+
+
+def test_fake_respeita_o_contrato():
+    # fake() respeita tipos e regras de coluna; um @check de tabela pode pedir ajuste do df aqui.
+    df = ${classname}.fake(rows=20, seed=1)
+    ${classname}(${init_call}).validate(df).raise_for_errors()

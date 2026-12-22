@@ -1,0 +1,9 @@
+"""Testes dos steps de ${name}, com dados falsos (Entidade.fake), sem tocar no lake."""
+${imports}
+from ..steps import ${first_step}
+
+
+def test_${first_step_snake}():
+${test_sources}${test_data}
+    result = ${first_step}(${first_step_test_args}).run(data)
+    assert result.success

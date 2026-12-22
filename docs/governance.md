@@ -1,0 +1,196 @@
+# Governança
+
+A governança é código na lib: donos, finalidades, glossário e políticas ficam ao lado das
+entidades, e o `check` confere tudo sem ler dado.
+
+## Dono da entidade
+
+Crie o domínio uma vez e passe o nome dele em cada entidade nova:
+
+```bash
+daedaluspy create-domain vendas --owner "Gerência comercial" --owner-contact dados-vendas@empresa.com.br --steward "Engenharia de dados de vendas" --steward-contact eng-dados@empresa.com.br --description "Pedidos, faturamento e clientes."
+daedaluspy create-data VendaMes --tier model --cloud azure --domain vendas
+```
+
+O primeiro comando acrescenta isto a `<lib>/governance/domains.py`, que é seu e pode ser editado:
+
+```python
+VENDAS = Domain(
+    "vendas",
+    description="Pedidos, faturamento e clientes.",
+    owner=Role("Gerência comercial", contact="dados-vendas@empresa.com.br"),
+    steward=Role("Engenharia de dados de vendas", contact="eng-dados@empresa.com.br"),
+)
+```
+
+O segundo aponta o domínio na entidade. Numa entidade que já existe, escreva você:
+
+```python
+self.domain = Domains.VENDAS
+self.certified_by = Domains.VENDAS.steward   # só na camada model
+```
+
+Use papéis com caixa de grupo, nunca nomes de pessoas.
+
+| Comando | Sem dono |
+| --- | --- |
+| `check` | Avisa (`GOV-01` e `GOV-02`) e sai com 0 |
+| `run`, `build`, `backfill` e o `main` em produção | Saem com 3 antes de ler qualquer dado |
+| `run --until`, `backfill --dry-run` | Só avisam, porque não gravam |
+
+São cobrados o alvo do pipeline e cada fonte que é entidade. Fonte de serviço não tem dono: o
+contrato dela é o `model`.
+
+## Glossário
+
+O termo de negócio mora na coluna:
+
+```python
+VALOR_LIQUIDO = Column(
+    "valor_liquido",
+    Decimal(14, 2),
+    description="Valor bruto menos desconto",
+    term="Valor líquido",
+    definition="Valor bruto do item menos o desconto concedido, em reais.",
+)
+```
+
+O `docs generate` junta os termos na seção "Glossário de negócio" do site.
+
+## Políticas da empresa
+
+Escreva regras próprias em `<lib>/governance/policies.py`. A função recebe a entidade e devolve
+a mensagem do problema, ou nada quando está tudo certo:
+
+```python
+@policy("ACME-01", severity="error")
+def model_tem_frescor(entity):
+    if entity.tier == "model" and entity.freshness is None:
+        return "entidade model sem freshness"
+```
+
+O `check` roda essas políticas junto com as nativas. Se a função levantar uma exceção, isso
+vira um achado de erro.
+
+## Políticas nativas
+
+O `check` sai com 3 quando há erro. Com `--warn-error`, aviso também conta como erro.
+
+### Projeto e pipeline
+
+| Código | Severidade | Confere |
+| --- | --- | --- |
+| `DPY001` | erro | Arquivos base da lib existem, têm carimbo e estão na versão instalada |
+| `DPY002` | erro | Toda entidade importa e passa na validação da declaração |
+| `DPY003` | erro | Arquivo da entidade em snake_case e classe em PascalCase |
+| `DPY004` | aviso | Entidade declara `save_by` e `Columns` tipadas |
+| `DPY005` | aviso | A docstring da entidade mostra o caminho que ela grava de verdade |
+| `DPY006` | erro | `config.py` e `flowbuilder.py` importam e passam na validação |
+| `DPY007` | aviso | A pasta do pipeline tem o mesmo nome do `name` do config |
+| `DPY008` | aviso | Todo step de `steps.py` está no `FlowBuilder` |
+| `DPY009` | aviso | `execute()` tem até 20 linhas |
+| `DPY010` | erro | O grafo de entidades e pipelines não tem ciclo |
+| `DPY011` | erro | Cada entidade é gravada por um pipeline só |
+| `DPY012` | aviso | Toda pasta do projeto pôde ser lida |
+
+### Governança e glossário
+
+| Código | Severidade | Confere |
+| --- | --- | --- |
+| `GOV-01` | aviso; o `run` sai com 3 | Entidade tem domínio, com dono e steward |
+| `GOV-02` | aviso; o `run` sai com 3 | Entidade `model` declara `certified_by` |
+| `GOV-03` | erro | Só pipeline `clear` lê `raw` |
+| `GOV-04` | aviso | Coluna de `clear` e `model` tem `description` |
+| `GOV-05` | aviso | Entidade `clear` e `model` tem `freshness` |
+| `GOV-06` | aviso | Não há outra entidade com nome ou colunas muito parecidas |
+| `GLO-01` | aviso | Entidade de `clear` e `model` tem docstring, e cada coluna tem `term` |
+| `GLO-02` | erro | O mesmo termo tem uma definição só |
+| `GLO-03` | erro | Todo termo tem definição, e toda definição tem termo |
+
+### Privacidade
+
+As regras valem para as leis que a empresa declara: veja [Leis de privacidade](privacy_laws.md).
+
+| Código | Severidade | Confere |
+| --- | --- | --- |
+| `PRIV-01` | erro | Coluna pessoal tem categoria e finalidade |
+| `PRIV-02` | erro | Consentimento tem `ConsentRef`; legítimo interesse tem teste de balanceamento; venda ou compartilhamento (CCPA) tem `opt_out` |
+| `PRIV-03` | erro | Dado sensível usa só base que a lei aceita para ele |
+| `PRIV-04` | erro | Dado de crianças e adolescentes declara `best_interest`, quando a lei trata deles |
+| `PRIV-05` | erro | Entidade com dado pessoal declara `subject_key`, e id pessoal é pessoal em toda entidade que aponta para ele |
+| `PRIV-06` | erro | Entidade com dado pessoal declara `retention` |
+| `PRIV-07` | erro | Nenhum código lê o lake por fora da entidade |
+| `PRIV-08` | erro | Finalidade e marca `personal` seguem na linhagem |
+| `PRIV-09` | erro | Não há CPF, e-mail, telefone ou documento declarado com `rules.identifier` real em código, notebooks e exemplos. Documento sem `valid=` é só aviso |
+| `PRIV-10` | erro | A empresa declara as leis, e toda finalidade tem base em cada lei da entidade |
+
+Em `PRIV-07` e `PRIV-09`, arquivo que não pôde ser lido vira aviso "não conferido".
+
+## Frescor
+
+```python
+from corp_data.governance import Freshness
+
+# no __init__ da entidade
+self.freshness = Freshness(warn_after_hours=26, error_after_hours=48)
+```
+
+```bash
+daedaluspy freshness --select tier:clear
+```
+
+Mede a idade da partição mais recente e sai com 4 se alguma venceu. Lê só metadado.
+
+## Auditar o lake
+
+O `check` olha o código. O `audit lake` compara o lake com o código, sem ler linhas nem gravar:
+
+```bash
+daedaluspy audit lake --prefix clear/venda_cliente
+```
+
+| Código | Severidade | O que achou |
+| --- | --- | --- |
+| `LAKE-01` | aviso | Entidade sem partição, ou com a última velha demais |
+| `LAKE-02` | erro | Arquivo que nenhuma entidade grava (órfão) |
+| `LAKE-03` | erro | Coluna faltando, sobrando ou com outro tipo |
+| `LAKE-04` | aviso | Partição além do prazo de retenção |
+| `LAKE-05` | erro | Coluna pessoal sem o marcador de máscara: gravada sem a lib |
+| `LAKE-06` | aviso | Tokens de chaves diferentes na mesma entidade |
+| `LAKE-07` | aviso | Token no formato da 2.0, ou sem identificador da chave |
+| `LAKE-08` | aviso | Formato que não dá para conferir só por metadado, como a máscara dos valores de uma tabela |
+| `LAKE-09` | aviso | Auditoria parcial: chegou ao `--max-files` |
+| `LAKE-10` | erro | Coluna marcada como mascarada, mas com valor fora da forma da máscara |
+| `LAKE-11` | erro | Coluna marcada como mascarada, sem estatística para conferir |
+| `LAKE-12` | erro | CPF, e-mail ou telefone no nome de um arquivo fora do raw |
+| `LAKE-13` | erro | Saída arquivo a arquivo com nome fora do padrão |
+
+- Sai com 3 quando há erro, e grava `.daedaluspy/audit_lake.json`.
+- Nomes de arquivo que podem ter dado pessoal aparecem como `pasta/***.<ext>`.
+- Com a chave da máscara disponível, confere também se o token é dela. Sem a chave, confere só a forma.
+- A conferência do `LAKE-10` usa o menor e o maior valor da coluna. Em colunas `PARTIAL`, um valor
+  aberto que fique entre os dois não aparece. A leitura pela lib mascara de qualquer jeito.
+
+O custo de leitura em cada nuvem está em [Contrato de storage](storage_contract.md#auditoria-do-lake-na-nuvem).
+
+## Exportar para um painel
+
+```bash
+daedaluspy governance export --to ./gov
+```
+
+Grava oito tabelas em Parquet, em `<tabela>/snapshot_date=<data>/`. Com
+`--to lake:<container>/<prefixo>`, grava no lake.
+
+| Tabela | Conteúdo |
+| --- | --- |
+| `gov_entity`, `gov_column` | O catálogo |
+| `gov_lineage` | O grafo do projeto |
+| `gov_policy_finding` | Os achados do `check` |
+| `gov_run`, `gov_quality` | As execuções e as regras do dado gravado |
+| `gov_drift` | Os achados do `audit lake`: rode-o antes |
+| `gov_glossary` | O glossário |
+
+Exportar de novo no mesmo dia sobrescreve.
+
+Veja também: [Dado pessoal](personal_data.md) | [Leis de privacidade](privacy_laws.md) | [CLI](cli.md)

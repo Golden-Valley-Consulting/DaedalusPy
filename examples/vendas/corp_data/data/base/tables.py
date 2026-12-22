@@ -1,0 +1,866 @@
+# daedaluspy-template: data/base/tables.py v2.1.0 sha256:eb5fdd3706d486d0
+"""
+Tabelas: Delta, Iceberg e bancos SQL (PostgreSQL e outros, SQL Server), com o handler e o provedor de cada
+uma.
+"""
+
+from __future__ import annotations
+
+import importlib
+import re
+import uuid
+from abc import abstractmethod
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime
+from io import BytesIO
+from pathlib import Path
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    ClassVar,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
+
+import pandas as pd
+
+from ...tools.logger.redact import verbose_log, verbose_text
+from .columns import (
+    EntityDeclarationError,
+    _is_null,
+)
+from .handlers import FileExtensionHandler
+from .save_by import (
+    SaveBy,
+)
+from .storage import (
+    SparkFileSystem,
+    StorageClientError,
+    StorageError,
+    StorageNotFound,
+    StoragePermissionError,
+    StorageProvider,
+    StorageUnsupported,
+    _utc,
+)
+
+if TYPE_CHECKING:
+    from .entity import BaseEntity
+    from .storage import T
+
+
+class _TableStoreProvider(StorageProvider):
+    """Base de quem guarda tabelas por nome (banco ou catálogo), e não arquivos por caminho."""
+
+    stores_files = False
+
+    def __init__(self, container: str, schema: str, table: Optional[str] = None):
+        super().__init__(container=container)
+        for label, value in (("schema", schema), ("table", table)):
+            if value is None and label == "table":
+                continue
+            if not isinstance(value, str) or not re.match(r"^[A-Za-z_][A-Za-z0-9_$]*$", value):
+                raise StorageError(f"{type(self).__name__}: {label} inválido: {value!r}. Use letras, números e '_'.")
+        self.schema = schema
+        self.table = table  # só para tabela que já existe com nome fora do snake_case (ex.: SC5010)
+
+    def table_name(self, filename: Optional[str]) -> str:
+        """``<banco ou catálogo>.<schema>.<tabela>``: o ``filename`` da entidade, ou ``table``."""
+        return f"{self.container}.{self.schema}.{self.table or filename}"
+
+    def url(self, path: str, storage_client: Any) -> str:
+        self.validate_client(storage_client)
+        return path
+
+    def _native(self, operation: str, client: Any, path: str, func: Callable[[], T]) -> T:
+        try:
+            return func()
+        except StorageError:
+            raise
+        except NotImplementedError:
+            raise StorageUnsupported(
+                f"{type(self).__name__} guarda tabelas, não arquivos: não dá para {operation} '{path}'.") from None
+        except Exception as exc:
+            verbose_log.debug("%s ao %s %s: %s", type(exc).__name__, operation, self.container, verbose_text(str(exc)))
+            raise StorageError(f"Falha ao {operation} {self.provider_name}:{self.container} ({type(exc).__name__}); "
+                               "rode com --verbose para ver o texto do erro.") from None
+
+    def describe(self) -> Dict[str, Any]:
+        info = {**super().describe(), "schema": self.schema}
+        return {**info, "table": self.table} if self.table else info
+
+
+class SQLStorageProvider(_TableStoreProvider):
+    """Banco relacional pelo SQLAlchemy (PostgreSQL e outros). SQL Server é ``TSQLStorageProvider``."""
+
+    provider_name = "sql"
+    client_description = "o Engine do SQLAlchemy do banco (DatabaseConfig.from_env(environ, database, secrets))"
+    extra = "sql"
+
+    def __init__(self, database: str, schema: str, table: Optional[str] = None):
+        super().__init__(database, schema, table)
+
+    def _accepts_dialect(self, name: str) -> bool:
+        return name != "mssql"
+
+    def _check_native_client(self, client: Any) -> None:
+        dialect = getattr(getattr(client, "dialect", None), "name", None)
+        if dialect is None or not hasattr(client, "connect") or not hasattr(client, "url"):
+            super()._check_native_client(client)
+        if dialect == "sqlite":  # o banco local do dev e do CI, aceito por todo provedor como o LocalContainer
+            self._check_container_name(Path(str(client.url.database or "")).stem)
+            return
+        if not self._accepts_dialect(str(dialect)):
+            raise StorageClientError(
+                f"{type(self).__name__} não aceita um Engine de {dialect}: SQL Server é TSQLStorageProvider e os outros "
+                "bancos são SQLStorageProvider."
+            )
+        self._check_container_name(client.url.database)
+
+    def _check_access_native(self, client: Any) -> None:
+        import sqlalchemy as sa
+
+        with client.connect() as connection:
+            connection.execute(sa.select(1))
+
+    def _permission_hint(self) -> str:
+        return (f"Dê ao usuário SELECT, INSERT e DELETE no schema {self.schema} (e CREATE TABLE e ALTER para a lib criar a "
+                "tabela), e nada fora dele.")
+
+
+class TSQLStorageProvider(SQLStorageProvider):
+    """SQL Server e Azure SQL (T-SQL)."""
+
+    provider_name = "tsql"
+    client_description = "o Engine do SQLAlchemy do SQL Server (TSQLConfig.from_env(environ, database, secrets))"
+    extra = "tsql"
+
+    def _accepts_dialect(self, name: str) -> bool:
+        return name == "mssql"
+
+
+class IcebergStorageProvider(_TableStoreProvider):
+    """Catálogo Iceberg (REST, Glue, Hive ou SQL). O arquivo fica onde o catálogo diz."""
+
+    provider_name = "iceberg"
+    client_description = "o Catalog do pyiceberg (IcebergConfig.from_env(environ, catalog, secrets))"
+    extra = "iceberg"
+
+    def __init__(self, catalog: str, namespace: str, table: Optional[str] = None):
+        super().__init__(catalog, namespace, table)
+
+    def _check_native_client(self, client: Any) -> None:
+        if not all(hasattr(client, name) for name in ("load_table", "create_table_transaction", "name")):
+            super()._check_native_client(client)
+        self._check_container_name(client.name)
+
+    def _check_access_native(self, client: Any) -> None:
+        client.list_namespaces()
+
+    def _permission_hint(self) -> str:
+        return f"Dê à identidade leitura e escrita nas tabelas do namespace {self.schema} do catálogo {self.container}."
+
+
+WRITTEN_AT = "_written_at"  # coluna da lib em toda tabela que ela grava: o instante (UTC), para o freshness
+
+
+LIB_TABLE_COLUMNS = ("_date_reference", "_path_sufix", WRITTEN_AT)
+
+
+TABLE_MODES = ("overwrite", "append", "merge")
+
+
+class TableSchemaError(StorageError):
+    """A tabela que já existe não bate com o contrato da entidade (ou não foi criada pela lib)."""
+
+
+@dataclass(frozen=True)
+class TableRef:
+    """A tabela de uma entidade e o que os handlers precisam saber dela."""
+
+    name: str  # o caminho no container (delta) ou banco.schema.tabela (sql) e catalogo.namespace.tabela (iceberg)
+    provider: StorageProvider
+    client: Any
+    schema: Any  # pyarrow.Schema: colunas do contrato e as da lib, na ordem em que a tabela é criada
+    contract: Tuple[str, ...]
+    personal: Tuple[str, ...]
+    partition: Optional[str]  # coluna da lib que separa as partes; None: a tabela inteira (SaveByTable)
+
+    def part_name(self, value: Any) -> str:
+        return self.name if value is None else f"{self.name}/{self.partition}={SaveBy.partition_text(value)}"
+
+
+@dataclass(frozen=True)
+class TablePart:
+    """Uma parte gravada da tabela: o valor da coluna de partição, as linhas e o instante da gravação."""
+
+    value: Any
+    rows: int
+    written_at: Optional[datetime]
+
+
+def _table_package(module: str, extra: str, package: str) -> Any:
+    try:
+        return importlib.import_module(module)
+    except ImportError as exc:
+        raise StorageUnsupported(f"Instale {package} para usar esta tabela: pip install <sua_lib>[{extra}].") from exc
+
+
+def _type_kind(arrow_type: Any) -> str:
+    """O tipo sem o que muda de um formato para outro (string e large_string, int32 e int64...)."""
+    import pyarrow.types as pt
+
+    if pt.is_decimal(arrow_type):
+        return f"decimal({arrow_type.precision},{arrow_type.scale})"
+    if pt.is_integer(arrow_type):
+        return "inteiro"
+    if pt.is_floating(arrow_type):
+        return "real"
+    if pt.is_boolean(arrow_type):
+        return "booleano"
+    if pt.is_timestamp(arrow_type):
+        return "data e hora"
+    if pt.is_date(arrow_type):
+        return "data"
+    return "texto" if "string" in str(arrow_type) else str(arrow_type)
+
+
+class TableHandler(FileExtensionHandler):
+    """Lê e grava uma tabela. Cada gravação é uma transação: quem lê vê o antes ou o depois, nunca o meio."""
+
+    tabular = True
+    provider_names: ClassVar[Tuple[str, ...]] = ()  # vazio: qualquer provedor de lake
+
+    def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> Any:
+        raise StorageUnsupported(f"{type(self).__name__}: tabela não é lida como arquivo; use read_data_by_*.")
+
+    def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None:
+        raise StorageUnsupported(f"{type(self).__name__}: tabela não é gravada como arquivo; use write_data_by_*.")
+
+    def accepts(self, provider: StorageProvider) -> bool:
+        if self.provider_names:
+            return provider.provider_name in self.provider_names
+        return provider.stores_files
+
+    def table_name(self, entity: "BaseEntity") -> str:
+        """Onde a tabela mora no container: ``<camada>/<path_prefix>/<filename>``."""
+        return f"{entity.data_layer.value}/{entity.path_prefix}/{entity.filename}"
+
+    # --- operações que a entidade chama ---------------------------------------------
+    def load(self, t: TableRef, part: Any) -> pd.DataFrame:
+        """As linhas da parte, só com as colunas do contrato; ``StorageNotFound`` sem tabela ou sem linhas na parte."""
+        with self._errors("ler", t), self._session(t) as session:
+            existing = self._columns(session, t)
+            if existing is None:
+                raise StorageNotFound(f"Tabela não encontrada: {t.name}")
+            if part is not None:
+                self._require_lib_columns(t, existing)
+            missing = [c for c in t.contract if c not in existing]
+            if missing and WRITTEN_AT not in existing:  # tabela de outro sistema: nome errado no contrato
+                raise TableSchemaError(
+                    f"{t.name}: a tabela não tem {', '.join(missing)}, que o contrato declara. Como corrigir: acerte o nome em "
+                    f"Columns. A tabela tem: {', '.join(existing)}. Nada foi lido."
+                )
+            frame = self._read(session, t, [c for c in t.contract if c in existing], part)
+        if part is not None and frame.empty:
+            raise StorageNotFound(f"Nenhuma linha em {t.part_name(part)}")
+        if missing:  # coluna nova do contrato que a tabela só ganha na próxima gravação
+            frame = frame.reindex(columns=list(t.contract)).astype({c: object for c in missing})
+        return frame.reset_index(drop=True)
+
+    def parts(self, t: TableRef) -> List[TablePart]:
+        """As partes gravadas, sem ler o contrato (só a coluna de partição e o instante da gravação)."""
+        with self._errors("listar", t), self._session(t) as session:
+            existing = self._columns(session, t)
+            if existing is None:
+                return []
+            if t.partition is not None:
+                self._require_lib_columns(t, existing)
+            return self._parts(session, t, WRITTEN_AT in existing)
+
+    def columns(self, t: TableRef) -> Optional[Dict[str, str]]:
+        """Coluna → tipo da tabela gravada, sem ler linha; ``None`` se ela não existe."""
+        with self._errors("conferir", t), self._session(t) as session:
+            return self._columns(session, t)
+
+    def exists(self, t: TableRef, part: Any) -> bool:
+        if part is not None:
+            return any(item.value == part for item in self.parts(t))
+        return self.columns(t) is not None
+
+    def save(self, t: TableRef, data: Any, part: Any, mode: str = "overwrite", keys: Sequence[str] = ()) -> None:
+        """Cria a tabela se faltar, acrescenta coluna nova do contrato e grava a parte numa transação."""
+        if mode not in TABLE_MODES:
+            raise ValueError(f"mode '{mode}' inválido: use {', '.join(TABLE_MODES)}.")
+        with self._errors("gravar", t), self._session(t) as session:
+            existing = self._columns(session, t)
+            if existing is None:
+                self._create(session, t)
+            else:
+                self._evolve(session, t, existing)
+            self._write(session, t, data, part, mode, tuple(keys))
+
+    def delete(self, t: TableRef, part: Any) -> None:
+        with self._errors("apagar", t), self._session(t) as session:
+            existing = self._columns(session, t)
+            if existing is None:
+                raise StorageNotFound(f"Tabela não encontrada: {t.name}")
+            self._require_lib_columns(t, existing)
+            self._delete(session, t, part)
+
+    def purge(self, t: TableRef) -> None:
+        """Apaga do disco as versões antigas da tabela (retenção e anonimização: o histórico guarda o dado apagado)."""
+        with self._errors("limpar o histórico de", t), self._session(t) as session:
+            if self._columns(session, t) is not None:
+                self._purge(session, t)
+
+    # --- conferência da tabela que já existe -----------------------------------------
+    def _require_lib_columns(self, t: TableRef, existing: Dict[str, str]) -> None:
+        missing = [c for c in (t.partition, WRITTEN_AT) if c is not None and c not in existing]
+        if missing:
+            raise TableSchemaError(
+                f"{t.name}: a tabela existe e não tem {', '.join(missing)}, que a lib põe em toda tabela que cria com este "
+                "save_by. Como corrigir: para só ler uma tabela de outro sistema, use SaveByTable(); para gravar, use "
+                "outro nome de tabela. Nada foi gravado."
+            )
+
+    def _evolve(self, session: Any, t: TableRef, existing: Dict[str, str]) -> None:
+        self._require_lib_columns(t, existing)
+        extra = [c for c in existing if c not in t.schema.names]
+        if extra:
+            raise TableSchemaError(
+                f"{t.name}: a tabela tem coluna(s) que o contrato não declara: {', '.join(extra)}. Como corrigir: declare "
+                "em Columns ou tire da tabela. Nada foi gravado."
+            )
+        changed = [
+            f"{f.name} ({existing[f.name]} na tabela, {_type_kind(f.type)} no contrato)"
+            for f in t.schema if existing.get(f.name) and existing[f.name] != _type_kind(f.type)
+        ]
+        if changed:
+            raise TableSchemaError(
+                f"{t.name}: tipo diferente do contrato em {'; '.join(changed)}. Como corrigir: volte o tipo no contrato ou "
+                "migre a tabela e regrave com backfill. Nada foi gravado."
+            )
+        new = [f for f in t.schema if f.name not in existing]
+        if new:
+            self._add_columns(session, t, new)
+
+    # --- o que cada formato implementa -----------------------------------------------
+    @contextmanager
+    def _session(self, t: TableRef) -> Iterator[Any]:
+        yield None
+
+    @contextmanager
+    def _errors(self, operation: str, t: TableRef) -> Iterator[None]:
+        """Erro do formato vira erro da lib, sem o texto (o driver repete valores da linha): ele só sai no --verbose."""
+        try:
+            yield
+        except (StorageError, EntityDeclarationError):
+            raise
+        except Exception as exc:
+            verbose_log.debug("%s ao %s %s: %s", type(exc).__name__, operation, t.name, verbose_text(str(exc)))
+            origin = getattr(exc, "orig", None)
+            code = str(getattr(origin, "sqlstate", None) or next(iter(getattr(origin, "args", ())), ""))
+            code = code if re.fullmatch(r"[0-9A-Z]{5}", code) else ""
+            detail = f"{type(exc).__name__}{f', SQLSTATE {code}' if code else ''}"
+            message = f"Falha ao {operation} {t.name} ({detail}); rode com --verbose para ver o texto do erro."
+            denied = re.search(r"\b(401|403)\b|unauthorized|forbidden|access ?denied|permission", str(exc), re.I)
+            if denied or code == "42501" or code.startswith("28"):
+                raise StoragePermissionError(
+                    f"Sem permissão para {operation} {t.name} ({detail}). {t.provider._permission_hint()}") from None
+            raise StorageError(message) from None
+
+    @abstractmethod
+    def _columns(self, session: Any, t: TableRef) -> Optional[Dict[str, str]]:
+        """Coluna → tipo (``_type_kind``; vazio: não comparar), ou ``None`` se a tabela não existe."""
+
+    @abstractmethod
+    def _create(self, session: Any, t: TableRef) -> None: ...
+
+    @abstractmethod
+    def _add_columns(self, session: Any, t: TableRef, new: Sequence[Any]) -> None: ...
+
+    @abstractmethod
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame: ...
+
+    @abstractmethod
+    def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None: ...
+
+    @abstractmethod
+    def _delete(self, session: Any, t: TableRef, part: Any) -> None: ...
+
+    def _purge(self, session: Any, t: TableRef) -> None:
+        """Formato sem histórico não tem o que limpar."""
+
+    def _parts(self, session: Any, t: TableRef, stamped: bool) -> List[TablePart]:
+        """Lê só as colunas da lib e agrupa (Delta e Iceberg; o SQL agrupa no banco)."""
+        columns = [c for c in (t.partition, WRITTEN_AT if stamped else None) if c is not None]
+        frame = self._read(session, t, columns or list(t.contract[:1]), None)
+        if t.partition is None:
+            written = frame[WRITTEN_AT].max() if stamped and len(frame) else None
+            return [TablePart(None, len(frame), _moment(written))]
+        return [
+            TablePart(_part_value(value), len(group), _moment(group[WRITTEN_AT].max()))
+            for value, group in frame.groupby(t.partition, sort=True)
+        ]
+
+
+def _moment(value: Any) -> Optional[datetime]:
+    """O instante da gravação em UTC, venha do pandas, do driver do banco ou como texto (sqlite)."""
+    return None if _is_null(value) else _utc(pd.Timestamp(value).to_pydatetime())
+
+
+def _part_value(value: Any) -> Any:
+    return value.to_pydatetime() if isinstance(value, pd.Timestamp) else value
+
+
+class DeltaHandler(TableHandler):
+    """Tabela Delta no lake: delta-rs com o cliente da nuvem, ou o Spark quando o cliente é ``SparkFileSystem``."""
+
+    @property
+    def extension(self) -> str:
+        return "delta"
+
+    @contextmanager
+    def _session(self, t: TableRef) -> Iterator[Any]:
+        t.provider.validate_client(t.client)
+        if isinstance(t.client, SparkFileSystem):
+            yield _SparkDelta(t)
+            return
+        deltalake = _table_package("deltalake", "delta", "deltalake")
+        uri, options = t.provider.table_location(t.name, t.client)
+        yield _DeltaRs(deltalake, uri, options)
+
+    def _columns(self, session: Any, t: TableRef) -> Optional[Dict[str, str]]:
+        found: Optional[Dict[str, str]] = session.columns()
+        return found
+
+    def _create(self, session: Any, t: TableRef) -> None:
+        # O log do Delta guarda min e max de cada coluna: o de coluna pessoal seria dado aberto no log.
+        # O booleano fica de fora porque o Delta do Spark o recusa nesta lista.
+        shown = [f.name for f in t.schema if f.name not in t.personal and f.name != t.partition
+                 and _type_kind(f.type) != "booleano"]
+        session.create(t.schema, t.partition, {"delta.dataSkippingStatsColumns": ",".join(f"`{c}`" for c in shown)})
+
+    def _add_columns(self, session: Any, t: TableRef, new: Sequence[Any]) -> None:
+        session.add_columns(new)
+
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
+        frame: pd.DataFrame = session.read(columns, session.where(t.partition, part))
+        return frame
+
+    def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
+        if mode == "merge":
+            on = [*keys, *([t.partition] if t.partition else [])]
+            session.merge(data, " AND ".join(f"t.`{c}` = s.`{c}`" for c in on))
+        elif mode == "append":
+            session.append(data)
+        else:
+            session.overwrite(data, session.where(t.partition, part))
+
+    def _delete(self, session: Any, t: TableRef, part: Any) -> None:
+        session.delete(session.where(t.partition, part))
+
+    def _purge(self, session: Any, t: TableRef) -> None:
+        session.vacuum()
+
+
+class _DeltaRs:
+    """A tabela Delta pelo delta-rs (pacote ``deltalake``), sem Spark."""
+
+    def __init__(self, deltalake: Any, uri: str, options: Dict[str, str]):
+        self._lib = deltalake
+        self._uri = uri
+        self._options = options or None
+
+    def _table(self) -> Any:
+        return self._lib.DeltaTable(self._uri, storage_options=self._options)
+
+    @staticmethod
+    def where(column: Optional[str], value: Any) -> Optional[str]:
+        if column is None or value is None:
+            return None
+        if isinstance(value, datetime):
+            return f"`{column}` = arrow_cast('{value.isoformat()}', 'Timestamp(Microsecond, None)')"
+        return f"`{column}` = DATE '{value.isoformat()}'" if isinstance(value, date) else f"`{column}` = '{value}'"
+
+    def columns(self) -> Optional[Dict[str, str]]:
+        import pyarrow as pa
+
+        if not self._lib.DeltaTable.is_deltatable(self._uri, self._options):
+            return None
+        return {f.name: _type_kind(f.type) for f in pa.schema(self._table().schema().to_arrow())}
+
+    def create(self, schema: Any, partition: Optional[str], properties: Dict[str, str]) -> None:
+        self._lib.DeltaTable.create(
+            self._uri, schema=self._lib.Schema.from_arrow(schema), partition_by=[partition] if partition else None,
+            configuration=properties, storage_options=self._options,
+        )
+
+    def add_columns(self, new: Sequence[Any]) -> None:
+        import pyarrow as pa
+
+        self._table().alter.add_columns(list(self._lib.Schema.from_arrow(pa.schema(list(new))).fields))
+
+    def read(self, columns: Sequence[str], where: Optional[str]) -> pd.DataFrame:
+        import pyarrow as pa
+
+        names = ", ".join(f"`{c}`" for c in columns)
+        query = f"SELECT {names} FROM t" + (f" WHERE {where}" if where else "")  # noqa: S608 - nomes do contrato
+        table: pd.DataFrame = pa.table(
+            self._lib.QueryBuilder().register("t", self._table()).execute(query.replace("`", '"')).read_all()
+        ).to_pandas(date_as_object=True)
+        return table
+
+    def overwrite(self, data: Any, where: Optional[str]) -> None:
+        self._lib.write_deltalake(self._table(), data, mode="overwrite", predicate=where)
+
+    def append(self, data: Any) -> None:
+        self._lib.write_deltalake(self._table(), data, mode="append")
+
+    def merge(self, data: Any, on: str) -> None:
+        (self._table().merge(data, predicate=on, source_alias="s", target_alias="t")
+         .when_matched_update_all().when_not_matched_insert_all().execute())
+
+    def delete(self, where: Optional[str]) -> None:
+        self._table().delete(where)
+
+    def vacuum(self) -> None:
+        self._table().vacuum(retention_hours=0, enforce_retention_duration=False, dry_run=False)
+
+
+class _SparkDelta:
+    """A tabela Delta pela sessão do Spark do notebook (Fabric, Synapse e Databricks já trazem o Delta)."""
+
+    KINDS = {  # tipo do Spark → ``_type_kind`` (decimal(p,s) já tem o mesmo nome)
+        **dict.fromkeys(("tinyint", "smallint", "int", "bigint"), "inteiro"), "float": "real", "double": "real",
+        "boolean": "booleano", "date": "data", "timestamp": "data e hora", "timestamp_ntz": "data e hora", "string": "texto",
+    }
+
+    def __init__(self, t: TableRef):
+        self._t = t
+        self._spark = t.client._spark
+        self._uri = t.provider.spark_uri(t.name, t.client)
+        self._sql_name = f"delta.`{self._uri}`"
+
+    @staticmethod
+    def where(column: Optional[str], value: Any) -> Optional[str]:
+        if column is None or value is None:
+            return None
+        if isinstance(value, datetime):
+            return f"`{column}` = TIMESTAMP_NTZ '{value.isoformat(sep=' ')}'"
+        return f"`{column}` = DATE '{value.isoformat()}'" if isinstance(value, date) else f"`{column}` = '{value}'"
+
+    def _frame(self, data: Any) -> Any:
+        from pyspark.sql.pandas.types import from_arrow_schema
+
+        rows = [tuple(row.values()) for row in data.to_pylist()]
+        return self._spark.createDataFrame(rows, from_arrow_schema(data.schema, prefer_timestamp_ntz=True))
+
+    def columns(self) -> Optional[Dict[str, str]]:
+        if not self._t.client.list_paths(f"{self._t.name}/_delta_log"):
+            return None
+        fields = self._spark.read.format("delta").load(self._uri).schema.fields
+        return {f.name: self.KINDS.get(f.dataType.simpleString(), f.dataType.simpleString()) for f in fields}
+
+    def create(self, schema: Any, partition: Optional[str], properties: Dict[str, str]) -> None:
+        writer = self._frame(schema.empty_table()).write.format("delta").options(**properties)
+        (writer.partitionBy(partition) if partition else writer).save(self._uri)
+
+    def add_columns(self, new: Sequence[Any]) -> None:
+        from pyspark.sql.pandas.types import from_arrow_type
+
+        names = ", ".join(f"`{f.name}` {from_arrow_type(f.type, prefer_timestamp_ntz=True).simpleString()}" for f in new)
+        self._spark.sql(f"ALTER TABLE {self._sql_name} ADD COLUMNS ({names})")
+
+    def read(self, columns: Sequence[str], where: Optional[str]) -> pd.DataFrame:
+        frame = self._spark.read.format("delta").load(self._uri)
+        rows = (frame.where(where) if where else frame).select(*columns).collect()
+        return pd.DataFrame([tuple(row) for row in rows], columns=list(columns))
+
+    def overwrite(self, data: Any, where: Optional[str]) -> None:
+        writer = self._frame(data).write.format("delta").mode("overwrite")
+        (writer.option("replaceWhere", where) if where else writer).save(self._uri)
+
+    def append(self, data: Any) -> None:
+        self._frame(data).write.format("delta").mode("append").save(self._uri)
+
+    def merge(self, data: Any, on: str) -> None:
+        source = self._frame(data)
+        view = f"daedalus_{uuid.uuid4().hex}"
+        source.createOrReplaceTempView(view)
+        try:
+            self._spark.sql(f"MERGE INTO {self._sql_name} t USING {view} s ON {on} "  # noqa: S608 - nomes da lib
+                            "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *")
+        finally:
+            self._spark.catalog.dropTempView(view)
+
+    def delete(self, where: Optional[str]) -> None:
+        self._spark.sql(f"DELETE FROM {self._sql_name}" + (f" WHERE {where}" if where else ""))  # noqa: S608
+
+    def vacuum(self) -> None:
+        check = "spark.databricks.delta.retentionDurationCheck.enabled"
+        previous = self._spark.conf.get(check, "true")
+        self._spark.conf.set(check, "false")
+        try:
+            self._spark.sql(f"VACUUM {self._sql_name} RETAIN 0 HOURS")
+        finally:
+            self._spark.conf.set(check, previous)
+
+
+class IcebergHandler(TableHandler):
+    """Tabela Iceberg num catálogo (REST, Glue, Hive ou SQL), pelo pyiceberg."""
+
+    provider_names = ("iceberg",)
+
+    @property
+    def extension(self) -> str:
+        return "iceberg"
+
+    def table_name(self, entity: "BaseEntity") -> str:
+        return str(entity.storage_provider.table_name(entity.filename))  # type: ignore[attr-defined]
+
+    @contextmanager
+    def _session(self, t: TableRef) -> Iterator[Any]:
+        t.provider.validate_client(t.client)
+        _table_package("pyiceberg", "iceberg", "pyiceberg[pyarrow]")
+        yield tuple(t.name.split(".")[1:])  # (namespace, tabela): o primeiro nome é o do catálogo
+
+    @staticmethod
+    def _where(t: TableRef, part: Any) -> Any:
+        from pyiceberg.expressions import AlwaysTrue, EqualTo
+
+        if part is None or t.partition is None:
+            return AlwaysTrue()
+        value = part.isoformat() if isinstance(part, date) else part
+        return EqualTo(t.partition, value)  # type: ignore[call-arg, arg-type, misc]
+
+    def _columns(self, session: Any, t: TableRef) -> Optional[Dict[str, str]]:
+        if not t.client.table_exists(session):
+            return None
+        return {f.name: _type_kind(f.type) for f in t.client.load_table(session).schema().as_arrow()}
+
+    def _create(self, session: Any, t: TableRef) -> None:
+        # Sem min e max de coluna pessoal nos manifestos: eles seriam dado aberto fora do arquivo de dados.
+        properties = {f"write.metadata.metrics.column.{c}": "none" for c in t.personal}
+        t.client.create_namespace_if_not_exists(session[:-1])
+        with t.client.create_table_transaction(session, schema=t.schema, properties=properties) as transaction:
+            if t.partition is not None:
+                with transaction.update_spec() as spec:
+                    spec.add_identity(t.partition)
+
+    def _add_columns(self, session: Any, t: TableRef, new: Sequence[Any]) -> None:
+        import pyarrow as pa
+
+        with t.client.load_table(session).update_schema() as update:
+            update.union_by_name(pa.schema(list(new)))
+
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
+        scan = t.client.load_table(session).scan(row_filter=self._where(t, part), selected_fields=tuple(columns))
+        frame: pd.DataFrame = scan.to_arrow().to_pandas(date_as_object=True)
+        return frame[list(columns)]
+
+    def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
+        table = t.client.load_table(session)
+        if mode == "merge":
+            if data.num_rows:  # o table.upsert recusa arquivo gravado antes de uma coluna nova do contrato
+                from pyiceberg.expressions import And
+                from pyiceberg.table.upsert_util import create_match_filter
+
+                with table.transaction() as transaction:
+                    transaction.delete(And(create_match_filter(data, list(keys)), self._where(t, part)))
+                    transaction.append(data)
+        elif mode == "append":
+            table.append(data)
+        else:
+            table.overwrite(data, overwrite_filter=self._where(t, part))
+
+    def _delete(self, session: Any, t: TableRef, part: Any) -> None:
+        t.client.load_table(session).delete(self._where(t, part))
+
+    def _purge(self, session: Any, t: TableRef) -> None:
+        """Expira os snapshots antigos e apaga os arquivos de dados que só eles usavam."""
+        table = t.client.load_table(session)
+        current = table.current_snapshot()
+        if current is None:
+            return
+
+        def data_files(snapshot: Any) -> Set[str]:
+            return {e.data_file.file_path for m in snapshot.manifests(table.io) for e in m.fetch_manifest_entry(table.io)}
+
+        old = [s for s in table.snapshots() if s.snapshot_id != current.snapshot_id]
+        if not old:
+            return
+        unused = set().union(*(data_files(s) for s in old)) - data_files(current)
+        table.maintenance.expire_snapshots().by_ids([s.snapshot_id for s in old]).commit()
+        for path in sorted(unused):
+            table.io.delete(path)
+
+
+class SQLHandler(TableHandler):
+    """Tabela de banco relacional, pelo SQLAlchemy: SQL Server e Azure SQL (T-SQL), PostgreSQL e outros."""
+
+    provider_names = ("sql", "tsql")
+    BATCH_ROWS = 5000
+
+    @property
+    def extension(self) -> str:
+        return "sql"
+
+    def table_name(self, entity: "BaseEntity") -> str:
+        return str(entity.storage_provider.table_name(entity.filename))  # type: ignore[attr-defined]
+
+    @contextmanager
+    def _session(self, t: TableRef) -> Iterator[Any]:
+        """Uma transação só: criar, apagar e inserir valem juntos ou não valem."""
+        t.provider.validate_client(t.client)
+        _table_package("sqlalchemy", "sql", "sqlalchemy")
+        with t.client.connect() as connection:
+            if t.client.dialect.name in ("postgresql", "mssql", "mysql"):  # dois runs na mesma parte não se misturam
+                connection = connection.execution_options(isolation_level="SERIALIZABLE")
+            with connection.begin():
+                yield connection
+
+    @staticmethod
+    def _type(arrow_type: Any, short: bool = False) -> Any:
+        import sqlalchemy as sa
+        from sqlalchemy.dialects import mssql, mysql
+
+        kind = _type_kind(arrow_type)
+        if kind.startswith("decimal"):  # o sqlite do dev não tem decimal: guarda o texto exato
+            return sa.Numeric(arrow_type.precision, arrow_type.scale).with_variant(sa.String(), "sqlite")
+        if kind == "data e hora":
+            zoned = arrow_type.tz is not None
+            return (sa.DateTime(timezone=zoned)
+                    .with_variant(mssql.DATETIMEOFFSET(6) if zoned else mssql.DATETIME2(6), "mssql")
+                    .with_variant(mysql.DATETIME(fsp=6), "mysql"))
+        types = {"inteiro": sa.BigInteger(), "real": sa.Double(), "booleano": sa.Boolean(), "data": sa.Date()}
+        if kind in types:
+            return types[kind]
+        return sa.Unicode(400) if short else sa.Unicode().with_variant(mysql.LONGTEXT(), "mysql")
+
+    def _table(self, t: TableRef) -> Any:
+        import sqlalchemy as sa
+
+        schema, name = t.provider.schema, t.provider.table or t.name.rsplit(".", 1)[-1]  # type: ignore[attr-defined]
+        if t.client.dialect.name == "sqlite":  # o banco local do dev não tem schema: ele entra no nome
+            schema, name = None, f"{schema}.{name}"
+        columns = [sa.Column(f.name, self._type(f.type, short=f.name == t.partition), index=f.name == t.partition,
+                             key=f.name) for f in t.schema]
+        return sa.Table(name, sa.MetaData(), *columns, schema=schema)
+
+    @staticmethod
+    def _where(t: TableRef, table: Any, part: Any) -> Any:
+        import sqlalchemy as sa
+
+        return sa.true() if part is None or t.partition is None else table.c[t.partition] == part
+
+    def _columns(self, session: Any, t: TableRef) -> Optional[Dict[str, str]]:
+        import sqlalchemy as sa
+
+        table = self._table(t)
+        inspector = sa.inspect(session)
+        if not inspector.has_table(table.name, schema=table.schema):
+            return None
+        return {str(c["name"]): self._kind(c["type"], t.client.dialect.name)
+                for c in inspector.get_columns(table.name, schema=table.schema)}
+
+    @staticmethod
+    def _kind(column_type: Any, dialect: str) -> str:
+        """O tipo do banco nos nomes de ``_type_kind``; vazio quando o banco guarda o tipo de outro jeito."""
+        import sqlalchemy as sa
+
+        if isinstance(column_type, sa.Float):
+            return "real"
+        if isinstance(column_type, sa.Numeric):
+            return f"decimal({column_type.precision},{column_type.scale})"
+        if (dialect == "sqlite" and isinstance(column_type, sa.String)) or type(column_type).__name__ == "TINYINT":
+            return ""  # o decimal do sqlite é texto e o booleano do MySQL é TINYINT
+        kinds = ((sa.Boolean, "booleano"), (sa.Integer, "inteiro"), (sa.DateTime, "data e hora"), (sa.Date, "data"),
+                 (sa.String, "texto"))
+        return next((kind for base, kind in kinds if isinstance(column_type, base)), "")
+
+    def _create(self, session: Any, t: TableRef) -> None:
+        import sqlalchemy as sa
+
+        table = self._table(t)
+        if table.schema and table.schema not in sa.inspect(session).get_schema_names():
+            session.execute(sa.schema.CreateSchema(table.schema))
+        table.create(session)
+
+    def _add_columns(self, session: Any, t: TableRef, new: Sequence[Any]) -> None:
+        import sqlalchemy as sa
+
+        table = self._table(t)
+        name = session.dialect.identifier_preparer.format_table(table)
+        for item in new:
+            column = sa.schema.CreateColumn(table.c[item.name]).compile(dialect=session.dialect)
+            session.execute(sa.DDL(f"ALTER TABLE {name} ADD {column}".replace("%", "%%")))
+
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
+        import sqlalchemy as sa
+
+        table = self._table(t)
+        rows = session.execute(sa.select(*[table.c[c] for c in columns]).where(self._where(t, table, part)))
+        return pd.DataFrame([tuple(row) for row in rows], columns=list(columns))
+
+    def _parts(self, session: Any, t: TableRef, stamped: bool) -> List[TablePart]:
+        import sqlalchemy as sa
+
+        table = self._table(t)
+        written = sa.func.max(table.c[WRITTEN_AT]) if stamped else sa.null()
+        if t.partition is None:
+            rows, moment = session.execute(sa.select(sa.func.count(), written).select_from(table)).one()
+            return [TablePart(None, int(rows), _moment(moment))]
+        column = table.c[t.partition]
+        found = session.execute(sa.select(column, sa.func.count(), written).group_by(column).order_by(column))
+        return [TablePart(value, int(rows), _moment(moment)) for value, rows, moment in found]
+
+    def _insert(self, session: Any, table: Any, data: Any) -> None:
+        import pyarrow as pa
+
+        if session.dialect.name == "sqlite":
+            for index, item in enumerate(data.schema):
+                if pa.types.is_decimal(item.type):
+                    data = data.set_column(index, item.name, data.column(index).cast(pa.string()))
+        for batch in data.to_batches(max_chunksize=self.BATCH_ROWS):
+            if batch.num_rows:
+                session.execute(table.insert(), batch.to_pylist())
+
+    def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
+        import sqlalchemy as sa
+
+        table = self._table(t)
+        if mode == "overwrite":
+            session.execute(table.delete().where(self._where(t, table, part)))
+        elif mode == "merge":
+            incoming = self._staging(session, t, data.select(list(keys)))
+            same = sa.and_(*[table.c[k] == incoming.c[k] for k in keys])
+            session.execute(table.delete().where(self._where(t, table, part), sa.exists().where(same)))
+            incoming.drop(session)
+        self._insert(session, table, data)
+
+    def _staging(self, session: Any, t: TableRef, keys: Any) -> Any:
+        """As chaves que chegaram, numa tabela temporária da transação: o MERGE apaga por elas e insere o novo."""
+        import sqlalchemy as sa
+
+        server = session.dialect.name == "mssql"
+        text = sa.Unicode(collation="DATABASE_DEFAULT") if server else None  # a tempdb pode ter outro collation
+        columns = [sa.Column(f.name, text if text is not None and _type_kind(f.type) == "texto" else self._type(f.type))
+                   for f in keys.schema]
+        name = f"daedalus_{uuid.uuid4().hex[:12]}"
+        staging = sa.Table(f"#{name}" if server else name, sa.MetaData(), *columns, prefixes=[] if server else ["TEMPORARY"])
+        staging.create(session)
+        self._insert(session, staging, keys)
+        return staging
+
+    def _delete(self, session: Any, t: TableRef, part: Any) -> None:
+        table = self._table(t)
+        session.execute(table.delete().where(self._where(t, table, part)))

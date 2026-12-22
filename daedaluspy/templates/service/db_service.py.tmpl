@@ -1,0 +1,119 @@
+"""Serviço de integração ${service} (banco PostgreSQL)."""
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Tuple
+
+from psycopg2 import sql
+from psycopg2.extensions import connection
+
+from .${auth_module} import ${auth_class}
+
+
+def _table(name: str) -> sql.Composable:
+    """Nome de tabela, opcionalmente com schema ("schema.tabela"), sempre como identificador."""
+    return sql.Identifier(*name.split("."))
+
+
+def _columns(names: List[str]) -> sql.Composable:
+    return sql.SQL(", ").join(sql.Identifier(name) for name in names)
+
+
+def _where(where: Dict[str, Any]) -> sql.Composable:
+    return sql.SQL(" AND ").join(
+        sql.SQL("{} = %s").format(sql.Identifier(column)) for column in where
+    )
+
+
+def _order_by(items: List[str]) -> sql.Composable:
+    """Aceita "coluna", "coluna ASC" ou "coluna DESC"."""
+    parts = []
+    for item in items:
+        column, _, direction = item.strip().partition(" ")
+        direction = direction.strip().upper() or "ASC"
+        if direction not in ("ASC", "DESC"):
+            raise ValueError(f"Direção de ordenação inválida: {direction}")
+        parts.append(sql.SQL("{} {}").format(sql.Identifier(column), sql.SQL(direction)))
+    return sql.SQL(", ").join(parts)
+
+
+@dataclass
+class QueryOptions:
+    where: Optional[Dict[str, Any]] = None
+    order_by: Optional[List[str]] = None
+    limit: Optional[int] = None
+    offset: Optional[int] = None
+
+
+@dataclass
+class ${service_class}:
+    """
+    Acesso ao banco com SQL composta por psycopg2.sql.
+
+    Nomes de tabela e coluna entram como identificadores (com aspas e escape);
+    valores entram sempre como parâmetros. Mesmo assim, não repasse nomes de
+    tabela ou coluna vindos do usuário final sem uma allowlist.
+    """
+
+    auth: ${auth_class}
+
+    def get(self, table: str, columns: Optional[List[str]] = None, options: Optional[QueryOptions] = None) -> List[Tuple]:
+        """Busca registros no banco de dados."""
+        conn: connection = self.auth.connect()
+        cols = _columns(columns) if columns else sql.SQL("*")
+        query = sql.SQL("SELECT {} FROM {}").format(cols, _table(table))
+        params: List[Any] = []
+        if options and options.where:
+            query += sql.SQL(" WHERE ") + _where(options.where)
+            params.extend(options.where.values())
+        if options and options.order_by:
+            query += sql.SQL(" ORDER BY ") + _order_by(options.order_by)
+        if options and options.limit is not None:
+            query += sql.SQL(" LIMIT %s")
+            params.append(int(options.limit))
+        if options and options.offset is not None:
+            query += sql.SQL(" OFFSET %s")
+            params.append(int(options.offset))
+        with conn.cursor() as cursor:
+            cursor.execute(query, params)
+            return cursor.fetchall()
+
+    def post(self, table: str, data: Dict[str, Any]) -> None:
+        """Insere um registro no banco de dados."""
+        if not data:
+            raise ValueError("Nenhum dado informado para INSERT.")
+        conn: connection = self.auth.connect()
+        query = sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
+            _table(table),
+            _columns(list(data.keys())),
+            sql.SQL(", ").join(sql.Placeholder() for _ in data),
+        )
+        with conn.cursor() as cursor:
+            cursor.execute(query, list(data.values()))
+        conn.commit()
+
+    def update(self, table: str, data: Dict[str, Any], options: QueryOptions) -> None:
+        """Atualiza registros no banco de dados."""
+        if not options or not options.where:
+            raise ValueError("UPDATE pede WHERE, para não alterar a tabela inteira.")
+        if not data:
+            raise ValueError("Nenhum dado informado para UPDATE.")
+        conn: connection = self.auth.connect()
+        set_clause = sql.SQL(", ").join(
+            sql.SQL("{} = %s").format(sql.Identifier(column)) for column in data
+        )
+        query = sql.SQL("UPDATE {} SET {} WHERE {}").format(
+            _table(table), set_clause, _where(options.where)
+        )
+        params = list(data.values()) + list(options.where.values())
+        with conn.cursor() as cursor:
+            cursor.execute(query, params)
+        conn.commit()
+
+    def delete(self, table: str, options: QueryOptions) -> None:
+        """Exclui registros no banco de dados."""
+        if not options or not options.where:
+            raise ValueError("DELETE pede WHERE, para não apagar a tabela inteira.")
+        conn: connection = self.auth.connect()
+        query = sql.SQL("DELETE FROM {} WHERE {}").format(_table(table), _where(options.where))
+        with conn.cursor() as cursor:
+            cursor.execute(query, list(options.where.values()))
+        conn.commit()

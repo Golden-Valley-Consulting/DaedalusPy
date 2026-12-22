@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Golden-Valley-Consulting/DaedalusPy/main/daedaluspy/schemas/freshness.schema.json",
+  "title": "DaedalusPy freshness.json (schema_version 1)",
+  "type": "object",
+  "required": [
+    "metadata",
+    "now",
+    "warn_error",
+    "summary",
+    "entities"
+  ],
+  "properties": {
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "now": {
+      "type": "string"
+    },
+    "warn_error": {
+      "type": "boolean"
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "ok",
+        "warn",
+        "error",
+        "none"
+      ]
+    },
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "entity",
+          "status",
+          "prefix",
+          "exit_code"
+        ],
+        "properties": {
+          "entity": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "warn",
+              "error",
+              "none"
+            ]
+          },
+          "prefix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partition": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "written_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "age_hours": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "warn_after_hours": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error_after_hours": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "files": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "message": {
+            "type": "string"
+          },
+          "fix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exit_code": {
+            "enum": [
+              0,
+              1,
+              4
+            ]
+          },
+          "connection": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "metadata": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "daedaluspy_version",
+        "generated_at",
+        "invocation_id",
+        "command"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1"
+        },
+        "daedaluspy_version": {
+          "type": "string"
+        },
+        "generated_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "invocation_id": {
+          "type": "string",
+          "minLength": 8
+        },
+        "command": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+"""Teste do step AdicionaCliente, gerado pelo create-step. Roda sem lake, com dados falsos (Entidade.fake)."""
+from corp_data.data.clear.venda_cliente import VendaCliente
+from corp_data.data.raw.cliente import Cliente
+
+from ..base import PipelineData, Source
+from ..steps import AdicionaCliente
+
+
+def test_adiciona_cliente():
+    clientes = Cliente.fake(rows=5, seed=2)
+    venda = VendaCliente.fake(rows=20, seed=1).drop(columns=["nome_cliente", "uf"])
+    venda["cliente_id"] = (venda.index % 5) + 1
+    fonte = Source(Cliente)
+    data = PipelineData.for_test(target=venda).add(fonte, clientes)
+    result = AdicionaCliente(clientes=fonte).run(data)
+    assert result.success
+    assert set(result.columns_added) == {"nome_cliente", "uf"}
+    assert result.output["nome_cliente"].notna().all()
