@@ -14,3 +14,6 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    ignore:
+      # uma linha por versão do Python: o Dependabot junta as duas e propõe uma faixa impossível
+      - dependency-name: snowflake-connector-python

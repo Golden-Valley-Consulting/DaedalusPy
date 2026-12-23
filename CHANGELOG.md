@@ -3,7 +3,7 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/);
 versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
-## [2.1.0] - não publicada
+## [2.1.0] - 2026-12-23
 
 Grafo, seleção e monitoramento do projeto, e pipeline arquivo a arquivo completo.
 Libs 2.0.0 sobem com `daedaluspy upgrade`; o carimbo dos arquivos base passa a
