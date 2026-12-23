@@ -101,7 +101,8 @@ def test_cli_reference_covers_every_command():
 @pytest.fixture
 def shell(tmp_path):
     """Roda um bloco bash como o leitor rodaria: pasta vazia, ``daedaluspy`` no PATH, sem variável do projeto."""
-    if shutil.which("bash") is None:  # pragma: no cover
+    bash = shutil.which("bash")  # pelo caminho: no Windows, só o nome abre o bash do WSL
+    if bash is None:  # pragma: no cover
         pytest.skip("precisa de bash")
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -114,7 +115,7 @@ def shell(tmp_path):
     env.update(PATH=f"{tools}{os.pathsep}{env['PATH']}", PYTHONPATH=str(ROOT), PYTHONIOENCODING="utf-8")
 
     def run(script):
-        result = subprocess.run(["bash", "-e", "-c", script], cwd=project, env=env, capture_output=True, text=True,
+        result = subprocess.run([bash, "-e", "-c", script], cwd=project, env=env, capture_output=True, text=True,
                                 encoding="utf-8")
         assert result.returncode == 0, f"{script}\n{result.stdout}\n{result.stderr}"
         return result.stdout

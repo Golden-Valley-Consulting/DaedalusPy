@@ -69,7 +69,7 @@ def test_cp1252_file_with_real_cpf_is_scanned(tmp_path):
 
 def test_utf16_with_bom_is_scanned(tmp_path):
     data = tmp_path / "export.txt"
-    data.write_text(f"cpf\r\n{cpf('111444777', formatted=True)}\r\n", encoding="utf-16")
+    data.write_bytes(f"cpf\r\n{cpf('111444777', formatted=True)}\r\n".encode("utf-16"))
     hits = scan.personal_data(tmp_path, [])
     assert [(h.file, h.line, h.kind) for h in hits] == [("export.txt", 2, "CPF")]
 

@@ -173,6 +173,8 @@ guardar o hash do conteúdo gerado.
   conteúdo já veio pela entidade. Leitura direta do lake continua sendo erro.
 - `create-pipeline` com fonte e alvo em bancos diferentes gera um parâmetro por banco (`banco_erp`, `banco_dw`).
 - `WriteMode.MERGE` no Iceberg aceita coluna nova no contrato; antes, a gravação falhava.
+- O serviço de banco do `create-service --type db` importa no Python 3.10; antes, falhava com `TypeError`.
+- No Windows, `check` e os comandos `create-*` mostram o caminho com `/`, igual aos outros sistemas.
 - `PRIV-05` acusa a coluna que aponta (`references`) para um id pessoal sem ser pessoal: o `privacy subject` não achava
   as linhas dela e saía com 0.
 - `PRIV-05` não sugere mais que a entidade dona do id aponte `references` para ela mesma.

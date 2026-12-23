@@ -222,6 +222,7 @@ class FakeContainerClient:
 
 class TestAzureProvider:
     def test_azure_operations_with_container_client(self):
+        pytest.importorskip("azure.core")
         provider = AzureStorageProvider(container="datalake")
         client = FakeContainerClient("datalake")
         provider.save_data_buffer(b"1", "raw/x/a.csv", client)

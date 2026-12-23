@@ -168,7 +168,7 @@ def test_unmasked_read_only_inside_the_write(tmp_path):
 def test_nothing_outside_the_write_calls_the_unmasked_read():
     """Só o _write_combined (na entidade) chama a leitura sem máscara; CLI, show e test leem pelo read_data_by_*."""
     callers = sorted(
-        str(path.relative_to(PACKAGE)) for path in PACKAGE.rglob("*.py")
+        path.relative_to(PACKAGE).as_posix() for path in PACKAGE.rglob("*.py")
         if "_load_existing_for_write(" in path.read_text(encoding="utf-8")
     )
     assert callers == ["lib_template/data/base/entity.py"]

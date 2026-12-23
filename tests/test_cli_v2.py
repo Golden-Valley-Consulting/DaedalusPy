@@ -466,6 +466,7 @@ class TestPytestAndPath:
 # ---------------------------------------------------------------------------
 class TestDoctorAndUpgrade:
     def test_doctor_never_prints_secret_values(self, shop, cli_runner, monkeypatch):
+        pytest.importorskip("azure.storage.blob")  # sem o SDK o doctor falha de propósito; o job de integração tem
         monkeypatch.setenv("AZURE_STORAGE_CONNECTION_STRING", "AccountKey=segredo-que-nao-pode-vazar")
         result = _ok(cli_runner(["doctor", "--json"]))
         assert "segredo-que-nao-pode-vazar" not in result["stdout"] + result["stderr"]

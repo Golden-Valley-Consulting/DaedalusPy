@@ -59,7 +59,7 @@ def test_cp1252_keeps_accents_it_has(example):
 
 def test_ascii_of_and_make_safe():
     assert ascii_of("a → b ← c · ✓ é 中") == "a -> b <- c - OK e ?"
-    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", newline="\n")
     make_safe(stream)
     stream.write("→ ação ✓\n")
     stream.flush()
