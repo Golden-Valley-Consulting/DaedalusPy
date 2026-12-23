@@ -68,6 +68,11 @@ aprovar o que escreveu. As verificações valem para todos. Tag `v*` não muda n
 As regras estão em [.github/rulesets](.github/rulesets). Depois de mudar um arquivo, importe-o em
 *Settings > Rules > Rulesets > New ruleset > Import a ruleset* e apague a regra antiga: o GitHub não lê a pasta sozinho.
 
+A organização só aceita as actions do próprio GitHub, `pypa/gh-action-pypi-publish` e `ossf/scorecard-action`. Um
+workflow com outra action nem inicia: libere-a antes em *Settings > Actions > General* da organização.
+
+Para rodar o CI, a segurança ou o CodeQL de novo sem um commit, use *Actions > (workflow) > Run workflow*.
+
 ## Regras para o código gerado
 
 O DaedalusPy gera código que vai rodar em ambientes de dados de terceiros, então:

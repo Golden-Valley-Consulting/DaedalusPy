@@ -50,11 +50,11 @@ def harness(tmp_path):
 
     def run(env_extra, pytest_output="5 passed in 0.10s", with_node=False):
         fake_python = tmp_path / "python"
-        fake_python.write_text(f"#!{BASH}\necho '{pytest_output}'\nexit 0\n", encoding="utf-8")
+        fake_python.write_text(f"#!/bin/sh\necho '{pytest_output}'\nexit 0\n", encoding="utf-8")
         fake_python.chmod(0o755)
         node = bin_dir / "node"
         if with_node:
-            node.write_text(f"#!{BASH}\nexit 0\n", encoding="utf-8")
+            node.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             node.chmod(0o755)
         elif node.exists():
             node.unlink()
@@ -70,7 +70,8 @@ def harness(tmp_path):
             'printf "MOTIVO %s\\n" "${FAILED[@]:-}"',
         ])
         env = {"PATH": str(bin_dir), "LANG": "C.UTF-8", **env_extra}
-        done = subprocess.run([BASH, "-c", program], capture_output=True, text=True, env=env, cwd=tmp_path)
+        done = subprocess.run([BASH, "-c", program], capture_output=True, text=True, encoding="utf-8",
+                              env=env, cwd=tmp_path)
         assert done.returncode == 0, done.stderr
         return done.stdout
 

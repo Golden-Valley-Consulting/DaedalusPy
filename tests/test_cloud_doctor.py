@@ -67,6 +67,7 @@ def _checks(result):
 
 
 def test_offline_with_local_lake_is_all_ok(project, cli_runner, monkeypatch, tmp_path):
+    pytest.importorskip("azure.storage.blob")  # sem o SDK o doctor falha de propósito; o job de integração tem
     monkeypatch.setenv("LAKE_LOCAL_ROOT", str(tmp_path / "lake"))
     result = cli_runner(["doctor", "--offline", "--json"], cwd=project)
     assert result["success"], result["stdout"] + result["stderr"]
@@ -79,6 +80,7 @@ def test_offline_with_local_lake_is_all_ok(project, cli_runner, monkeypatch, tmp
 
 
 def test_connection_opens_each_lake_of_the_pipelines(project, cli_runner, monkeypatch, tmp_path):
+    pytest.importorskip("azure.storage.blob")  # sem o SDK o doctor falha de propósito; o job de integração tem
     monkeypatch.setenv("LAKE_LOCAL_ROOT", str(tmp_path / "lake"))
     result = cli_runner(["doctor", "--connection", "--json"], cwd=project)
     assert result["success"], result["stdout"] + result["stderr"]
@@ -245,6 +247,7 @@ def test_personal_entities_come_from_the_columns(project):
 
 
 def test_without_mask_key_and_personal_data_doctor_fails(project, cli_runner, monkeypatch, tmp_path, no_network):
+    pytest.importorskip("azure.storage.blob")  # sem o SDK o doctor falha de propósito; o job de integração tem
     monkeypatch.setenv("LAKE_LOCAL_ROOT", str(tmp_path / "lake"))
     monkeypatch.delenv("DATA_MASK_KEY")
     text = cli_runner(["doctor", "--offline"], cwd=project)
@@ -264,6 +267,7 @@ def test_without_mask_key_and_personal_data_doctor_fails(project, cli_runner, mo
 
 
 def test_with_mask_key_doctor_passes_and_never_prints_the_key(project, cli_runner, monkeypatch, tmp_path, no_network):
+    pytest.importorskip("azure.storage.blob")  # sem o SDK o doctor falha de propósito; o job de integração tem
     monkeypatch.setenv("LAKE_LOCAL_ROOT", str(tmp_path / "lake"))
     monkeypatch.setenv("DATA_MASK_KEY", MASK_KEY + CANARY)
     for flags in (["--offline"], ["--offline", "--json"], []):
@@ -284,6 +288,7 @@ def test_short_mask_key_fails(project, cli_runner, monkeypatch, tmp_path):
 
 
 def test_doctor_leaves_the_mask_key_of_the_lib_as_it_found(project, cli_runner, monkeypatch, tmp_path):
+    pytest.importorskip("azure.storage.blob")  # sem o SDK o doctor falha de propósito; o job de integração tem
     monkeypatch.setenv("LAKE_LOCAL_ROOT", str(tmp_path / "lake"))
     assert cli_runner(["doctor"], cwd=project)["success"]
     import sys

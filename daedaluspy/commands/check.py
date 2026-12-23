@@ -154,7 +154,7 @@ def _import_errors(manifest: Manifest) -> List[ErrorInfo]:
         path, _, line = where.rpartition(":")
         if path:
             try:
-                where = f"{Path(path).resolve().relative_to(manifest.root)}:{line}"
+                where = f"{Path(path).resolve().relative_to(manifest.root).as_posix()}:{line}"
             except ValueError:
                 pass
         errors.append(ErrorInfo(

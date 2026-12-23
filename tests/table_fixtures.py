@@ -101,6 +101,8 @@ def _tree(root: Path) -> bytes:
 
 
 def make_store(name: str, tmp_path: Path, request: Any) -> TableStore:
+    if name.startswith("delta"):
+        pytest.importorskip("deltalake")
     if name == "delta":
         client = LocalStorageProvider(tmp_path / "lake", "datalake").client()
         return TableStore(name, "delta", lambda: AzureStorageProvider(container="datalake"), client,

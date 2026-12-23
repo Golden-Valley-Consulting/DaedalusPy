@@ -325,7 +325,8 @@ class TestDeclaration:
         assert self._entity("delta", AzureStorageProvider(container="datalake"), SaveByTable()).layout() == "clear/vendas/tabela"
 
     def test_wrong_client(self, tmp_path):
-        import sqlalchemy as sa
+        sa = pytest.importorskip("sqlalchemy")
+        pytest.importorskip("pyodbc")
 
         provider = SQLStorageProvider(database="dw", schema="vendas")
         with pytest.raises(StorageClientError, match="outro"):
@@ -516,10 +517,15 @@ class TestConfig:
             IcebergConfig.from_env({}, "corp")
 
     def test_password_never_shows(self):
+        pytest.importorskip("sqlalchemy")
+        pytest.importorskip("psycopg")
         engine = DatabaseConfig.from_env({"DB_HOST": "h", "DB_USER": "u"}, "dw", DictProvider({"DB_PASSWORD": "s3gredo"}))
         assert "s3gredo" not in repr(engine) and engine.url.drivername == "postgresql+psycopg"
 
     def test_postgres_requires_tls_unless_declared(self):
+        pytest.importorskip("sqlalchemy")
+        pytest.importorskip("psycopg")
+
         def engine(**extra):
             return DatabaseConfig.from_env({"DB_HOST": "h", "DB_USER": "u", **extra}, "dw", DictProvider({"DB_PASSWORD": "x"}))
 
@@ -534,10 +540,9 @@ class TestConfig:
         assert engine.url.query["Authentication"] == "ActiveDirectoryMsi" and engine.url.username is None
 
     def test_iceberg_rest_uses_the_vault(self, monkeypatch):
-        import pyiceberg.catalog
-
+        catalog = pytest.importorskip("pyiceberg.catalog")
         seen = {}
-        monkeypatch.setattr(pyiceberg.catalog, "load_catalog", lambda name, **options: seen.update(name=name, **options))
+        monkeypatch.setattr(catalog, "load_catalog", lambda name, **options: seen.update(name=name, **options))
         IcebergConfig.from_env({"ICEBERG_URI": "https://c", "ICEBERG_WAREHOUSE": "w"}, "corp",
                                DictProvider({"ICEBERG_CREDENTIAL": "id:s"}))
         assert seen == {"name": "corp", "type": "rest", "uri": "https://c", "warehouse": "w", "credential": "id:s"}

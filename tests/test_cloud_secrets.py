@@ -380,6 +380,9 @@ def test_local_lake_comes_from_the_environment_it_receives(tmp_path):
 
 @pytest.mark.parametrize("config", [AzureConfig, AWSConfig, GoogleConfig, LocalConfig, OneLakeConfig, DatabricksConfig])
 def test_factories_have_no_default_container_nor_read_os_environ(config, monkeypatch, tmp_path):
+    sdk = {AzureConfig: "azure.storage.blob", AWSConfig: "boto3", GoogleConfig: "google.cloud.storage"}.get(config)
+    if sdk:
+        pytest.importorskip(sdk)
     monkeypatch.setenv("LAKE_LOCAL_ROOT", str(tmp_path))  # no os.environ: a fábrica não olha
     with pytest.raises(TypeError):
         config.from_env()  # sem ambiente nem container: nada é adivinhado

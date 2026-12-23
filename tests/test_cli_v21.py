@@ -264,6 +264,8 @@ def brasilia(monkeypatch):
     """Máquina no horário de Brasília (UTC-3): o horário ingênuo divergiria do UTC em três horas."""
     import time
 
+    if not hasattr(time, "tzset"):
+        pytest.skip("o Windows não troca o fuso do processo (time.tzset)")
     monkeypatch.setenv("TZ", "BRT3")
     time.tzset()
     yield

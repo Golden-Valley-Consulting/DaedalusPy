@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import psycopg2
-from psycopg2.extensions import connection
+from psycopg2.extensions import connection as PgConnection
 
 
 @dataclass
@@ -16,7 +16,7 @@ class ${auth_class}:
     user: str
     password: str = field(repr=False)
     sslmode: str = "require"  # verify-full confere o certificado do servidor; disable, só em dev
-    connection: Optional[connection] = field(default=None, repr=False)
+    connection: Optional[PgConnection] = field(default=None, repr=False)
 
     @classmethod
     def from_config(cls, config: Any) -> "${auth_class}":
@@ -30,7 +30,7 @@ class ${auth_class}:
             sslmode=config.DB_SSLMODE,
         )
 
-    def connect(self) -> connection:
+    def connect(self) -> PgConnection:
         """Abre a conexão com o banco, ou devolve a que já está aberta."""
         if not self.connection:
             self.connection = psycopg2.connect(

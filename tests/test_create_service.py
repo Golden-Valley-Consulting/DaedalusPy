@@ -230,6 +230,7 @@ def test_source_service_without_model_suggests_the_generated_model(temp_workspac
 
     from daedaluspy.project.discovery import purge_modules
 
+    pytest.importorskip("requests")  # o serviço gerado importa requests
     assert cli_runner(["create-lib", "corp"])["success"]
     created = cli_runner(["create-service", "Erp", "--type", "api", "--models", "uf:str"])
     assert created["success"], created["stderr"]

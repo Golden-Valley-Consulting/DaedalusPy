@@ -21,7 +21,7 @@ def test_seed_then_run(shop, cli_runner, tmp_path):
     govern_shop(shop)
     for entity in ("Pedido", "shop.Cliente"):
         result = _ok(cli_runner(["seed", entity, *DAY]))
-        assert "dado falso" in result["stdout"] and str(_lake(tmp_path)) in result["stdout"]
+        assert "dado falso" in result["stdout"] and _lake(tmp_path).as_posix() in result["stdout"]
     assert _files(tmp_path) == ["raw/cliente/2026/12/2026.12.18/cliente.csv", "raw/pedido/2026/12/2026.12.18/pedido.csv"]
     _ok(cli_runner(["run", "loja_vendas_clear", *DAY]))
 

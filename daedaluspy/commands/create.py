@@ -20,7 +20,7 @@ DRY_RUN_HELP = "Mostra cada arquivo (criar, sobrescrever, inalterado) e o diff, 
 
 def _relative(path: Path) -> str:
     try:
-        return str(Path(path).resolve().relative_to(Path.cwd().resolve()))
+        return Path(path).resolve().relative_to(Path.cwd().resolve()).as_posix()
     except ValueError:
         return str(path)
 
