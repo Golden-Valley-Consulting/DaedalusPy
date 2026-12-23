@@ -58,7 +58,7 @@ cloud-tests = [
     "google-cloud-secret-manager>=2.18",
     "gcp-storage-emulator>=2024.8",
     "databricks-sdk>=0.30",
-    "snowflake-connector-python>=4.8.1,!=5.0.*,!=5.1.*; python_version >= '3.11'",
+    "snowflake-connector-python>=5.0,<4.9; python_version >= '3.11'",
     "snowflake-connector-python>=4.7.3; python_version < '3.11'",
     "cryptography>=49",
     "pyspark>=3.5.8",
