@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Golden-Valley-Consulting/DaedalusPy/main/daedaluspy/schemas/audit_cloud.schema.json",
+  "title": "DaedalusPy audit_cloud.json (schema_version 1)",
+  "description": "Resultado do 'daedaluspy audit cloud': a nuvem contra o código, com o veredito de cada entidade; nunca valor de linha.",
+  "type": "object",
+  "required": [
+    "metadata",
+    "generated_at",
+    "daedaluspy_version",
+    "git_commit",
+    "libs",
+    "date_reference",
+    "date_reference_source",
+    "prefix",
+    "summary",
+    "scanned",
+    "findings",
+    "entities",
+    "published"
+  ],
+  "properties": {
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "daedaluspy_version": {
+      "type": "string"
+    },
+    "git_commit": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "libs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "date_reference": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "date_reference_source": {
+      "enum": [
+        "flag",
+        "today_utc"
+      ],
+      "description": "De onde veio a data de referência: 'flag' (--date) ou 'today_utc' (sem --date, a data de hoje em UTC, mostrada também na saída de texto)."
+    },
+    "prefix": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "errors",
+        "warnings",
+        "files_read",
+        "partial",
+        "conforming",
+        "non_conforming",
+        "unverified",
+        "values_checked",
+        "values_read"
+      ],
+      "properties": {
+        "errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "type": "boolean"
+        },
+        "token_verifier": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Por lib com dado pessoal: o identificador da chave (k1:...) com que o verificador dos tokens h1 do min/max foi conferido (LAKE-10), ou null quando a chave não estava disponível e só a forma foi conferida. Nunca a chave."
+        },
+        "conforming": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "non_conforming": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unverified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "values_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "values_checked": {
+          "type": "boolean",
+          "description": "false com --metadata-only: os valores das colunas pessoais não foram conferidos."
+        }
+      }
+    },
+    "scanned": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "published": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Onde o --publish gravou o resultado de cada container."
+    },
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "lib",
+          "entity",
+          "tier",
+          "status",
+          "errors",
+          "warnings"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "lib": {
+            "type": "string"
+          },
+          "entity": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "conforme",
+              "não conforme",
+              "não verificado"
+            ]
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warnings": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "metadata": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "daedaluspy_version",
+        "generated_at",
+        "invocation_id",
+        "command"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1"
+        },
+        "daedaluspy_version": {
+          "type": "string"
+        },
+        "generated_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "invocation_id": {
+          "type": "string",
+          "minLength": 8
+        },
+        "command": {
+          "type": "string"
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "code",
+        "severity",
+        "lib",
+        "entity",
+        "column",
+        "path",
+        "message",
+        "fix"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^(LAKE|CLOUD)-\\d{2}$"
+        },
+        "severity": {
+          "enum": [
+            "error",
+            "warn"
+          ]
+        },
+        "lib": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "column": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "fix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Achado só com metadado: nenhum campo carrega valor de linha (por isso additionalProperties é false)."
+    }
+  }
+}

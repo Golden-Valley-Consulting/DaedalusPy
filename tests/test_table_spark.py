@@ -226,3 +226,27 @@ def test_unity_catalog(spark, name, tmp_path):
     client_errado = UnityCatalogConfig.from_spark(spark, "outro")
     with pytest.raises(StorageClientError, match="outro"):
         Venda(DIA).read_data_by_date(client_errado, MASK)
+
+
+def test_retention_reaches_what_a_deletion_vector_hides(spark):
+    """Numa tabela com deletion vectors (o padrão do Databricks), apagar a linha não a tirava do Parquet."""
+    import pyarrow.parquet as pq
+
+    schema = f"dv_{uuid.uuid4().hex[:8]}"
+    client = UnityCatalogConfig.from_spark(spark, "spark_catalog")
+    folder = Path(spark.conf.get("spark.sql.warehouse.dir").removeprefix("file:")) / f"{schema}.db"
+    store = TableStore("unity", "sql", lambda: UnityCatalogStorageProvider(catalog="spark_catalog", schema=schema), client,
+                       lambda: b"", schema)
+    Venda = store.entity(tier=DataLayerOptions.RAW)
+    for day, row, cpf in ((DIA, 1, CPFS[0]), (OUTRO, 2, CPFS[2])):
+        Venda(day).write_data_by_date(put(sales((row,)), cpf=cpf), client, MASK)
+    table = f"spark_catalog.{schema}.venda_cliente"
+    assert not spark.sql(f"SHOW TBLPROPERTIES {table}").filter(
+        "key = 'delta.enableDeletionVectors' AND value = 'true'").count()  # a lib cria sem
+    spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('delta.enableDeletionVectors'='true')")
+    spark.sql(f"OPTIMIZE {table}").collect()
+    Venda(DIA)._delete_table_part(Venda(DIA).path_by_date(), client)
+    Venda(DIA)._purge_table(client)
+    left = {cpf for p in folder.rglob("*.parquet") if "_delta_log" not in str(p)
+            for cpf in pq.read_table(p).column("cpf").to_pylist()}
+    assert left == {CPFS[2]}

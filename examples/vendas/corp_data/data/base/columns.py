@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/columns.py v2.2.0 sha256:47edb51ff64fd6a6
+# daedaluspy-template: data/base/columns.py v2.2.0 sha256:026ad65457996051
 """Contrato da entidade: tipos e regras das colunas, validação, conversão e dados de exemplo."""
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from ...governance.masks import (
 from ...governance.types import (
     Personal,
 )
-from ...tools.frames import bound, each_value, is_null, null_mask, series_of, text
+from ...tools.frames import bound, each_value, is_null, null_mask, series_of, text, to_pandas
 from ...tools.logger.redact import Identifier
 from ...tools.text import plural
 
@@ -48,7 +48,7 @@ __all__ = [
 SAMPLE_ROWS = 5
 
 
-_COLUMN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_COLUMN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 class EntityDeclarationError(ValueError):
@@ -106,12 +106,19 @@ class Rule:
     severity: str = "error"
     params: Tuple[Any, ...] = ()
     applies_to_masked: bool = False
+    engine: str = "polars"  # "pandas": ``func`` recebe e devolve uma Series do pandas
 
     def __post_init__(self) -> None:
+        if self.engine not in ("polars", "pandas"):
+            raise EntityDeclarationError(f"Regra {self.name}: engine deve ser 'polars' ou 'pandas'.")
         if self.severity not in ("error", "warn"):
             raise EntityDeclarationError(f"Regra {self.name}: severity deve ser 'error' ou 'warn'.")
 
     def failing(self, series: pl.Series) -> pl.Series:
+        if self.engine == "pandas":
+            func: Callable[[Any], Any] = self.func
+            found = func(to_pandas(series.to_frame()).iloc[:, 0])
+            return pl.Series(series.name, [not is_null(v) and bool(v) for v in found], dtype=pl.Boolean)
         return self.func(series).cast(pl.Boolean).fill_null(False)
 
 
@@ -266,6 +273,7 @@ class Column(str):
     default: Any
     term: Optional[str]
     definition: Optional[str]
+    date_format: Optional[str]
     owner: Optional[type]
     attr: Optional[str]
 
@@ -281,6 +289,7 @@ class Column(str):
         default: Any = NO_DEFAULT,
         term: Optional[str] = None,
         definition: Optional[str] = None,
+        date_format: Optional[str] = None,
     ) -> "Column":
         if not isinstance(name, str) or not _COLUMN_NAME.match(name):
             raise EntityDeclarationError(f"Nome de coluna inválido: {name!r}. Use letras, números e '_'.")
@@ -296,6 +305,10 @@ class Column(str):
         for label, value in (("term", term), ("definition", definition)):
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise EntityDeclarationError(f"Coluna '{name}': {label} deve ser um texto não vazio.")
+        if date_format is not None and (dtype not in (date, datetime) or "%" not in str(date_format)):
+            raise EntityDeclarationError(
+                f"Coluna '{name}': date_format é o formato do texto de uma coluna date ou datetime (ex.: \"%d/%m/%Y\")."
+            )
         obj = super().__new__(cls, name)
         obj.dtype = dtype
         obj.nullable = bool(nullable)
@@ -306,6 +319,7 @@ class Column(str):
         obj.default = default
         obj.term = None if term is None else term.strip()
         obj.definition = None if definition is None else definition.strip()
+        obj.date_format = date_format
         obj.owner = None
         obj.attr = None
         return obj
@@ -361,6 +375,7 @@ class Column(str):
             "personal": personal,
             "references": reference,
             "default": None if not self.has_default else repr(self.default),
+            "date_format": self.date_format,
         }
 
 
@@ -526,7 +541,7 @@ def polars_type(dtype: Any) -> Any:
             datetime: pl.Datetime("us")}.get(dtype)
 
 
-def _moments(values: pl.Series, utc: bool) -> Optional[pl.Series]:
+def _moments(values: pl.Series, utc: bool, date_format: Optional[str] = None) -> Optional[pl.Series]:
     """A coluna como data e hora sem fuso (``utc``: no horário UTC, se tinha um); ``None`` se é preciso o caminho lento."""
     kind = values.dtype
     if kind == pl.Date:
@@ -539,7 +554,9 @@ def _moments(values: pl.Series, utc: bool) -> Optional[pl.Series]:
         return None
     raw = values.str.strip_chars()
     if not raw.str.contains(_ISO_MOMENT).all():
-        return None
+        if date_format is None or raw.str.contains(_ISO_MOMENT).any():
+            return None
+        return raw.str.to_datetime(date_format, time_unit="us", strict=False)
     raw = raw.str.replace("T", " ", literal=True)
     size = raw.str.len_bytes()
     full = pl.select(pl.when(size == 10).then(raw + " 00:00:00").when(size == 16).then(raw + ":00").otherwise(raw)).to_series()
@@ -556,7 +573,7 @@ def _convert_columnar(values: pl.Series, column: Column) -> Optional[pl.Series]:
     if kind == pl.Object or kind.is_nested():
         return None
     if dtype in (date, datetime):
-        moments = _moments(values, utc=dtype is datetime)
+        moments = _moments(values, utc=dtype is datetime, date_format=column.date_format)
         return moments if moments is None or dtype is datetime else moments.dt.date()
     if kind == pl.String:
         values = values.str.strip_chars()
@@ -597,6 +614,27 @@ def _convert_series(values: pl.Series, column: Column) -> pl.Series:
     return found.fill_nan(None) if found.dtype.is_float() else found
 
 
+def _moment(value: Any, date_format: Optional[str]) -> Any:
+    """
+    O valor como ``Timestamp``. Número e dia e mês só com algarismos (``05/04/2026``) são recusados: dariam outra data
+    sem erro. O texto que não é ISO precisa de ``date_format`` na coluna, ou do mês por extenso (``18-dez-2026``).
+    """
+    import pandas as pd
+
+    if isinstance(value, bool) or not isinstance(value, (str, date)):
+        raise ValueError("número não é data")
+    if not isinstance(value, str):
+        return pd.Timestamp(value)
+    found = value.strip()
+    if date_format is not None and not re.match(_ISO_MOMENT, found):
+        return pd.Timestamp(datetime.strptime(found, date_format))
+    if re.fullmatch(r"\d{8}", found):
+        return pd.Timestamp(datetime.strptime(found, "%Y%m%d"))
+    if re.match(r"\d{1,2}[/.-]\d{1,2}[/.-]\d", found) or not re.search(r"\d{4}-\d{2}-\d{2}|\d.*[A-Za-z]{3}|[A-Za-z]{3}.*\d", found):
+        raise ValueError("data ambígua: declare date_format")
+    return pd.to_datetime(found, errors="raise")
+
+
 def _convert_values(values: List[Any], column: Column) -> List[Any]:
     """O caminho lento, valor a valor, com o que o Polars não converte: texto fora do padrão (" 1e3", "18-dez-2026")."""
     import pandas as pd
@@ -626,7 +664,7 @@ def _convert_values(values: List[Any], column: Column) -> List[Any]:
     if dtype is float:
         return list(pd.to_numeric(series, errors="raise").astype("float64"))
     if dtype in (datetime, date):
-        moments = [None if is_null(value) else value for value in pd.to_datetime(series, errors="raise")]
+        moments = [None if is_null(value) else _moment(value, column.date_format) for value in values]
         if dtype is date:
             return [None if m is None else m.date() for m in moments]
         naive = [None if m is None else m.tz_convert("UTC").tz_localize(None) if m.tzinfo else m for m in moments]
@@ -686,6 +724,8 @@ def type_problem_text(entity: str, column: str, expected: str, count: int, total
         listed = shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} e {shown[-1]}"
         rest = f" e mais {count - len(shown)}" if count > len(shown) else ""
         where.append(f"{'linha' if count == 1 else 'linhas'} {listed}{rest}, contando de 1, sem cabeçalho")
+    if expected in ("date", "datetime") and "str" in found:
+        where.append('data que não é AAAA-MM-DD pede date_format na coluna, ex.: date_format="%d/%m/%Y"')
     where.append("o valor não é mostrado")
     return f"{entity}.{column}: {count} de {plural(total, 'linha')} não {verb} para {expected} ({'; '.join(where)})"
 

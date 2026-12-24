@@ -107,6 +107,19 @@ class FakeBigQuery:
     def create_dataset(self, dataset: Any, exists_ok: bool = False) -> None:
         self._db.execute(f'CREATE SCHEMA IF NOT EXISTS "{dataset.project}"."{dataset.dataset_id}"')
 
+    def get_dataset(self, name: str) -> Any:
+        from google.api_core.exceptions import NotFound
+
+        project, schema = name.split(".")
+        found = self._db.execute("SELECT 1 FROM information_schema.schemata WHERE catalog_name = ? AND schema_name = ?",
+                                 [project, schema]).fetchall()
+        if not found:
+            raise NotFound(name)
+        return SimpleNamespace(dataset_id=schema)
+
+    def list_tables(self, dataset: str) -> list:
+        return [SimpleNamespace(table_id=name.rsplit(".", 1)[-1]) for name in self.tables if name.startswith(f"{dataset}.")]
+
     def create_table(self, table: Any, exists_ok: bool = False) -> None:
         columns = ", ".join(f'"{f.name}" {self._type(f)}' for f in table.schema)
         self._db.execute(f"CREATE TABLE {self._sql_name(table)} ({columns})")

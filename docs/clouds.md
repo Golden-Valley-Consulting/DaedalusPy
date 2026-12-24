@@ -92,7 +92,7 @@ Toda origem implementa `SecretProvider.get_secret(name) -> str`. Monte a que o a
 | `SECRETS_PROVIDER` | Classe | Variáveis | Identidade e papel mínimo |
 |---|---|---|---|
 | `keyvault` | `KeyVaultSecretProvider` | `AZURE_KEY_VAULT_URL` | managed identity com **Key Vault Secrets User** no cofre |
-| `synapse` | `NotebookKeyVaultProvider` (nome do cofre) | `AZURE_KEY_VAULT_URL`, `SYNAPSE_KEY_VAULT_LINKED_SERVICE` (opcional) | MI do workspace com Key Vault Secrets User |
+| `synapse` | `NotebookKeyVaultProvider` (nome do cofre) | `AZURE_KEY_VAULT_URL`, `SYNAPSE_KEY_VAULT_LINKED_SERVICE` | MI do workspace com Key Vault Secrets User |
 | `fabric` | `NotebookKeyVaultProvider` (URL do cofre) | `AZURE_KEY_VAULT_URL` | identidade que executa o notebook, com Key Vault Secrets User |
 | `aws` | `AwsSecretsManagerProvider` | `AWS_REGION`, `SECRETS_PREFIX` (opcional) | papel IAM com `secretsmanager:GetSecretValue` só em `<prefixo>*` |
 | `gcp` | `GcpSecretManagerProvider` | `GOOGLE_CLOUD_PROJECT` | service account com `roles/secretmanager.secretAccessor` no segredo |
@@ -145,7 +145,8 @@ lake = AzureConfig.from_spark(spark, "datalake", "corplake")   # abfss:// com a 
 - Variáveis (Spark pool → *Apache Spark configuration*, com `spark.yarn.appMasterEnv.<VAR>`
   e `spark.executorEnv.<VAR>`): `AZURE_STORAGE_ACCOUNT_NAME=corplake`,
   `SECRETS_PROVIDER=synapse`, `AZURE_KEY_VAULT_URL=https://cofre-dados.vault.azure.net/`,
-  e opcionalmente `SYNAPSE_KEY_VAULT_LINKED_SERVICE=ls_keyvault`. São só nomes e URLs.
+  e `SYNAPSE_KEY_VAULT_LINKED_SERVICE=ls_keyvault`. São só nomes e URLs. Sem o linked service, o Synapse lê o
+  cofre com a credencial de quem roda o notebook, e não com a identidade do workspace.
   Segredo não vai em configuração do pool.
 - Segredos: `NotebookKeyVaultProvider` usa `notebookutils.credentials.getSecret` (ou
   `mssparkutils` em runtime antigo) com o nome do cofre. O `DefaultAzureCredential` não
@@ -164,7 +165,9 @@ self.storage_provider = OneLakeStorageProvider(workspace="Vendas", lakehouse="co
 lake = OneLakeConfig.from_spark(spark, "Vendas", "corp")  # abfss://Vendas@onelake.dfs.fabric.microsoft.com/corp.Lakehouse/Files
 ```
 
-- O lake começa em `<lakehouse>.Lakehouse/Files`. O container é o workspace (nome ou GUID).
+- O lake começa em `<lakehouse>.Lakehouse/Files`. O container é o workspace.
+- Use o nome do workspace e o do lakehouse, ou o GUID dos dois (aí a pasta é só o GUID, sem `.Lakehouse`). Workspace com
+  espaço no nome só abre pelo GUID no Spark e no Delta.
 - Variáveis: `ONELAKE_WORKSPACE`, `ONELAKE_LAKEHOUSE`, `SECRETS_PROVIDER=fabric` e
   `AZURE_KEY_VAULT_URL`. O Fabric recebe a URL do cofre.
 - Fora do Fabric (job externo), use `OneLakeConfig.from_env`. Ele monta o `ContainerClient`
@@ -220,18 +223,19 @@ lake = AWSConfig.from_spark(spark, "corp-lake", scheme="s3")   # EMRFS/Glue: s3:
 {
   "Version": "2012-10-17",
   "Statement": [
-    {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::corp-lake",
-     "Condition": {"StringLike": {"s3:prefix": ["raw/*", "clear/*", "model/*"]}}},
-    {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"],
-     "Resource": ["arn:aws:s3:::corp-lake/raw/*", "arn:aws:s3:::corp-lake/clear/*", "arn:aws:s3:::corp-lake/model/*"]},
+    {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:ListBucketMultipartUploads"], "Resource": "arn:aws:s3:::corp-lake"},
+    {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+     "Resource": ["arn:aws:s3:::corp-lake/raw/*", "arn:aws:s3:::corp-lake/clear/*", "arn:aws:s3:::corp-lake/model/*",
+                  "arn:aws:s3:::corp-lake/_control/*", "arn:aws:s3:::corp-lake/logs/*"]},
     {"Effect": "Allow", "Action": "secretsmanager:GetSecretValue",
      "Resource": "arn:aws:secretsmanager:sa-east-1:123456789012:secret:corp/*"}
   ]
 }
 ```
 
-  Acrescente `s3:DeleteObject` só se o pipeline apaga arquivos, e `kms:Decrypt` na chave,
-  se o bucket ou o segredo usam CMK. A credencial vem do papel do job, nunca de chave
+  `s3:ListBucket` vale para o bucket inteiro: com uma condição por prefixo, o S3 responde 403 no lugar de 404 para
+  arquivo que não existe, e a lib não sabe a diferença. `s3:DeleteObject` é preciso porque trocar a partição gravada pelo
+  Spark apaga as partes antigas. Se o bucket ou o segredo usam CMK, dê `kms:Decrypt` e `kms:GenerateDataKey` na chave. A credencial vem do papel do job, nunca de chave
   de acesso no código.
 
 ## GCP Dataproc
@@ -243,11 +247,12 @@ lake = GoogleConfig.from_spark(spark, "corp-lake")   # gs:// (conector do Datapr
 
 - Variáveis: `GOOGLE_CLOUD_PROJECT`, `SECRETS_PROVIDER=gcp`. A credencial é a service
   account do cluster ou do batch (ADC). Fora do GCP, use Workload Identity Federation, não
-  arquivo de chave.
+  arquivo de chave. A tabela Delta é a exceção: o `deltalake` ainda não aceita Workload Identity Federation no GCS.
 - Papéis na service account do job:
   - **`roles/storage.objectUser`** no bucket para ler e gravar. Use
     **`roles/storage.objectViewer`** para só ler. Uma IAM condition em
-    `resource.name.startsWith(...)` restringe a um prefixo.
+    `resource.name.startsWith(...)` restringe a leitura e a gravação a um prefixo, mas não vale para listar: a lib lista,
+    então o papel precisa de `storage.objects.list` no bucket sem condição.
   - **`roles/secretmanager.secretAccessor`** só nos segredos usados.
 
 ## Snowflake (stage interno)
@@ -262,9 +267,9 @@ lake = SnowflakeConfig.from_env(os.environ, "CORP_DB.LAKE.DATALAKE", secrets=cof
   `_ . / = + -`, e nenhuma aspa chega ao SQL. Como `REMOVE` apaga por prefixo, a lib
   recusa apagar quando o prefixo pega outros arquivos.
 - Autenticação, sem senha. `SNOWFLAKE_AUTHENTICATOR` aceita:
-  - `WORKLOAD_IDENTITY` (recomendado). Usa a identidade do ambiente (Azure, AWS, GCP ou
-    OIDC), sem segredo. Variáveis: `SNOWFLAKE_ACCOUNT` e
-    `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER=AZURE|AWS|GCP|OIDC`. Precisa do conector 3.17 ou
+  - `WORKLOAD_IDENTITY` (recomendado). Usa a identidade do ambiente (Azure, AWS ou
+    GCP), sem segredo. Variáveis: `SNOWFLAKE_ACCOUNT` e
+    `SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER=AZURE|AWS|GCP`. Precisa do conector 3.17 ou
     mais novo, e de um usuário de serviço criado com `WORKLOAD_IDENTITY` (veja *Workload
     identity federation* na documentação do Snowflake).
   - `SNOWFLAKE_JWT` (par de chaves). Variáveis: `SNOWFLAKE_USER` e `SNOWFLAKE_ACCOUNT`. Os

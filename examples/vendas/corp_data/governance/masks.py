@@ -1,4 +1,4 @@
-# daedaluspy-template: governance/masks.py v2.2.0 sha256:d4474d025d6b3a4e
+# daedaluspy-template: governance/masks.py v2.2.0 sha256:2c4abdebc79a8101
 """
 Máscara de dado pessoal aplicada em toda leitura pela lib.
 
@@ -83,6 +83,7 @@ from ..tools.frames import (
 from ..tools.logger.redact import (
     normalized_name,
     register_secret,
+    scrub_text,
     shown_path,
     split_extension,
 )
@@ -91,6 +92,7 @@ from .types import Category, Mask, Personal
 
 MASK_KEY_ENV = "DATA_MASK_KEY"
 MIN_KEY_LENGTH = 16
+MIN_KEY_SYMBOLS = 5  # caracteres diferentes
 MASKED_ATTR = "daedalus_masked"
 KEY_ATTR = "daedalus_mask_key"
 PARQUET_METADATA_KEY = b"daedalus.masked"
@@ -115,7 +117,8 @@ _TOKEN_CHECK_LABEL = b"daedalus.mask-token-check"
 _PARTIAL_CPF = re.compile(r"^\*\*\*\.\d{3}\.\d{3}-\*\*$")
 _PARTIAL_CNPJ = re.compile(r"^\*\*\.\*\*\*\.\d{3}/\d{4}-\*\*$")
 _PARTIAL_DIGITS = re.compile(r"^\*+\d{0,4}$")
-_PARTIAL_EMAIL = re.compile(r"^[^@*\s]?\*\*\*@[^@]*$")
+_PARTIAL_EMAIL = re.compile(r"^[^@*\s]?\*\*\*@[^@\s,;:/|<>()\"']+$")
+_COLUMN_LIKE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _PARTIAL_WORD = re.compile(r"^(?:\S\*+|\*)$")
 
 logger = logging.getLogger(__name__)
@@ -203,6 +206,11 @@ def _checked(raw: Any, where: str) -> bytes:
     if len(key) < MIN_KEY_LENGTH:
         raise _missing(
             f"Chave de máscara curta demais ({plural(len(key), 'caractere')}; mínimo {MIN_KEY_LENGTH})", where,
+            f"gere uma chave aleatória com pelo menos {MIN_KEY_LENGTH} caracteres (ex.: 32 bytes em base64)",
+        )
+    if len(set(key.strip())) < MIN_KEY_SYMBOLS:
+        raise _missing(
+            f"Chave de máscara fraca (com poucos caracteres diferentes): quem a adivinha desfaz os tokens", where,
             f"gere uma chave aleatória com pelo menos {MIN_KEY_LENGTH} caracteres (ex.: 32 bytes em base64)",
         )
     register_secret(key)  # a chave some de qualquer log ou mensagem de erro limpa pela lib
@@ -394,12 +402,16 @@ def _is_partial(text: str) -> bool:
 
 def partial_mask(value: Any) -> str:
     """Mantém só o formato."""
+    if not isinstance(value, str) and (isinstance(value, (bytes, bytearray)) or hasattr(value, "__iter__")):
+        return REDACTED  # lista, struct e bytes não têm um formato para manter
     text = str(value).strip()
     if _is_partial(text):
         return text
     if "@" in text:
         local, _, domain = text.partition("@")
-        return f"{local[:1]}***@{domain}"
+        masked = f"{local[:1]}***@{domain}"
+        # só um e-mail sozinho mantém o domínio: num texto maior, o que vem depois do @ também é dado da pessoa
+        return masked if EMAIL_PATTERN.match(text) and _PARTIAL_EMAIL.match(masked) else REDACTED
     if _ONLY_DIGITS_AND_SEPARATORS.match(text):
         digits = re.sub(r"\D", "", text)
         if len(digits) == 11 and not text.startswith(("(", "+")):
@@ -518,11 +530,24 @@ def _contract_name(contract: Any) -> str:
     return str(getattr(contract, "__name__", type(contract).__name__))
 
 
+def shown_column_names(columns: Sequence[Any]) -> List[str]:
+    """
+    Os nomes de coluna fora do contrato para uma mensagem ou relatório.
+
+    Num CSV sem cabeçalho, ou depois de um ``pivot``, o nome é um valor: o que não tem forma de nome sai pela posição.
+    """
+    return [
+        str(name) if _COLUMN_LIKE.match(str(name)) and scrub_text(str(name)) == str(name) else f"(nome {n} escondido)"
+        for n, name in enumerate(columns, start=1)
+    ]
+
+
 def undeclared_message(contract: Any, columns: List[str]) -> str:
     """Aviso das colunas fora do contrato em quatro partes: o quê, onde, como corrigir, o que não aconteceu."""
     name = _contract_name(contract)
+    columns = shown_column_names(columns)
     listed = ", ".join(columns)
-    first = columns[0]
+    first = next((c for c in columns if _COLUMN_LIKE.match(c)), "coluna")
     constant = re.sub(r"\W+", "_", first).strip("_").upper() or "COLUNA"
     if getattr(contract, "Columns", None) is None and is_dataclass(contract if isinstance(contract, type) else type(contract)):
         where = f"o model {name} (dataclass do Models do serviço) não declara esses campos"
@@ -684,13 +709,30 @@ def _warn_stale(name: str, columns: List[str], old: Optional[str], new: str) -> 
     warnings.warn(message, MaskKeyRotation, stacklevel=3)
 
 
+def _hide_undeclared_fields(data: Any, contract: Any) -> Any:
+    """JSON lido como veio: nos registros do contrato, o campo que ele não declara sai ``***``, como a coluna de uma tabela."""
+    declared = set(declared_columns(contract))
+    records = data if isinstance(data, list) else [data]
+    extra = list(dict.fromkeys(
+        str(key) for record in records if isinstance(record, dict) and declared & record.keys() for key in record
+        if key not in declared))
+    if not extra:
+        return data
+    _warn_undeclared(contract, extra)
+    hidden = [
+        {key: value if key in declared or value is None else REDACTED for key, value in record.items()}
+        if isinstance(record, dict) and declared & record.keys() else record for record in records
+    ]
+    return hidden if isinstance(data, list) else hidden[0]
+
+
 def apply_masks(df: Any, contract: Any, mask_key: Optional[MaskKey]) -> Any:
     """Mascara toda coluna pessoal do contrato e registra no marcador. Aceita Polars ou pandas; devolve Polars."""
     personal = personal_columns(contract)
     name = getattr(contract, "__name__", type(contract).__name__)
     if not is_frame(df):
         if not personal:
-            return df
+            return _hide_undeclared_fields(df, contract)
         raise MaskError(
             f"{name} tem colunas pessoais ({', '.join(personal)}) mas o dado lido não é tabular (DataFrame); "
             "a leitura foi bloqueada para não entregar dado aberto."
@@ -743,7 +785,7 @@ def redact_personal(df: Any, contract: Any) -> Any:
     if undeclared:
         _warn_undeclared(contract, undeclared)
     if is_pandas(df):
-        out = df.copy()
+        out = df.reset_index(drop=True)  # o índice também pode ser dado pessoal
         for column in personal:
             if column in out.columns:
                 out[column] = REDACTED

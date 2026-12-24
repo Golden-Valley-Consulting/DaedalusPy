@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any, ClassVar, Dict, List, Optional, Sequence
 
@@ -196,6 +196,7 @@ class ParquetParts:
     """
 
     MANIFEST: ClassVar[str] = "_partes.json"
+    _ABANDONED_AFTER: ClassVar[timedelta] = timedelta(days=1)
     _PART: ClassVar[re.Pattern[str]] = re.compile(r"/\d{8}T\d{12}Z/part-[^/]+\.parquet$")
 
     def __init__(self, provider: StorageProvider, client: Any, path: str):
@@ -230,7 +231,7 @@ class ParquetParts:
         if not new:
             raise StorageError(f"O Spark não gravou nenhuma parte em {folder}. A partição ficou como estava.")
         self._save(new)
-        for old in before:
+        for old in dict.fromkeys([*before, *self._abandoned()]):
             self._provider.delete(old, self._client)
         if self._provider.exists(self.path, self._client):
             self._provider.delete(self.path, self._client)
@@ -248,8 +249,19 @@ class ParquetParts:
         before = self.paths()
         if before:
             self._provider.delete(self.manifest, self._client)
-        for old in before:
+        for old in dict.fromkeys([*before, *(self._abandoned() if before else ())]):
             self._provider.delete(old, self._client)
+
+    def _abandoned(self) -> List[str]:
+        """O que uma gravação interrompida deixou há mais de um dia; a mais nova pode ainda estar em curso."""
+        limit = f"{datetime.now(timezone.utc) - self._ABANDONED_AFTER:%Y%m%dT%H%M%S%fZ}"
+        valid = set(self.paths())
+        found = []
+        for path in self._provider.list_paths(self.folder, self._client):
+            instant = path.removeprefix(f"{self.folder}/").split("/", 1)[0]
+            if re.fullmatch(r"\d{8}T\d{12}Z", instant) and instant < limit and path not in valid:
+                found.append(path)
+        return found
 
     def delete(self, part: str) -> None:
         """Apaga uma parte (retenção) e a tira da lista."""

@@ -102,7 +102,10 @@ def partition_of(entity: Any, path: str, pattern: Optional[Pattern[str]] = None)
     groups = match.groupdict()
     day = None
     if groups.get("y"):
-        day = date(int(groups["y"]), int(groups["m"]), int(groups["d"]))
+        try:
+            day = date(int(groups["y"]), int(groups["m"]), int(groups["d"]))
+        except ValueError:  # 2026/13/2026.13.40: nenhuma entidade grava aqui
+            return None
     return Partition(path=path, day=day, sufix=groups.get("sufix"))
 
 
@@ -143,6 +146,12 @@ def list_partitions(
 def control_path(kind: str, name: str) -> str:
     """Caminho de controle (fora das camadas): ``_control/<kind>/<name>.json``."""
     return f"{CONTROL_PREFIX}/{kind}/{name}.json"
+
+
+def entity_labels(entities: Sequence[Any]) -> Dict[int, str]:
+    """O nome de cada entidade (por ``id``); com a camada quando outra tem o mesmo nome (``Cliente (raw)``)."""
+    names = [entity.name for entity in entities]
+    return {id(e): e.name if names.count(e.name) == 1 else f"{e.name} ({e.tier})" for e in entities}
 
 
 def lib_of(entity: Any) -> str:
@@ -208,6 +217,6 @@ def select_entities(project: Any, select: Optional[Sequence[str]] = None, exclud
 
 
 __all__ = [
-    "LakeAccess", "Partition", "control_path", "entity_root", "is_table", "lib_of", "list_partitions", "partition_of",
+    "LakeAccess", "Partition", "control_path", "entity_labels", "entity_root", "is_table", "lib_of", "list_partitions", "partition_of",
     "path_pattern", "select_entities", "stores_files", "table_parts",
 ]

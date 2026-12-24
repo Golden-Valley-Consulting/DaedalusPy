@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import inspect
 import re
+import traceback
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timezone
 from decimal import InvalidOperation
 from enum import Enum
 from functools import wraps
 from io import BytesIO
+from pathlib import PurePath
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -36,11 +38,13 @@ from ...governance.masks import (
     masked_in_values,
     personal_columns,
     sample_shown_columns,
+    shown_column_names,
 )
 from ...governance.types import (
     Classification,
     Domain,
     Freshness,
+    Mask,
     Retention,
     Role,
     classify,
@@ -59,6 +63,7 @@ from ...tools.frames import (
     to_polars,
     with_attrs,
 )
+from ...tools.logger.redact import verbose_log, verbose_text
 from ...tools.text import plural
 from .clouds import (
     AWSStorageProvider,
@@ -114,7 +119,7 @@ from .save_by import (
     _require_snake_case,
     _snake_name,
 )
-from .storage import LocalStorageProvider, StorageProvider, StorageUnsupported
+from .storage import LocalStorageProvider, StorageNotFound, StorageProvider, StorageUnsupported
 from .tables import (
     ICEBERG_PROVIDERS,
     LIB_TABLE_COLUMNS,
@@ -182,9 +187,6 @@ class DataLayerOptions(Enum):
     RAW = "raw"
     CLEAR = "clear"
     MODEL = "model"
-
-
-CATALOG_NOTE_SIZE = 900  # o BigQuery aceita 1.024 caracteres na descrição da coluna; o resto é a marca de dado pessoal
 
 
 PERSONAL_CHECKS_ATTR = "daedalus_personal_checks"
@@ -420,9 +422,11 @@ class BaseEntity:
     def columns(cls) -> List[Column]:
         """Colunas na ordem do contrato. Texto solto (entidade antiga) vira ``Column`` sem tipo."""
         result = []
-        for value in vars(cls.Columns).values():
+        for attr, value in vars(cls.Columns).items():
             if isinstance(value, Column):
                 result.append(value)
+            elif attr.startswith("_"):  # a docstring e o __module__ também são texto
+                continue
             elif isinstance(value, str) and not value.startswith("_") and _COLUMN_NAME.match(value):
                 result.append(Column(value))
         return result
@@ -725,6 +729,8 @@ class BaseEntity:
             if match:
                 day = date(int(match.group(3)), int(match.group(4)), int(match.group(5)))
                 by_day.setdefault(day, []).append(path)
+        while by_day and not self._holds_data(by_day[max(by_day)], storage_client):
+            del by_day[max(by_day)]
         if not by_day:
             return None
         day = max(by_day)
@@ -758,6 +764,13 @@ class BaseEntity:
             age_hours=age, warn_after_hours=warn_h, error_after_hours=error_h, files=partition.files,
         )
 
+    def _holds_data(self, paths: Sequence[str], storage_client: Any) -> bool:
+        """Algum arquivo vale? As partes que o Spark ainda está gravando, ou que uma queda deixou, não contam."""
+        owners = {p: ParquetParts.owner(p) for p in paths}
+        if any(path == owner for path, owner in owners.items()):
+            return True
+        return any(self.part_paths(owner, storage_client) for owner in set(owners.values()))
+
     def _read_dtypes(self) -> Dict[str, Any]:
         return {str(c): c.dtype for c in self.columns()}
 
@@ -788,10 +801,11 @@ class BaseEntity:
         """O que o catálogo da plataforma mostra de cada coluna: a descrição e a marca de dado pessoal."""
         notes = {}
         for column in self.columns():
-            text = " ".join((column.description or column.definition or "").split())[:CATALOG_NOTE_SIZE]
+            text = " ".join((column.description or column.definition or "").split())
             mark = f"[dado pessoal: {column.personal.category.value}]" if column.personal is not None else ""
             if text or mark:
-                notes[str(column)] = f"{text} {mark}".strip()
+                size = self.storage_provider.note_size - len(mark) - 1  # a marca cabe sempre
+                notes[str(column)] = f"{text[:size]} {mark}".strip()
         return notes
 
     def _table_part(self, path: str) -> Any:
@@ -842,10 +856,18 @@ class BaseEntity:
 
     def _load_file(self, path: str, storage_client: Any) -> Any:
         """O arquivo da partição, ou as partes que o Spark gravou, juntas."""
-        found = [
-            self.file_handler.read_data(self.storage_provider.get_data_buffer(item, storage_client), self._read_dtypes())
-            for item in self.part_paths(path, storage_client) or [path]
-        ]
+        def read(paths: Sequence[str]) -> List[Any]:
+            return [self.file_handler.read_data(self.storage_provider.get_data_buffer(p, storage_client), self._read_dtypes())
+                    for p in paths]
+
+        parts = self.part_paths(path, storage_client)
+        try:
+            found = read(parts or [path])
+        except StorageNotFound:  # o Spark trocou as partes entre a lista e a leitura: vale a lista nova
+            now = self.part_paths(path, storage_client)
+            if now == parts:
+                raise
+            found = read(now or [path])
         return found[0] if len(found) == 1 else concat_frames(found)
 
     def _save_table(self, data: Any, path: str, storage_client: Any, mode: str = "overwrite") -> None:
@@ -872,9 +894,19 @@ class BaseEntity:
     def _read(self, path: str, storage_client: Any, mask_key: Optional[MaskKey]) -> Any:
         data = self._load(path, storage_client)
         if isinstance(data, pl.DataFrame) and self.is_typed():
+            self.require_header(data.columns)
             data = self._coerce(data, path)
             data = self._check_personal_rules(data)
         return apply_masks(data, self, mask_key)
+
+    def require_header(self, found: Sequence[str]) -> None:
+        """Arquivo sem nenhuma coluna do contrato: sem cabeçalho, a primeira pessoa do CSV viraria nome de coluna."""
+        if found and self.is_typed() and not set(found) & set(self.column_names()):
+            raise ContractError(ValidationReport(self.name, 0, (RuleResult(
+                entity=self.name, rule="cabeçalho", severity="error", failed_rows=1, total_rows=1,
+                message=f"{self.name}: nenhuma coluna do arquivo está no contrato ({len(found)} no total). Ele veio sem "
+                        "cabeçalho, ou com outro separador? Os nomes não são mostrados porque podem ser dado",
+            ),)))
 
     def mask(self, df: Any, mask_key: Optional[MaskKey]) -> Any:
         """Aplica a máscara nas colunas pessoais (o que todo read_data_by_* faz antes de devolver)."""
@@ -937,7 +969,7 @@ class BaseEntity:
         if extras and (self.is_table or self.data_layer in (DataLayerOptions.CLEAR, DataLayerOptions.MODEL)):
             problems.append(RuleResult(
                 entity=self.name, rule="coluna a mais", severity="error", failed_rows=len(df), total_rows=len(df),
-                message=f"{self.name} ({self.tier}): colunas fora do contrato: {', '.join(extras)}",
+                message=f"{self.name} ({self.tier}): colunas fora do contrato: {', '.join(shown_column_names(extras))}",
             ))
         if problems:
             raise ContractError(ValidationReport(self.name, len(df), tuple(problems)))
@@ -993,7 +1025,10 @@ class BaseEntity:
         return tuple(sample)
 
     def _run_rule(self, rule: Rule, column: Column, df: pl.DataFrame) -> RuleResult:
-        failing = rule.failing(df[str(column)])
+        try:
+            failing = rule.failing(df[str(column)])
+        except Exception as exc:
+            raise self._rule_failure(f"a regra {rule.name} de {self.name}.{column}", exc, rule.engine) from None
         count = int(failing.sum())
         return RuleResult(
             entity=self.name, rule=rule.name, severity=rule.severity, failed_rows=count, total_rows=len(df),
@@ -1064,17 +1099,12 @@ class BaseEntity:
             found = getattr(self, attr)(frame)
             if options.engine != "pandas" and _picked_columns(df, found):
                 raise TypeError("df[máscara] escolhe colunas no Polars")
-        except (TypeError, AttributeError, KeyError, ValueError) as exc:
-            if options.engine == "pandas":
-                raise
-            raise TypeError(
-                f"@check {self.name}.{attr} falhou com o DataFrame do Polars ({type(exc).__name__}). Como corrigir: escreva "
-                "a regra em Polars (df.filter(pl.col(...) > ...)) ou, se ela é em pandas, declare @check(engine=\"pandas\")."
-            ) from exc
-        if isinstance(found, pl.Expr) or (isinstance(found, pl.Series) and found.dtype == pl.Boolean):
-            found = df.filter(found)
-        elif type(found).__name__ == "Series" and is_pandas(frame):
-            found = frame[found.fillna(False).astype(bool)]
+            if isinstance(found, pl.Expr) or (isinstance(found, pl.Series) and found.dtype == pl.Boolean):
+                found = df.filter(found)
+            elif type(found).__name__ == "Series" and is_pandas(frame):
+                found = frame[found.fillna(False).astype(bool)]
+        except Exception as exc:  # a regra roda no valor aberto: o texto do erro pode repetir um dado pessoal
+            raise self._rule_failure(f"@check {self.name}.{attr}", exc, options.engine) from None
         if not is_frame(found):
             raise TypeError(f"@check {self.name}.{attr} deve devolver as linhas que violam (DataFrame).")
         violating = to_polars(found)
@@ -1083,6 +1113,20 @@ class BaseEntity:
             entity=self.name, rule=attr, severity=options.severity, failed_rows=count, total_rows=len(df),
             message=self.check_message(attr, count),
             sample=self._sample(violating, pl.Series([True] * count, dtype=pl.Boolean)) if count else (),
+        )
+
+    @staticmethod
+    def _rule_failure(rule: str, exc: Exception, engine: str = "polars") -> TypeError:
+        """O erro de uma regra que não rodou: o tipo e a linha do código, nunca o texto (só no ``--verbose``)."""
+        verbose_log.debug("%s em %s: %s", type(exc).__name__, rule, verbose_text(str(exc)))
+        frames = traceback.extract_tb(exc.__traceback__)
+        where = f", {PurePath(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
+        if engine == "pandas":
+            return TypeError(f"{rule} falhou ({type(exc).__name__}{where}). Rode com --verbose para ver o texto do erro.")
+        return TypeError(
+            f"{rule} falhou com o DataFrame do Polars ({type(exc).__name__}{where}). Como corrigir: escreva "
+            "a regra em Polars (df.filter(pl.col(...) > ...)) ou, se ela é em pandas, declare engine=\"pandas\". "
+            "Rode com --verbose para ver o texto do erro."
         )
 
     def check_message(self, attr: str, count: int) -> str:
@@ -1163,6 +1207,7 @@ class BaseEntity:
                 raise ContractError(report, path=path)
             if self.data_layer is not DataLayerOptions.RAW:
                 data = apply_masks(data, self, mask_key)  # confere cada valor: o marcador herdado do read não vale
+                self._require_unique_masked_key(data, path)
             else:
                 data = with_attrs(data, {**frame_attrs(data), MASKED_ATTR: masked_in_values(data, self)})  # descreve o valor
             if self.is_table:
@@ -1178,6 +1223,22 @@ class BaseEntity:
         if parts is not None:  # a gravação anterior pode ter sido do Spark, em partes
             parts.discard()
         return path
+
+    def personal_key(self) -> List[str]:
+        """As colunas da chave que são dado pessoal: fora do raw elas são comparadas pelo valor mascarado."""
+        if self.data_layer is DataLayerOptions.RAW:
+            return []
+        personal = personal_columns(self)
+        return [str(k) for k in self.primary_key if str(k) in personal and personal[str(k)].effective_mask is Mask.HMAC]
+
+    def _require_unique_masked_key(self, data: pl.DataFrame, path: str) -> None:
+        """Duas formas do mesmo valor (CPF com e sem pontos) viram o mesmo token: a chave é conferida de novo."""
+        if not self.personal_key():
+            return
+        failed = tuple(r for r in self._validate_primary_key(data) if r.failed_rows)
+        if failed:
+            self.last_report = ValidationReport(self.name, len(data), failed)
+            raise ContractError(self.last_report, path=path)
 
     def _refuse_repeated_keys(self, data: pl.DataFrame, path: str, storage_client: Any) -> None:
         """APPEND em tabela: a chave que já está na parte seria linha duplicada, e o contrato recusa."""
@@ -1221,6 +1282,12 @@ class BaseEntity:
             return None
         data = self._load_file(path, storage_client)
         return self._coerce(data) if self.is_typed() else data
+
+    def comparable_keys(self, data: pl.DataFrame, mask_key: Optional[MaskKey]) -> pl.DataFrame:
+        """As colunas da chave como ficam gravadas (no tipo do contrato e com máscara), para casar com o que já existe."""
+        keys = [str(k) for k in self.primary_key]
+        found = self._coerce(data.select(keys)) if self.is_typed() else data.select(keys)
+        return apply_masks(found, self, mask_key) if self.personal_key() else found
 
     def _arrow_schema(self, df: Any) -> Dict[str, Any]:
         """Tipos do Parquet: em clear e model toda coluna pessoal é texto mascarado; no raw, só a que já é token."""

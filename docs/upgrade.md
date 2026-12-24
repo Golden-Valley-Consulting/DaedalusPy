@@ -25,7 +25,11 @@ O padrão passou do pandas para o Polars. O `upgrade` mantém o que é seu em pa
 1. Rode `daedaluspy check` e `daedaluspy test --unit`.
 2. Onde o seu código chama `read_data_by_*`, `fake()` ou `mask()` direto, o resultado agora é Polars. Acrescente
    `.to_pandas()` se o resto espera pandas.
-3. Pipeline com Spark passa a gravar direto dos nós: veja [Gravação direta dos nós](clouds.md#gravação-direta-dos-nós). A
+   O `upgrade` mostra como aviso o arquivo e a linha de cada chamada dessas que achou.
+3. Data em texto que não é `AAAA-MM-DD` agora é erro, em vez de ser adivinhada (`01/07/2026` virava 7 de janeiro). Diga o
+   formato na coluna: `Column("data", date, date_format="%d/%m/%Y")`.
+4. CSV sem cabeçalho agora é erro: a primeira linha virava nome de coluna.
+5. Pipeline com Spark passa a gravar direto dos nós: veja [Gravação direta dos nós](clouds.md#gravação-direta-dos-nós). A
    identidade do cluster precisa de escrita no container do alvo, e o wheel novo precisa estar instalado nele.
 
 Para passar um pipeline para o Polars, troque `engine=Engine.PANDAS` por `engine=Engine.POLARS` no `config.py`, reescreva os

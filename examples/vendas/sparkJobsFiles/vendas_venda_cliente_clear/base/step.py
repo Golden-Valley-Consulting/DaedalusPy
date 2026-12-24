@@ -1,4 +1,4 @@
-# daedaluspy-template: base/step.py v2.2.0 sha256:dffdb66b46d99207
+# daedaluspy-template: base/step.py v2.2.0 sha256:bd1adf8db88fb091
 """``ProcessStep``: o step faz uma coisa só; ``run()`` cronometra, mede e fecha o erro sem valor do dado."""
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from corp_data.governance.masks import (
     REDACTED,
     redact_personal,
     sample_shown_columns,
+    shown_column_names,
 )
 from corp_data.tools.frames import is_frame, is_pandas, to_polars
 from corp_data.tools.logger.redact import (
@@ -259,8 +260,8 @@ class ProcessStep(ABC):
             rows_in=rows_in,
             rows_out=engine.count(output),
             duration_s=_time.perf_counter() - started,
-            columns_added=tuple(c for c in columns_out if c not in columns_in),
-            columns_removed=tuple(c for c in columns_in if c not in columns_out),
+            columns_added=tuple(shown_column_names([c for c in columns_out if c not in columns_in])),
+            columns_removed=tuple(shown_column_names([c for c in columns_in if c not in columns_out])),
             reads=tuple(self.reads),
             metrics=tuple(self.__dict__.get("_metrics", ())),
             output=output,

@@ -63,6 +63,8 @@ TABLE_STORES = {
     "synapse_sql": ("sql", "database", "schema"),
     "fabric_warehouse": ("sql", "warehouse", "schema"),
 }
+# storage de arquivo sem gravação atômica para o Delta → a tabela da mesma plataforma
+_NO_DELTA = {"databricks": "unity", "snowflake": "snowflake_db"}
 # nuvem → o que o --container é ali e um exemplo (só as três primeiras têm padrão: o nome é da empresa)
 CONTAINER_HELP = {
     "azure": ("container", DEFAULT_CONTAINER),
@@ -296,6 +298,10 @@ class EntityGenerator:
         if extension not in EXTENSIONS:
             raise usage(f"Extensão '{extension}' não suportada.{did_you_mean(extension, EXTENSIONS, 'Extensões')}",
                         "--extension", f"--extension {'|'.join(EXTENSIONS)}", "EXTENSION_INVALID")
+        if extension == "delta" and cloud in _NO_DELTA:
+            raise usage(f"--extension delta não funciona com --cloud {cloud}: a API de arquivos dele não faz a gravação "
+                        "atômica que o Delta pede.", "--extension", f"--cloud {_NO_DELTA[cloud]} (a tabela no catálogo) ou "
+                        "--extension parquet", "EXTENSION_CLOUD")
         if tier != "raw" and extension not in ("parquet", "delta"):
             raise usage(f"Entidade {tier} grava em Parquet ou em tabela; recebeu --extension {extension}.", "--extension",
                         f"omita --extension (a camada {tier} usa parquet) ou use --tier raw para {extension}",
@@ -449,6 +455,12 @@ class EntityGenerator:
             expected_path=self.expected_path(),
         )
 
+    def _test_file(self, lib_dir: Path) -> Path:
+        """O teste da entidade; com a camada no nome quando a de outra camada já usa o nome curto."""
+        short = lib_dir / "tests" / "data" / f"test_{self.module}.py"
+        taken = short.is_file() and f".data.{self.tier}.{self.module} import" not in short.read_text(encoding="utf-8")
+        return short.with_name(f"test_{self.module}_{self.tier}.py") if taken else short
+
     def files(self) -> Dict[Path, str]:
         """O que o ``generate`` grava (caminho → conteúdo), sem escrever nada: base do ``--dry-run``."""
         lib_dir = self.lib_dir.resolve() if self.lib_dir else find_library(self.lib)
@@ -464,7 +476,7 @@ class EntityGenerator:
                 if not init.exists():
                     files[init] = ""
             files[tier_dir / f"{self.module}.py"] = self.render_entity(lib_name, domain)
-            files[lib_dir / "tests" / "data" / f"test_{self.module}.py"] = self.render_test(lib_name)
+            files[self._test_file(lib_dir)] = self.render_test(lib_name)
         return {path: content for path, content in files.items() if content or not path.exists()}
 
     def generate(self) -> List[Path]:

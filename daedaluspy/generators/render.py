@@ -54,6 +54,27 @@ def pipeline_base(lib: str, relative: str, version: str = TEMPLATE_VERSION) -> s
     return f"{stamp_line(relative, version, content_digest(body))}\n{body}"
 
 
+def base_version(lib_dir: Path) -> Optional[str]:
+    """A versão da base de uma lib, pelo carimbo; ``None`` sem base ou sem carimbo."""
+    path = lib_dir / "data" / "base" / "__init__.py"
+    if not path.is_file():
+        path = lib_dir / "data" / "base.py"  # até a 2.1 em desenvolvimento
+    if not path.is_file():
+        return None
+    stamp = parse_stamp(path.read_text(encoding="utf-8").split("\n", 1)[0])
+    return None if stamp is None else stamp.version
+
+
+def require_current_base(lib_dir: Path, command: str) -> None:
+    """Base de outra versão: o código gerado agora não carregaria nela."""
+    version = base_version(lib_dir)
+    if version is not None and version != TEMPLATE_VERSION:
+        raise DaedalusError(
+            f"A base da lib {lib_dir.name} está na v{version} e o DaedalusPy instalado gera código para a v{TEMPLATE_VERSION}.",
+            where=str(lib_dir), fix=f"daedaluspy upgrade --dry-run, depois daedaluspy upgrade, e rode o {command} de novo",
+            code="LIB_OUTDATED", not_done="Nada foi criado nem alterado.")
+
+
 class Stamp(NamedTuple):
     """Carimbo de um arquivo base: arquivo, versão e hash do conteúdo gerado (``None`` na 2.0.0)."""
 

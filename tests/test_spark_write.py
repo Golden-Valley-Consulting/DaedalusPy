@@ -303,3 +303,45 @@ def test_targets_that_go_through_the_driver(lib, lake):  # noqa: F811
     with pytest.warns(DriverCheck, match="delta-spark"):
         assert not writer.supports(delta, lake)
     assert Engine.SPARK.value == "spark"
+
+
+class SaldoPorTitular(Saldo):
+    """A chave é dado pessoal: o que está gravado é o token, e o que chega vem aberto."""
+
+    def __init__(self, date_reference: datetime):
+        super().__init__(date_reference)
+        self.primary_key = (self.Columns.TITULAR,)
+
+
+@pytest.mark.parametrize("motor", ["polars", "spark"])
+def test_personal_key_matches_what_is_saved_as_token(lib, lake, motor):  # noqa: F811
+    def write(frame, mode):
+        if motor == "spark":
+            return _write(lib, lake, frame, SaldoPorTitular, mode)
+        return Target(SaldoPorTitular, client=lake, mode=mode).write(frame, DAY.date(), lake, MASK)
+
+    write(_rows(1, 2), WriteMode.OVERWRITE_PARTITION)
+    write(_rows(5), WriteMode.MERGE)
+    got = SaldoPorTitular(DAY).read_data_by_date(lake, MASK)
+    assert sorted(got["conta"]) == [2, 5] and got["titular"].n_unique() == 2
+    with pytest.raises(ContractError, match="duplicada"):
+        write(_rows(6, apelido=["outra"]), WriteMode.APPEND)
+
+
+class SaldoComRegraQuebrada(Saldo):
+    """A regra falha com o texto do valor na exceção."""
+
+    @check(each_row=True)
+    def titular_e_ano(self, df):
+        """Nunca roda."""
+        return df.filter(pl.col("titular").str.to_date("%Y").is_null())
+
+
+@pytest.mark.parametrize("motor", ["polars", "spark"])
+def test_error_inside_a_rule_never_shows_the_value(lib, lake, motor):  # noqa: F811
+    with pytest.raises((TypeError, StorageError), match="titular_e_ano") as error:
+        if motor == "spark":
+            _write(lib, lake, _rows(1, 2), SaldoComRegraQuebrada)
+        else:
+            SaldoComRegraQuebrada(DAY).write_data_by_date(_rows(1, 2), lake, MASK)
+    assert "Canarina" not in str(error.value) and error.value.__cause__ is None

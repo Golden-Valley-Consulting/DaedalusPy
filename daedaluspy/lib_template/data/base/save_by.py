@@ -21,7 +21,7 @@ __all__ = [
 ]
 
 
-_SNAKE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
+_SNAKE = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*\Z")
 
 
 def _snake_name(class_name: str) -> str:

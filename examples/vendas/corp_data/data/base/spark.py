@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/spark.py v2.2.0 sha256:284ca190dc345eb7
+# daedaluspy-template: data/base/spark.py v2.2.0 sha256:cb85e523c2c27583
 """
 Gravação direta pelo Spark: cada nó confere, mascara e grava a sua parte (Parquet, Delta e Unity Catalog).
 
@@ -38,9 +38,10 @@ from .columns import (
     _convert_series,
     dtype_name,
     type_problem_text,
+    unconvertible_rows,
 )
 from .entity import SAMPLE_ROWS, BaseEntity, DataLayerOptions
-from .handlers import _to_arrow
+from .handlers import CSV_NULLS, _to_arrow
 from .save_by import SaveByFile
 from .storage import StorageError, StorageUnsupported
 from .tables import WRITTEN_AT, _SparkDelta
@@ -59,16 +60,18 @@ def spark_path(uri: str) -> str:
     return _GLOB_CHARS.sub(r"\\\1", str(uri))
 
 
-def _local_time(frame: pl.DataFrame) -> pl.DataFrame:
-    """Data e hora no fuso da sessão do Spark, sem o fuso: é assim que o contrato guarda."""
+def _local_time(frame: pl.DataFrame, zone: Optional[str] = None) -> pl.DataFrame:
+    """Data e hora sem o fuso, como o contrato guarda. O lote do nó já vem no fuso da sessão; no driver ele vem em ``zone``."""
     zoned = [n for n, kind in frame.schema.items() if isinstance(kind, pl.Datetime) and kind.time_zone]
-    return frame.with_columns([pl.col(n).dt.replace_time_zone(None) for n in zoned])
+    moments = [pl.col(n) if zone is None else pl.col(n).dt.convert_time_zone(zone) for n in zoned]
+    return frame.with_columns([moment.dt.replace_time_zone(None) for moment in moments])
 
 
 def spark_to_polars(frame: Any) -> pl.DataFrame:
     """O DataFrame do Spark inteiro no driver."""
     if hasattr(frame, "toArrow"):  # Spark 4
-        return _local_time(pl.from_arrow(frame.toArrow()))  # type: ignore[arg-type]
+        zone = frame.sparkSession.conf.get("spark.sql.session.timeZone")  # o toArrow devolve sempre em UTC
+        return _local_time(pl.from_arrow(frame.toArrow()), zone)  # type: ignore[arg-type]
     return rows_frame([tuple(row) for row in frame.collect()], frame.columns)
 
 
@@ -144,10 +147,11 @@ class TextBatches:
 
     PREFIX = "__chave_"
 
-    def __init__(self, entity: BaseEntity, columns: Sequence[str], keep: bool = False):
+    def __init__(self, entity: BaseEntity, columns: Sequence[str], keep: bool = False, mask_key: Any = None):
         self.entity = entity
         self.columns = tuple(columns)
         self.keep = keep
+        self.mask_key = mask_key  # com ela, a chave pessoal é comparada como fica gravada: mascarada
 
     def names(self) -> List[str]:
         return [f"{self.PREFIX}{n}" for n in range(len(self.columns))]
@@ -159,7 +163,10 @@ class TextBatches:
         for batch in batches:
             frame: pl.DataFrame = _local_time(pl.from_arrow(batch.select(list(self.columns))))  # type: ignore[arg-type]
             masked = masked_in_values(frame, self.entity)
-            texts = [self._text(frame[c], None if c in masked else declared[c]) for c in self.columns]
+            texts = [self._text(frame[c], None if c in masked else declared[c]).alias(c) for c in self.columns]
+            if self.mask_key is not None and self.entity.personal_key():
+                hidden = apply_masks(pl.DataFrame(texts), self.entity, self.mask_key)
+                texts = [hidden[c] for c in self.columns]
             arrays = [pa.array(values.to_list(), pa.string()) for values in texts]
             kept = zip(batch.schema.names, batch.columns, strict=True) if self.keep else ()
             pairs = [*kept, *zip(self.names(), arrays, strict=True)]
@@ -171,6 +178,54 @@ class TextBatches:
             return text(values if column is None else _convert_series(values, column))
         except (ValueError, TypeError, InvalidOperation, OverflowError):  # o contrato acusa o valor, com a contagem
             return text(values)
+
+
+class ReadBatches:
+    """``mapInArrow``: as ``columns`` de uma fonte no tipo do contrato, com a mesma conversão dos outros motores."""
+
+    EXCESS = "__campo_a_mais__"  # o que passou do cabeçalho numa linha do CSV
+    SCHEMA = "resumo string"
+
+    def __init__(self, entity: BaseEntity, columns: Sequence[str], schema: Any, csv: bool = False, check: bool = False):
+        self.entity = entity
+        self.columns = tuple(columns)
+        self.schema = schema
+        self.csv = csv
+        self.check = check
+
+    def __call__(self, batches: Iterator[Any]) -> Iterator[Any]:
+        return self._summary(batches) if self.check else self._converted(batches)
+
+    def _frames(self, batches: Iterator[Any]) -> Iterator[pl.DataFrame]:
+        for batch in batches:
+            frame: pl.DataFrame = _local_time(pl.from_arrow(batch))  # type: ignore[arg-type]
+            if self.csv:
+                texts = [n for n, kind in frame.schema.items() if kind == pl.String and n != self.EXCESS]
+                frame = frame.with_columns([pl.col(n).replace(dict.fromkeys(CSV_NULLS)) for n in texts])
+            yield frame
+
+    def _summary(self, batches: Iterator[Any]) -> Iterator[Any]:
+        """Só a contagem: linhas, valores que não convertem por coluna e linhas de CSV que não dá para ler."""
+        import pyarrow as pa
+
+        declared = {str(c): c for c in self.entity.columns()}
+        rows, broken, failed = 0, 0, dict.fromkeys(self.columns, 0)
+        for frame in self._frames(batches):
+            rows += len(frame)
+            for name in self.columns:
+                failed[name] += int(unconvertible_rows(frame[name], declared[name]).sum())
+            if self.csv:
+                spoiled = [pl.col(n).str.contains("\ufffd", literal=True) for n, k in frame.schema.items() if k == pl.String]
+                bad = pl.any_horizontal([pl.col(self.EXCESS).is_not_null(), *spoiled]).fill_null(False)
+                broken += int(frame.select(bad.sum()).item())
+        yield pa.RecordBatch.from_pydict({"resumo": [json.dumps({"rows": rows, "broken": broken, "failed": failed})]})
+
+    def _converted(self, batches: Iterator[Any]) -> Iterator[Any]:
+        declared = {str(c): c for c in self.entity.columns()}
+        types = {f.name: f.type for f in self.schema}
+        for frame in self._frames(batches):
+            frame = frame.with_columns([_convert_series(frame[n], declared[n]) for n in self.columns])
+            yield from _to_arrow(frame.select(self.schema.names), types).to_batches()
 
 
 class WriteBatches:
@@ -241,10 +296,10 @@ class SparkWriter:
             require_key(mask_key, f"Gravação de {entity.name} (colunas HMAC) sem chave de máscara", "quem gravou não passou mask_key")
         self._require_columns(entity, frame)
         if mode != "overwrite" and not entity.is_table:
-            frame = self._combined(entity, frame, path, client, mode)
+            frame = self._combined(entity, frame, path, client, mode, mask_key)
         kept = self._keep(frame)
         try:
-            report, masked = self.validate(entity, frame)
+            report, masked = self.validate(entity, frame, mask_key)
             entity.last_report = report
             if report.errors:
                 raise ContractError(report, path=path)
@@ -272,16 +327,25 @@ class SparkWriter:
         """Coluna que falta ou sobra é erro antes de rodar qualquer job."""
         entity.conform(pl.DataFrame({name: [None] for name in frame.columns}))  # uma linha: erro em zero linha não conta
 
-    def validate(self, entity: BaseEntity, frame: Any) -> Tuple[ValidationReport, Set[str]]:
+    def validate(self, entity: BaseEntity, frame: Any, mask_key: Any = None) -> Tuple[ValidationReport, Set[str]]:
         """O relatório do contrato e, para o raw, que colunas pessoais já chegaram mascaradas."""
         found = ContractCheck(results=list(self._empty(entity).results))
-        for row in frame.mapInArrow(CheckBatches(entity), CheckBatches.SCHEMA).collect():
+        try:
+            checked = frame.mapInArrow(CheckBatches(entity), CheckBatches.SCHEMA).collect()
+        except Exception as exc:  # o texto do Spark repete o do Python, que pode ter um valor da linha
+            verbose_log.debug("%s ao conferir %s: %s", type(exc).__name__, entity.name, verbose_text(str(exc)))
+            rule = re.search(r"TypeError: ((?:@check|a regra) [^\n]+)", str(exc))  # a frase da lib, que não tem valor
+            raise StorageError(
+                f"O Spark não conferiu {entity.name} ({type(exc).__name__}): "
+                + (rule.group(1) if rule else "rode com --verbose para ver o texto do erro") + ". Nada foi gravado."
+            ) from None
+        for row in checked:
             found.add(ContractCheck.from_json(row[0]))
         results = [self._worded(entity, frame, r, found.rows) for r in found.results]
         wrong_type = tuple(r for r in results if r.rule == _TYPE_RULE)
         if wrong_type:  # como na gravação sem Spark: as outras regras esperam o tipo certo
             return ValidationReport(entity.name, found.rows, wrong_type), set()
-        results.extend(self._whole(entity, frame, found.rows))
+        results.extend(self._whole(entity, frame, found.rows, mask_key))
         return ValidationReport(entity.name, found.rows, tuple(results)), found.masked - found.opened
 
     @staticmethod
@@ -303,7 +367,7 @@ class SparkWriter:
             message = entity.check_message(result.rule, result.failed_rows)
         return replace(result, total_rows=total, message=message)
 
-    def _whole(self, entity: BaseEntity, frame: Any, total: int) -> List[RuleResult]:
+    def _whole(self, entity: BaseEntity, frame: Any, total: int, mask_key: Any) -> List[RuleResult]:
         """As regras que olham o conjunto: ``unique``, chave repetida, ``@check`` do alvo inteiro e ``min_rows``."""
         results = []
         for column in entity.columns():
@@ -321,7 +385,7 @@ class SparkWriter:
                     results.append(entity._run_rule(rule, column, values.to_frame()))
         keys = [str(k) for k in entity.primary_key]
         if keys:
-            groups, rows, sample = self._repeated(entity, frame, keys)
+            groups, rows, sample = self._repeated(entity, frame, keys, mask_key)
             results.append(entity.repeated_keys(groups, rows, total, sample))
         whole = [(attr, options) for attr, options in entity._checks() if not options.each_row]
         if whole:
@@ -335,11 +399,12 @@ class SparkWriter:
             results.append(entity.enough_rows(total))
         return results
 
-    def _repeated(self, entity: BaseEntity, frame: Any, columns: Sequence[str]) -> Tuple[int, int, List[Tuple[Any, ...]]]:
+    def _repeated(self, entity: BaseEntity, frame: Any, columns: Sequence[str],
+                  mask_key: Any = None) -> Tuple[int, int, List[Tuple[Any, ...]]]:
         """Quantos valores se repetem, em quantas linhas, e até 5 deles com a contagem no fim. Nulo não conta."""
         from pyspark.sql import functions as F  # noqa: N812
 
-        texts = self._texts(entity, frame, columns)
+        texts = self._texts(entity, frame, columns, mask_key=mask_key)
         names = texts.columns
         groups = texts.dropna(subset=names).groupBy(*names).agg(F.count(F.lit(1)).alias("linhas")).where("linhas > 1")
         count, rows = groups.agg(F.count(F.lit(1)), F.sum("linhas")).collect()[0]
@@ -349,16 +414,16 @@ class SparkWriter:
         return int(count), int(rows), [tuple(row) for row in shown]
 
     @staticmethod
-    def _texts(entity: BaseEntity, frame: Any, columns: Sequence[str], keep: bool = False) -> Any:
+    def _texts(entity: BaseEntity, frame: Any, columns: Sequence[str], keep: bool = False, mask_key: Any = None) -> Any:
         from pyspark.sql import types as T  # noqa: N812
 
-        batches = TextBatches(entity, columns, keep)
+        batches = TextBatches(entity, columns, keep, mask_key)
         source = frame if keep else frame.select(*[f"`{c}`" for c in columns])
         fields = [T.StructField(name, T.StringType()) for name in batches.names()]
         return source.mapInArrow(batches, T.StructType([*(source.schema.fields if keep else ()), *fields]))
 
     # --- acrescentar e trocar por chave ---------------------------------------------------
-    def _combined(self, entity: BaseEntity, frame: Any, path: str, client: Any, mode: str) -> Any:
+    def _combined(self, entity: BaseEntity, frame: Any, path: str, client: Any, mode: str, mask_key: Any) -> Any:
         """APPEND e MERGE num arquivo: o que já está gravado (menos as chaves que chegaram, no MERGE) e as linhas novas."""
         if not entity.path_exists(path, client):
             return frame
@@ -367,9 +432,10 @@ class SparkWriter:
         existing = existing.select(*[f"`{c}`" for c in entity.column_names() if c in existing.columns])
         if mode == "merge":
             keys = [str(k) for k in entity.primary_key]
-            current = self._texts(entity, existing, keys, keep=True)
+            current = self._texts(entity, existing, keys, keep=True, mask_key=mask_key)
             names = TextBatches(entity, keys).names()
-            existing = current.join(self._texts(entity, frame, keys).distinct(), on=names, how="left_anti").drop(*names)
+            existing = current.join(self._texts(entity, frame, keys, mask_key=mask_key).distinct(), on=names,
+                                    how="left_anti").drop(*names)
         return self._same_types(existing, frame)
 
     @staticmethod
@@ -435,7 +501,7 @@ class SparkWriter:
             table = replace(table, spark=self._session)
         part = entity._table_part(path)
         if mode == "append" and entity.primary_key and handler.columns(table) is not None:
-            self._refuse_repeated_keys(entity, frame, table, path, part, rows)
+            self._refuse_repeated_keys(entity, frame, table, path, part, rows, mask_key)
         out = self._output(entity, frame, mask_key, masked)
         if table.partition is not None:
             out = out.withColumn(table.partition, self._literal(part))
@@ -453,19 +519,21 @@ class SparkWriter:
             return F.lit(value.isoformat(sep=" ")).cast("timestamp_ntz")
         return F.lit(value.isoformat()).cast("date") if isinstance(value, date) else F.lit(value)
 
-    def _refuse_repeated_keys(self, entity: BaseEntity, frame: Any, table: Any, path: str, part: Any, rows: int) -> None:
+    def _refuse_repeated_keys(self, entity: BaseEntity, frame: Any, table: Any, path: str, part: Any, rows: int,
+                              mask_key: Any) -> None:
         """APPEND em tabela: chave que já está na parte seria linha duplicada, e o contrato recusa."""
         keys = [str(k) for k in entity.primary_key]
         if isinstance(table.client, SparkCatalog):
-            existing = table.client.frame(entity)
+            existing = table.client._open_frame(entity)
         else:
             uri = spark_path(table.provider.spark_uri(table.name, table.client))
             existing = self._session.read.format("delta").load(uri)
         where = _SparkDelta.where(table.partition, part)
-        existing = self._texts(entity, existing.where(where) if where else existing, keys)
-        repeated = self._texts(entity, frame, keys).join(existing, on=TextBatches(entity, keys).names(), how="left_semi").count()
+        existing = self._texts(entity, existing.where(where) if where else existing, keys, mask_key=mask_key)
+        arriving = self._texts(entity, frame, keys, mask_key=mask_key)
+        repeated = arriving.join(existing, on=TextBatches(entity, keys).names(), how="left_semi").count()
         if repeated:
             raise ContractError(ValidationReport(entity.name, rows, (entity.keys_already_saved(repeated, rows, path),)), path=path)
 
 
-__all__ = ["DriverCheck", "SparkWriter", "spark_path", "spark_to_polars"]
+__all__ = ["DriverCheck", "ReadBatches", "SparkWriter", "spark_path", "spark_to_polars"]

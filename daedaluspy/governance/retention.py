@@ -39,8 +39,11 @@ from datetime import date, datetime, timezone
 from io import BytesIO, StringIO
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from daedaluspy.governance.lake import Partition, control_path, is_table, list_partitions, stores_files
+import polars as pl
+
+from daedaluspy.governance.lake import Partition, control_path, entity_labels, is_table, list_partitions, stores_files
 from daedaluspy.governance.project import LibGovernance
+from daedaluspy.lib_template.data.base.columns import Column, _convert_series
 from daedaluspy.lib_template.data.base.handlers import ParquetParts
 from daedaluspy.lib_template.governance.masks import (
     MASKED_ATTR,
@@ -49,7 +52,7 @@ from daedaluspy.lib_template.governance.masks import (
     attrs_from_parquet,
     shown_entity_path,
 )
-from daedaluspy.lib_template.tools.frames import is_frame, to_pandas
+from daedaluspy.lib_template.tools.frames import is_frame, series_of, to_pandas
 from daedaluspy.lib_template.tools.logger.redact import scrub_text, shown_path
 from daedaluspy.lib_template.tools.text import plural
 
@@ -240,7 +243,8 @@ def _read_frame(entity: Any, raw: bytes) -> Any:
         import pyarrow.parquet as pq
 
         table = pq.read_table(BytesIO(raw))
-        frame = table.to_pandas()
+        # pelo Polars: o to_pandas do Arrow leva inteiro com nulo para float, e um id acima de 2^53 mudaria
+        frame = to_pandas(pl.from_arrow(table))
         frame.attrs = attrs_from_parquet(table.schema.metadata)
         return frame
     if _is_csv(entity):
@@ -343,20 +347,31 @@ def delete_path(entity: Any, client: Any, path: str) -> None:
     entity.storage_provider.delete(path, client)
 
 
-def _after_dates(frame: Any, column: str) -> Any:
+def _after_dates(frame: Any, column: Any) -> Any:
+    """A data de cada linha pela mesma conversão da leitura; ``None`` na vazia e na que a lib recusaria."""
     import pandas as pd
 
-    return pd.to_datetime(frame[column], errors="coerce").dt.date
+    wanted = Column(str(column), date, date_format=getattr(column, "date_format", None))
+
+    def day(value: Any) -> Any:
+        try:
+            return _convert_series(series_of(str(column), [None if _is_null(value) else value]), wanted)[0]
+        except (ValueError, TypeError, OverflowError):
+            return None
+
+    known: Dict[Any, Any] = {}
+    return pd.Series([known[v] if v in known else known.setdefault(v, day(v)) for v in frame[str(column)]],
+                     index=frame.index, dtype=object)
 
 
-def _expired(frame: Any, column: str, cutoff: date) -> Any:
+def _expired(frame: Any, column: Any, cutoff: date) -> Any:
     """``Series`` booleana: a data da coluna ``after`` é anterior ao corte."""
-    return _after_dates(frame, column).map(lambda d: d is not None and d == d and d < cutoff).astype(bool)
+    return _after_dates(frame, column).map(lambda d: d is not None and d < cutoff).astype(bool)
 
 
-def _undated(frame: Any, column: str) -> Any:
+def _undated(frame: Any, column: Any) -> Any:
     """``Series`` booleana: a linha não tem data (vazia ou ilegível) na coluna ``after`` e nunca vence."""
-    return _after_dates(frame, column).map(lambda d: d is None or d != d).astype(bool)
+    return _after_dates(frame, column).map(lambda d: d is None).astype(bool)
 
 
 def _all_rows(frame: Any) -> Any:
@@ -468,6 +483,7 @@ class RetentionJob:
         if not isinstance(date_reference, date):
             raise TypeError("RetentionJob: date_reference é obrigatória (date), nunca o relógio escondido.")
         self.entities = [_instance(e) for e in entities]
+        self._names = entity_labels(self.entities)
         self.client = client
         self.date_reference = date_reference
         self.lib = lib
@@ -484,7 +500,7 @@ class RetentionJob:
             hold = retention.legal_hold
             hold_text = None if hold is None else (hold.describe() if isinstance(hold, self.lib.types.LegalHold) else str(hold))
             plan = EntityPlan(
-                entity=entity.name, cutoff=retention.cutoff(self.date_reference), then=retention.then.value,
+                entity=self._names[id(entity)], cutoff=retention.cutoff(self.date_reference), then=retention.then.value,
                 rule=retention.describe(), legal_hold=hold_text,
             )
             client = self._client_for(entity)
@@ -550,9 +566,9 @@ class RetentionJob:
             if after not in frame.columns:
                 return self._impossible(item, plan, f"coluna '{after}' não está no arquivo",
                                         f"confira Retention(after=...) e o contrato de {entity.name}")
-            expired = _expired(frame, after, plan.cutoff)
+            expired = _expired(frame, retention.after, plan.cutoff)
             item.after = after
-            item.undated = int(_undated(frame, after).sum())
+            item.undated = int(_undated(frame, retention.after).sum())
             if not anonymize:
                 item.action, item.rows = DELETE_ROWS, int(expired.sum())
                 if item.rows == 0:
@@ -583,7 +599,7 @@ class RetentionJob:
     def apply(self, report: Optional[RetentionReport] = None) -> RetentionReport:
         report = report or self.plan()
         report.applied = True
-        entities = {e.name: e for e in self.entities}
+        entities = {self._names[id(e)]: e for e in self.entities}
         blocked: List[RetentionItem] = []
         for plan in report.plans:
             entity = entities[plan.entity]
@@ -612,7 +628,8 @@ class RetentionJob:
             if not any(i.status == FAILED for i in plan.items):
                 if is_table(entity) and not plan.legal_hold:
                     self._purge(entity, client, report)
-                self._record(entity, client, plan, touched)
+                if not plan.legal_hold:  # retido não é tratado: o corte gravado faria a auditoria esquecer o que venceu
+                    self._record(entity, client, plan, touched)
         if blocked:
             report.error = _blocked_message(blocked)
             raise RetentionFailed(report.error, report)
@@ -625,7 +642,7 @@ class RetentionJob:
         frame, raw = _load(entity, client, item.path)
         retention = entity.retention
         if item.action in (ANONYMIZE_FILE, ANONYMIZE_ROWS):
-            rows = None if item.action == ANONYMIZE_FILE else _expired(frame, str(retention.after), plan.cutoff)
+            rows = None if item.action == ANONYMIZE_FILE else _expired(frame, retention.after, plan.cutoff)
             anonymized = anonymize_frame(frame, entity, self.lib, rows=rows)
             if rows is None:  # o arquivo inteiro: o marcador (só descrição) diz o que virou ***
                 personal, undeclared = anonymize_positions(frame, entity, self.lib)
@@ -635,7 +652,7 @@ class RetentionJob:
             _store(entity, client, item.path, anonymized, _header(entity, raw, frame, self.lib))
             self._verify(entity, client, item, len(frame), rows)
             return
-        kept = frame[~_expired(frame, str(retention.after), plan.cutoff)].reset_index(drop=True)
+        kept = frame[~_expired(frame, retention.after, plan.cutoff)].reset_index(drop=True)
         kept.attrs = dict(frame.attrs)
         if kept.empty:
             delete_path(entity, client, item.path)

@@ -23,7 +23,7 @@ default, plus `PARTIAL` and `REDACT`). There is no option to read it in the clea
 and reading an HMAC column fails when the key (`DATA_MASK_KEY`) is missing.
 The company declares the laws it follows: LGPD, GDPR, CCPA or any other.
 
-> Status: beta (2.1). See the [CHANGELOG](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/CHANGELOG.md).
+> Status: beta. See the [CHANGELOG](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/CHANGELOG.md).
 
 ## Installation
 
@@ -83,7 +83,7 @@ rule. A complete example, with 7 steps and masked personal data, lives in [`exam
 | `create-lib`, `create-domain`, `create-data`, `create-pipeline`, `create-step` | `build`, `backfill` | `governance export` |
 | `check` | `ls`, `lineage`, `freshness`, `docs` | `privacy ropa`, `privacy subject` |
 | `seed`, `run`, `show`, `path` | `doctor`, `upgrade` | `retention` |
-| `test` | `create-service`, `build-wheel`, `install-library` | `audit lake` |
+| `test` | `create-service`, `build-wheel`, `install-library` | `audit cloud`, `audit lake` |
 
 `daedaluspy --help` lists them in the same groups, and the [CLI reference](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/cli.md) has every option.
 Every command accepts `--json`. Exit codes: `0` ok, `1` failure, `2` usage, `3` contract or policy

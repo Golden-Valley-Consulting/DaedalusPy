@@ -243,17 +243,23 @@ As outras tabelas são lidas e gravadas pelo driver. Veja [Gravação direta dos
   falso sobre DuckDB (BigQuery). Rode o primeiro pipeline num ambiente de desenvolvimento.
 - **O que a retenção não consegue apagar na hora.** O Snowflake guarda o dado apagado por mais 7 dias no Fail-safe, o
   BigQuery pelo time travel do dataset (2 a 7 dias) e mais 7 de fail-safe, e o Warehouse do Fabric pelo prazo de retenção
-  do item. A lib avisa a cada vez.
+  do item. A lib avisa a cada vez. Em arquivo, vale o mesmo para o soft delete (ligado por padrão no Cloud Storage, 7 dias;
+  opcional no Azure) e para o versionamento do bucket: a lib apaga o arquivo, e a nuvem guarda a cópia pelo prazo que você
+  configurou nela.
 - O Synapse guarda texto de até 4.000 caracteres por coluna e o Fabric de até 8.000 bytes. Texto maior é recusado, nunca
   cortado.
 - A carga passa pela máquina que roda o step, menos em Delta e no Unity Catalog com Spark. No Redshift, no Synapse e no Fabric ela vai por `INSERT`, em lotes: serve para
   milhares de linhas, não para dezenas de milhões.
 - Duas gravações ao mesmo tempo na mesma parte: o Redshift faz a segunda esperar, e o Delta, o Iceberg e o BigQuery podem
-  recusar uma delas. No Snowflake, no Synapse e no Fabric, não rode o mesmo dia duas vezes em paralelo.
+  recusar uma delas. No Snowflake e no Synapse, não rode o mesmo dia duas vezes em
+  paralelo. No Warehouse do Fabric o conflito é da tabela inteira: não rode nem dias diferentes em paralelo.
+- No Lakehouse do Fabric, o SQL analytics endpoint pode não mostrar coluna `datetime`: a lib a grava sem fuso
+  (`timestamp_ntz`). O Spark e o Power BI pelo Delta leem.
 - O SQL pool serverless do Synapse não grava tabela, só lê arquivos.
 - Delta não funciona com o Files API do Databricks nem com o stage do Snowflake. Neles, use a tabela da plataforma
   (`--cloud unity` ou `snowflake_db`).
-- O `audit lake` confere o schema, a retenção e as colunas de uma tabela, mas não a máscara dos valores.
+- O `audit lake` confere o schema, a retenção e as colunas de uma tabela, mas não a máscara dos valores; o
+  `audit cloud` confere.
   Quem grava nela por fora da lib só é barrado pela permissão do banco ou do lake.
 - O step continua em Python. A lib não roda steps escritos em SQL.
 

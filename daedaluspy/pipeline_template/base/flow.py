@@ -43,6 +43,7 @@ from daedaluspy.lib_template.data.base.save_by import (
 )
 from daedaluspy.lib_template.governance.masks import (
     redact_personal,
+    shown_column_names,
 )
 from daedaluspy.lib_template.governance.types import pipeline_ownership_gaps
 from daedaluspy.lib_template.tools.frames import to_pandas
@@ -567,7 +568,7 @@ class FlowBuilder:
         self._rows_written = rows
         message = f"{path}   {_fmt_count(rows)}"
         if dropped:
-            message += f" (descartadas: {', '.join(map(str, dropped))})"
+            message += f" (descartadas: {', '.join(shown_column_names(dropped))})"
         if report is not None:
             self.results.append(
                 StepResult(

@@ -307,11 +307,15 @@ def raise_read_failure(exc: BaseException, entity: Any, path: str, label: Option
     raise SourceReadError(message, cause=exc) from None
 
 
+# "conversion from `str` to `i64` failed in column 'x' for 1 out of 2 values: ["Ana"]": o Polars repete os valores
+_POLARS_VALUES = re.compile(r"(\bout of \d+ values:)\s*\[.*", re.DOTALL)
+
+
 def guarded_text(
     exc: BaseException, source_paths: Optional[Mapping[str, str]], identifiers: Sequence[Identifier] = ()
 ) -> str:
     """``Tipo."""
-    text = f"{type(exc).__name__}: {exc}"
+    text = _POLARS_VALUES.sub(r"\1 ***", f"{type(exc).__name__}: {exc}")
     if source_paths and _is_io_error(exc):
         hidden = hide_source_names(text, source_paths)
         if hidden is None:
@@ -635,10 +639,17 @@ class Source(_EntityAtDate):
     def _datetime_attempts(
         self, entity: BaseEntity, day: date, client: Any, mask_key: Optional[MaskKey] = None
     ) -> List[Tuple[str, Callable[[], Any]]]:
+        return [
+            (path, partial(item.read_data_by_datetime, client, mask_key))
+            for item, path in self._datetime_parts(entity, day, client)
+        ]
+
+    def _datetime_parts(self, entity: BaseEntity, day: date, client: Any) -> List[Tuple[BaseEntity, str]]:
+        """As partições do dia, cada uma com a entidade da sua hora."""
         if entity.is_table:
             moments = [datetime.fromisoformat(p.partition) for p in entity.table_partitions(client) if p.day == day]
             items = [self.entity(date_reference=moment) for moment in moments]
-            return [(i.path_by_datetime(), partial(i.read_data_by_datetime, client, mask_key)) for i in items]
+            return [(item, item.path_by_datetime()) for item in items]
         folder = f"{entity.data_layer.value}/{entity.path_prefix}/{entity.save_by.folder()}"
         ext = re.escape(entity.file_handler.extension)
         name = re.escape(entity.filename or "")
@@ -646,7 +657,7 @@ class Source(_EntityAtDate):
         pattern = re.compile(
             rf"^(\d{{1,2}})\.(\d{{1,2}}){name}\.{ext}$" if legacy else rf"^(\d{{2}})\.(\d{{2}})_{name}\.{ext}$"
         )
-        attempts: List[Tuple[str, Callable[[], Any]]] = []
+        found: List[Tuple[BaseEntity, str]] = []
         paths = {ParquetParts.owner(path) for path in entity.storage_provider.list_paths(folder, client)}
         for path in sorted(paths):  # a partição que o Spark gravou em partes conta uma vez
             match = pattern.match(path.rsplit("/", 1)[-1])
@@ -654,9 +665,8 @@ class Source(_EntityAtDate):
                 moment = datetime.combine(day, datetime.min.time()).replace(
                     hour=int(match.group(1)), minute=int(match.group(2))
                 )
-                item = self.entity(date_reference=moment)
-                attempts.append((path, partial(item.read_data_by_datetime, client, mask_key)))
-        return attempts
+                found.append((self.entity(date_reference=moment), path))
+        return found
 
 
 @dataclass(frozen=True, eq=False)
@@ -723,15 +733,18 @@ class Target(_EntityAtDate):
             if entity.is_table:  # a tabela troca ou acrescenta as linhas numa transação, sem reler a parte
                 return entity, entity._write(df, path, client, mask_key, table_mode=self.mode.value)
             # o arquivo atual é lido sem máscara só dentro da gravação; daqui volta só o caminho
-            return entity, entity._write_combined(df, path, client, partial(self._combine, entity), writer)
+            return entity, entity._write_combined(df, path, client, partial(self._combine, entity, mask_key), writer)
         return entity, writer(df)
 
-    def _combine(self, entity: BaseEntity, existing: pl.DataFrame, new: pl.DataFrame) -> pl.DataFrame:
+    def _combine(
+        self, entity: BaseEntity, mask_key: Optional[MaskKey], existing: pl.DataFrame, new: pl.DataFrame
+    ) -> pl.DataFrame:
         if self.mode is WriteMode.MERGE:
             keys = [str(k) for k in entity.primary_key]
             position = "__daedalus_posicao__"
+            arriving = entity.comparable_keys(new, mask_key)
             current = key_texts(existing, keys).with_row_index(position)
-            existing = existing[current.join(key_texts(new, keys), on=keys, how="anti")[position].sort()]
+            existing = existing[current.join(key_texts(arriving, keys), on=keys, how="anti")[position].sort()]
         return with_attrs(concat_frames([existing, new]), frame_attrs(new))  # type: ignore[no-any-return]
 
 

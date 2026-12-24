@@ -504,7 +504,7 @@ class TestServer:
             done = list(pool.map(write, ["1.00", "2.00", "3.00", "4.00"]))
         assert any(done)
         got = Venda(DIA).read_data_by_date(store.client, MASK)
-        assert len(got) == 300 and got["valor"].nunique() == 1
+        assert len(got) == 300 and got["valor"].n_unique() == 1
 
 
 class TestConfig:

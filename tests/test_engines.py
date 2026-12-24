@@ -12,7 +12,16 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from daedaluspy.generators.render import content_digest
-from daedaluspy.generators.upgrade import add_polars, keep_pandas_checks, keep_pandas_engine, keep_pandas_tests
+from daedaluspy.generators.upgrade import (
+    add_extras,
+    add_polars,
+    keep_pandas_checks,
+    keep_pandas_engine,
+    keep_pandas_in_spark_tests,
+    keep_pandas_tests,
+    pandas_left,
+    plan_edit,
+)
 from daedaluspy.governance.audit import LakeAudit
 from daedaluspy.governance.retention import run_retention
 from daedaluspy.governance.subject import find_subject
@@ -303,15 +312,18 @@ class TestUpgradeText:
     def test_engine(self):
         got = keep_pandas_engine(CONFIG)
         assert "from .base import Engine, PipelineConfig, Source, Target\n" in got
-        assert '        super().__init__(\n            engine=Engine.PANDAS,\n            name="a_b_clear",\n' in got
+        assert '        super().__init__(\n            name="a_b_clear",\n            engine=Engine.PANDAS,\n        )' in got
         assert keep_pandas_engine(got) == got
         spark = CONFIG.replace('name="a_b_clear",', 'name="a_b_clear", engine=Engine.SPARK,')
         assert keep_pandas_engine(spark) == spark
 
     def test_checks(self):
-        text = '    @check(severity="error")\n    def a(self, df):\n        ...\n\n    @check()\n    def b(self, df):\n        ...\n'
+        text = ('from lib.data.base import Rule, check as regra\n\n\nclass A:\n    @regra("warn")  # sem engine=\n'
+                '    def a(self, df):\n        ...\n\n    @regra()\n    def b(self, df):\n        ...\n\n'
+                '    X = Rule(\n        "x",\n        "custom",\n        lambda s: s.notna(),  # nulo, não\n    )\n')
         got = keep_pandas_checks(text)
-        assert '@check(engine="pandas", severity="error")' in got and '@check(engine="pandas")' in got
+        assert '@regra("warn", engine="pandas")  # sem' in got and '@regra(engine="pandas")' in got
+        assert '        lambda s: s.notna(),  # nulo, não\n        engine="pandas",\n    )' in got
         assert keep_pandas_checks(got) == got
 
     def test_tests(self):
@@ -319,8 +331,29 @@ class TestUpgradeText:
                 '    data = PipelineData.for_test(target=V.fake(rows=3)).add(f, C.fake())\n')
         got = keep_pandas_tests(text)
         assert "from ..base import Engine, PipelineData, Source" in got and "for_test(engine=Engine.PANDAS)\n" in got
-        assert 'for_test(engine=Engine.PANDAS, target=V.fake(engine="pandas", rows=3)).add(f, C.fake(engine="pandas"))' in got
+        assert 'for_test(target=V.fake(rows=3, engine="pandas"), engine=Engine.PANDAS).add(f, C.fake(engine="pandas"))' in got
         assert keep_pandas_tests(got) == got
+
+    def test_engine_goes_last_and_the_import_may_span_lines(self):
+        text = ('from vendas.base import (\n    PipelineData,\n    Source,\n)\n\n\ndef test_x():\n'
+                '    pedidos = Pedido.fake(20, seed=1)\n    PipelineData.for_test(pedidos)\n')
+        got = keep_pandas_tests(text)
+        assert 'fake(20, seed=1, engine="pandas")' in got and "for_test(pedidos, engine=Engine.PANDAS)" in got
+        assert "from vendas.base import Engine\n" in got
+        config = 'from .base import PipelineConfig\n\n\nclass C(PipelineConfig):\n    def __init__(self):\n        # engine= é o padrão\n        super().__init__(name="a_b_raw", tags=("a",))\n'
+        assert 'tags=("a",), engine=Engine.PANDAS)' in keep_pandas_engine(config)
+        spark = 'df = spark.createDataFrame(V.fake(rows=2))\nother = V.fake()\n'
+        assert keep_pandas_in_spark_tests(spark) == 'df = spark.createDataFrame(V.fake(rows=2, engine="pandas"))\nother = V.fake()\n'
+
+    def test_broken_edit_is_refused_and_leftovers_are_shown(self):
+        assert plan_edit("a.py", "x = 1\n", lambda text: "x = = 1\n", "").action == "recusado"
+        assert plan_edit("a.py", "x = = 1\n", keep_pandas_checks, "").action == "aviso"
+        assert pandas_left("a = V().read_data_by_date(lake)\nb = V.fake(engine='pandas')\nc = V.fake()\n") == [1, 3]
+
+    def test_extras(self):
+        old = 'EXTRAS = {\n    "azure": ["x"],\n}\n'
+        got = add_extras(old)
+        assert '"azure": ["x"],' in got and '"unity": [' in got and add_extras(got) == got
 
     def test_requirements(self):
         got = add_polars("# base\npandas>=1.5\npyarrow>=14\n")
@@ -361,7 +394,7 @@ def test_upgrade_keeps_a_pandas_project_running(shop, cli_runner):
     assert "ajustar    data/clear/vendas.py" in plan and "ajustar    tests/test_adiciona_cliente.py" in plan
     assert '@check(severity="error")' in entity.read_text(encoding="utf-8")
     _ok(cli_runner(["upgrade"]))
-    assert '@check(engine="pandas", severity="error")' in entity.read_text(encoding="utf-8")
+    assert '@check(severity="error", engine="pandas")' in entity.read_text(encoding="utf-8")
     assert "engine=Engine.PANDAS" in test.read_text(encoding="utf-8")
     assert "polars" in (pipeline / "requirements.txt").read_text(encoding="utf-8")
     assert f"v{TEMPLATE_VERSION}" in (pipeline / "base" / "__init__.py").read_text(encoding="utf-8")

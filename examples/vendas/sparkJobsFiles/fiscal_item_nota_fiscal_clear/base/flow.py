@@ -1,4 +1,4 @@
-# daedaluspy-template: base/flow.py v2.2.0 sha256:1a8795e057c7812a
+# daedaluspy-template: base/flow.py v2.2.0 sha256:07bca87d8ff8a2d7
 """
 ``FlowBuilder``: lê as fontes, roda os steps na ordem e grava o alvo; ``RunResult`` e ``RunSummary`` contam o
 que houve.
@@ -44,6 +44,7 @@ from corp_data.data.base.save_by import (
 )
 from corp_data.governance.masks import (
     redact_personal,
+    shown_column_names,
 )
 from corp_data.governance.types import pipeline_ownership_gaps
 from corp_data.tools.frames import to_pandas
@@ -568,7 +569,7 @@ class FlowBuilder:
         self._rows_written = rows
         message = f"{path}   {_fmt_count(rows)}"
         if dropped:
-            message += f" (descartadas: {', '.join(map(str, dropped))})"
+            message += f" (descartadas: {', '.join(shown_column_names(dropped))})"
         if report is not None:
             self.results.append(
                 StepResult(

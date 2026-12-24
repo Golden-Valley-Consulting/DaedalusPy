@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/clouds.py v2.2.0 sha256:c6d877b37b7686f1
+# daedaluspy-template: data/base/clouds.py v2.2.0 sha256:e9fd4e57d9f3e5f9
 """Um provedor de storage por nuvem: Azure, OneLake, AWS, Google, Databricks e Snowflake. O dev configura a dele."""
 
 from __future__ import annotations
@@ -477,6 +477,27 @@ class AzureStorageProvider(StorageProvider):
         )
 
 
+_GUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+def onelake_item(workspace: str, lakehouse: str) -> str:
+    """A pasta do lakehouse no OneLake: ``<nome>.Lakehouse``, ou só o GUID quando os dois são GUID (regra da Microsoft)."""
+    guids = [bool(_GUID.fullmatch(name)) for name in (workspace, lakehouse)]
+    if any(guids) and not all(guids):
+        raise StorageError("OneLake: use o nome do workspace e o do lakehouse, ou o GUID dos dois; a mistura não funciona.")
+    return lakehouse if all(guids) else f"{lakehouse}.Lakehouse"
+
+
+def require_plain_workspace(workspace: str) -> str:
+    """O Spark e o Delta não abrem workspace com espaço no nome."""
+    if re.search(r"\s", workspace):
+        raise StorageError(
+            f"O workspace '{workspace}' tem espaço no nome, e o Spark e o Delta não abrem esse endereço no OneLake. Como "
+            "corrigir: use o GUID do workspace e o do lakehouse (estão na URL do Fabric)."
+        )
+    return workspace
+
+
 class OneLakeStorageProvider(AzureStorageProvider):
     """
     OneLake do Microsoft Fabric, que fala o mesmo Blob/ADLS API. Com ``schema``, a tabela Delta da entidade vai para
@@ -496,7 +517,8 @@ class OneLakeStorageProvider(AzureStorageProvider):
         if schema is not None and (not isinstance(schema, str) or not re.match(r"^[A-Za-z0-9_]+$", schema)):
             raise StorageError(f"Schema inválido: {schema!r}. Use letras, números e '_' (ex.: dbo).")
         self.schema = schema
-        self.root = f"{lakehouse}.Lakehouse/Files"
+        self.item = onelake_item(workspace, lakehouse)
+        self.root = f"{self.item}/Files"
 
     def describe(self) -> Dict[str, Any]:
         info = {**super().describe(), "workspace": self.container, "lakehouse": self.lakehouse}
@@ -513,12 +535,16 @@ class OneLakeStorageProvider(AzureStorageProvider):
 
     def _key(self, path: str) -> str:
         if self.schema and path.startswith(self.TABLES):
-            return f"{self.lakehouse}.Lakehouse/{path}"
+            return f"{self.item}/{path}"
         return super()._key(path)
 
     def _unkey(self, key: str) -> str:
-        home = f"{self.lakehouse}.Lakehouse/"
+        home = f"{self.item}/"
         return key[len(home):] if self.schema and key.startswith(home + self.TABLES) else super()._unkey(key)
+
+    def _url_native(self, client: Any, key: str) -> str:
+        require_plain_workspace(self.container or "")
+        return super()._url_native(client, key)
 
     def spark_uri(self, path: str, storage_client: Any) -> str:
         if self.schema and path.startswith(self.TABLES):
@@ -648,8 +674,8 @@ class AWSStorageProvider(StorageProvider):
 
     def _permission_hint(self) -> str:
         return (
-            "Dê ao papel IAM do job (Glue/EMR/Lambda) s3:ListBucket no bucket e s3:GetObject/s3:PutObject "
-            "só no prefixo do lake. Credencial pela cadeia padrão do boto3, nunca no código."
+            "Dê ao papel IAM do job (Glue/EMR/Lambda) s3:ListBucket no bucket e s3:GetObject/s3:PutObject/s3:DeleteObject "
+            "nos prefixos do lake (com KMS, kms:Decrypt e kms:GenerateDataKey na chave). Credencial pela cadeia padrão do boto3, nunca no código."
         )
 
 

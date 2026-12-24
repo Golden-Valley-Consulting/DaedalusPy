@@ -1,17 +1,17 @@
 """
 Auditoria do lake contra o código (``daedaluspy audit lake``): somente leitura.
 
-Lê só metadado: a listagem do container, o rodapé do Parquet e o cabeçalho do CSV.
-Nunca lê linhas, nunca apaga, move ou reescreve. Achados:
+Lê só metadado: a listagem do container, o rodapé do Parquet, o cabeçalho do CSV e, de uma tabela,
+as colunas da lib (partição e instante da gravação). Nunca lê linha do contrato, nunca apaga, move ou reescreve. Achados:
 
 | Código | Severidade | O que é |
 |---|---|---|
 | LAKE-01 | aviso | entidade declarada sem partição, ou com a última partição velha (``freshness``) |
 | LAKE-02 | erro | arquivo fora de qualquer entidade do projeto (órfão): dado que nenhum contrato governa |
 | LAKE-03 | erro | drift: coluna do contrato ausente, coluna não declarada ou tipo diferente |
-| LAKE-04 | aviso | partição de entidade pessoal além da retenção (``retention`` não aplicada) |
+| LAKE-04 | aviso | partição de entidade pessoal além da retenção (``retention`` não aplicada, ou dado velho regravado depois) |
 | LAKE-05 | erro | Parquet clear/model com coluna pessoal sem o marcador de máscara (gravado sem a lib) |
-| LAKE-06 | aviso | tokens de chaves de máscara diferentes na mesma entidade (rotação: joins quebram) |
+| LAKE-06 | aviso | tokens de chaves de máscara diferentes na mesma entidade, ou de uma chave que não é a atual (joins quebram) |
 | LAKE-07 | aviso | Parquet mascarado por HMAC sem o identificador da chave, ou com token no formato anterior (sem ``h1:``) |
 | LAKE-08 | aviso | formato sem cabeçalho legível só por metadado, ou máscara e retenção de tabela (não conferido) |
 | LAKE-09 | aviso | auditoria parcial: ``--max-files`` atingido |
@@ -19,6 +19,8 @@ Nunca lê linhas, nunca apaga, move ou reescreve. Achados:
 | LAKE-11 | erro | coluna pessoal marcada como mascarada sem min/max no rodapé: não verificável só por metadado |
 | LAKE-12 | erro | objeto fora do raw com dado pessoal no nome (CPF, e-mail ou telefone): saída da 2.0 de um arquivo de origem nomeado pelo titular |
 | LAKE-13 | erro | objeto de entidade ``SaveByFile`` fora do raw cujo nome não é ``<filename>_<timestamp UTC>.<extensão>``: saída de antes da 2.1 (nome de origem, ``pii-...``) ou gravada sem a lib |
+| LAKE-14 | erro | arquivo ou tabela que não dá para ler (corrompido, permissão ou lista de partes quebrada): não conferido, e a auditoria segue |
+| LAKE-15 | erro/aviso | partes do Spark: ``_partes.json`` cita parte que não existe (erro) ou sobrou parte fora da lista (aviso) |
 
 Caminho com dado pessoal no nome do arquivo (o raw guarda o nome de origem) sai em todo achado
 com o trecho trocado por ``***``, no texto e no ``audit_lake.json`` (AUD-30). Arquivo de origem
@@ -57,8 +59,9 @@ import io
 import json
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, ClassVar, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from daedaluspy.lib_template.governance.masks import (
     PARQUET_KEY_ID_METADATA_KEY,
@@ -68,6 +71,7 @@ from daedaluspy.lib_template.governance.masks import (
     hidden_name_path,
     looks_masked,
     parquet_marks,
+    shown_column_names,
     shown_entity_path,
 )
 from daedaluspy.lib_template.governance.types import Mask
@@ -75,7 +79,8 @@ from daedaluspy.lib_template.tools.logger.redact import personal_in_name, shown_
 
 ERROR = "error"
 WARN = "warn"
-SKIPPED_PREFIXES = ("_", ".")  # _control/, _SUCCESS, .crc: arquivos de controle, não de dado
+SKIPPED_NAMES = ("_SUCCESS", "_started_", "_committed_", ".")  # o que Spark e Hadoop deixam ao lado do dado
+SKIPPED_FOLDERS = ("_temporary",)  # gravação do Spark em curso
 TIERS = ("raw", "clear", "model")
 
 _ARROW_FAMILIES = {
@@ -369,10 +374,8 @@ def csv_header(entity: Any, client: Any, path: str) -> List[str]:
             first = stream.readline()
     else:
         first = _first_line(entity.storage_provider, client, path)
-    sep = getattr(entity.file_handler, "sep", None) or getattr(entity.file_handler, "separator", None)
-    if not sep:
-        sep = ";" if first.count(";") > first.count(",") else ","
-    return [name.strip() for name in next(csv.reader([first], delimiter=sep), [])]
+    sep = getattr(entity.file_handler, "sep", None) or getattr(entity.file_handler, "separator", None) or ","
+    return next(csv.reader([first], delimiter=sep), [])  # o separador do handler e o nome como veio: é o que a lib lê
 
 
 def _type_matches(declared: Any, arrow_type: Any) -> bool:
@@ -402,6 +405,12 @@ def _hidden(path: str) -> str:
     return hidden_name_path(path, extension)
 
 
+def _is_control(path: str) -> bool:
+    """Arquivo que o Spark, o Hadoop ou a lib põem ao lado do dado, e não dado."""
+    folder, _, name = path.rpartition("/")
+    return name.startswith(SKIPPED_NAMES) or any(part in SKIPPED_FOLDERS for part in folder.split("/"))
+
+
 def _is_save_by_file(entity: Any) -> bool:
     return type(getattr(entity, "save_by", None)).__name__ == "SaveByFile"
 
@@ -415,6 +424,34 @@ def _is_output_name(entity: Any, name: str) -> bool:
 
     extension = getattr(getattr(entity, "file_handler", None), "extension", "") or ""
     return SaveByFile.is_output_name(name, getattr(entity, "filename", "") or "", extension)
+
+
+@dataclass(frozen=True)
+class _Applied:
+    """O registro da última retenção aplicada: até que corte, e quando."""
+
+    cutoff: date
+    applied_at: Optional[datetime]
+
+    CLOCK_SLACK: ClassVar[timedelta] = timedelta(minutes=5)  # o relógio do storage e o de quem aplicou não são o mesmo
+
+    @classmethod
+    def read(cls, record: Optional[Dict[str, Any]]) -> "Optional[_Applied]":
+        """``None`` sem registro, ou quando a retenção estava suspensa (legal_hold) e nada foi tratado."""
+        if not record or not record.get("cutoff") or record.get("legal_hold"):
+            return None
+        applied = record.get("applied_at")
+        moment = datetime.fromisoformat(str(applied).replace("Z", "+00:00")) if applied else None
+        return cls(date.fromisoformat(str(record["cutoff"])), moment)
+
+    def covers(self, entity: Any, client: Any, partition: Any, cutoff: date) -> bool:
+        """A partição já foi tratada até ``cutoff`` e não foi regravada depois?"""
+        if self.cutoff < cutoff and (partition.day is None or partition.day >= self.cutoff):
+            return False
+        if self.applied_at is None or bool(getattr(entity, "is_table", False)):
+            return True
+        written: datetime = entity.storage_provider.last_modified(partition.path, client)
+        return written <= self.applied_at + self.CLOCK_SLACK
 
 
 # ---------------------------------------------------------------------------
@@ -455,9 +492,10 @@ class LakeAudit:
     def _storage(entity: Any) -> Tuple[str, str]:
         """``(provedor, container)`` onde a entidade grava: o que é listado uma vez só."""
         provider = entity.storage_provider
-        return getattr(provider, "provider_name", ""), getattr(provider, "container", None) or ""
+        container, lakehouse = getattr(provider, "container", None) or "", getattr(provider, "lakehouse", None)
+        return getattr(provider, "provider_name", ""), f"{container}/{lakehouse}" if lakehouse else container
 
-    def _groups(self) -> Dict[Tuple[str, str], List[Tuple[str, Any]]]:
+    def groups(self) -> Dict[Tuple[str, str], List[Tuple[str, Any]]]:
         groups: Dict[Tuple[str, str], List[Tuple[str, Any]]] = {}
         for lib, entity in self.entities:
             groups.setdefault(self._storage(entity), []).append((lib, entity))
@@ -474,107 +512,190 @@ class LakeAudit:
             listed.update(entity.storage_provider.list_paths(prefix, client))
         return sorted(listed)
 
-    def _in_prefix(self, entity: Any) -> bool:
+    def in_prefix(self, entity: Any) -> bool:
         """A pasta da entidade está toda dentro do ``--prefix`` (ou não há ``--prefix``)."""
         from daedaluspy.governance.lake import entity_root
 
         return not self.prefix or f"{entity_root(entity)}/".startswith(f"{self.prefix}/")
 
     def run(self) -> AuditReport:
-        from daedaluspy.governance.lake import is_table, partition_of, path_pattern
-
-        report = AuditReport()
-        report.token_verifier = {
-            lib: (verifier.key_id if verifier is not None else None) for lib, verifier in self.verifiers.items()
-        }
-        budget = self.max_files
-        for (provider_name, container), members in sorted(self._groups().items()):
-            libs = sorted({lib_name for lib_name, _ in members})
-            lib = libs[0] if len(libs) == 1 else None
-            client = self.client_for(members[0][1])
-            self.progress(f"auditando {'+'.join(libs)}: {provider_name} {container or '(padrão)'} "
-                          f"{self.prefix or '/'.join(TIERS)}")
-            paths = self._list(members[0][1], client)
-            report.scanned[f"{'+'.join(libs)}:{provider_name}:{container}"] = len(paths)
-            patterns = [(lib_name, entity, path_pattern(entity)) for lib_name, entity in members]
-            tables = [path_pattern(entity) for _, entity in self.declared
-                      if is_table(entity) and self._storage(entity) == (provider_name, container)]
-            paths = [path for path in paths if not any(table.match(path) for table in tables)]
-            owned: Dict[str, Tuple[str, Any]] = {}
-            for path in paths:
-                for lib_name, entity, pattern in patterns:
-                    if pattern.match(path):
-                        owned.setdefault(path, (lib_name, entity))
-            # órfão: nenhuma entidade do projeto grava o caminho (o seletor não muda isso)
-            known = [path_pattern(entity) for _, entity in self.declared
-                     if self._storage(entity) == (provider_name, container)]
-            for path in paths:
-                outside_raw = path.split("/", 1)[0] != "raw"
-                entity_of = owned.get(path)
-                if outside_raw and personal_in_name(path.rsplit("/", 1)[-1]):
-                    report.findings.append(LakeFinding(
-                        "LAKE-12", ERROR, "objeto fora do raw com dado pessoal no nome do arquivo (forma de CPF, "
-                        "e-mail ou telefone)", path=_hidden(path), lib=entity_of[0] if entity_of else lib,
-                        entity=entity_of[1].name if entity_of else None,
-                        fix="reprocesse o arquivo de origem (daedaluspy run <pipeline> --date <data> --file <nome no "
-                            "raw>), confira a saída nova <filename>_<timestamp>.parquet e apague este objeto: a "
-                            "lib grava fora do raw só com o nome da saída (o nome sai *** aqui; liste a pasta "
-                            "no storage para achá-lo)",
-                    ))
-                elif (outside_raw and entity_of is not None and _is_save_by_file(entity_of[1])
-                      and not _is_output_name(entity_of[1], path.rsplit("/", 1)[-1])):
-                    entity = entity_of[1]
-                    report.findings.append(LakeFinding(
-                        "LAKE-13", ERROR, "objeto de entidade por arquivo (SaveByFile) fora do raw com nome fora do "
-                        f"padrão <filename>_<timestamp UTC>.{getattr(entity.file_handler, 'extension', '')} "
-                        "(saída de antes da 2.1, que pode ter o nome de origem, ou gravada sem a lib)",
-                        path=_hidden(path), lib=entity_of[0], entity=entity.name,
-                        fix="reprocesse o dia (daedaluspy run <pipeline> --date <data>): a saída nova sai com o "
-                            "nome <filename>_<timestamp> e a lib apaga a antiga quando a reconhece; o que "
-                            "sobrar, apague depois de conferir a saída nova (o nome sai *** aqui; liste a "
-                            "pasta no storage para achá-lo)",
-                    ))
-                if path in owned or any(part.startswith(SKIPPED_PREFIXES) for part in path.split("/")):
-                    continue
-                if any(pattern.match(path) for pattern in known):
-                    continue  # de uma entidade declarada fora do seletor: não é órfão nem é auditado aqui
-                report.findings.append(LakeFinding(
-                    "LAKE-02", ERROR, "arquivo fora de qualquer entidade do projeto (órfão)", path=_hidden(path),
-                    lib=lib,
-                    fix="declare a entidade que grava este caminho, ou apague o arquivo (depois de conferir com o "
-                        "dono); o nome sai *** (pode ser nome de origem com dado pessoal): liste a pasta no "
-                        "storage para achá-lo",
-                ))
-            for lib_name, entity, pattern in patterns:
-                if is_table(entity):
-                    if not self.prefix or entity.partition_prefix().startswith(self.prefix):
-                        self._table(report, lib_name, entity, client)
-                    continue
-                mine = [p for p, (_, e) in owned.items() if e is entity]
-                if not mine and not self._in_prefix(entity):
-                    continue  # a pasta dela não foi listada: não dá para dizer que falta partição
-                partitions = [x for x in (partition_of(entity, p, pattern) for p in sorted(mine)) if x is not None]
-                self._freshness(report, lib_name, entity, partitions)
-                self._retention(report, lib_name, entity, client, partitions)
-                key_ids: Dict[str, List[str]] = {}
-                for partition in partitions:
-                    if budget is not None and report.files_read >= budget:
-                        report.partial = True
-                        break
-                    self._file(report, lib_name, entity, client, partition.path, key_ids)
-                if len(key_ids) > 1:
-                    detail = ", ".join(f"{kid} em {len(items)} arquivo(s)" for kid, items in sorted(key_ids.items()))
-                    report.findings.append(LakeFinding(
-                        "LAKE-06", WARN, f"tokens de chaves de máscara diferentes ({detail}): joins e privacy subject quebram",
-                        lib=lib_name, entity=entity.name,
-                        fix="reprocesse as partições antigas com a chave atual (backfill) antes de cruzar os dados",
-                    ))
+        report = self._new_report()
+        for storage, members in sorted(self.groups().items()):
+            self._group(report, storage, members, self.client_for(members[0][1]))
         if report.partial:
             report.findings.append(LakeFinding(
                 "LAKE-09", WARN, f"auditoria PARCIAL: parei em {self.max_files} arquivo(s) lidos (--max-files)",
                 fix="aumente --max-files ou limite com --prefix",
             ))
         return report
+
+    def _new_report(self) -> AuditReport:
+        return AuditReport(token_verifier={
+            lib: (verifier.key_id if verifier is not None else None) for lib, verifier in self.verifiers.items()
+        })
+
+    def _group(self, report: AuditReport, storage: Tuple[str, str], members: List[Tuple[str, Any]], client: Any) -> None:
+        """Um container (ou banco): a listagem dele e as entidades que moram nele."""
+        from daedaluspy.governance.lake import is_table, path_pattern
+
+        provider_name, container = storage
+        libs = sorted({lib_name for lib_name, _ in members})
+        self.progress(f"auditando {'+'.join(libs)}: {provider_name} {container or '(padrão)'} "
+                      f"{self.prefix or '/'.join(TIERS)}")
+        paths = self._list(members[0][1], client)
+        report.scanned[f"{'+'.join(libs)}:{provider_name}:{container}"] = len(paths)
+        here = [entity for _, entity in self.declared if self._storage(entity) == storage]
+        tables = [path_pattern(entity) for entity in here if is_table(entity)]
+        paths = [path for path in paths if not any(table.match(path) for table in tables)]
+        patterns = [(lib_name, entity, path_pattern(entity)) for lib_name, entity in members]
+        owned: Dict[str, Tuple[str, Any]] = {}
+        for path in paths:
+            for lib_name, entity, pattern in patterns:
+                if pattern.match(path):
+                    owned.setdefault(path, (lib_name, entity))
+        lib = libs[0] if len(libs) == 1 else None
+        self._names(report, lib, paths, owned)
+        self._orphans(report, lib, paths, owned, [path_pattern(entity) for entity in here])
+        for lib_name, entity, pattern in patterns:
+            if is_table(entity):
+                if not self.prefix or entity.partition_prefix().startswith(self.prefix):
+                    self._readable(report, lib_name, entity, entity.partition_prefix(),
+                                   partial(self._table, report, lib_name, entity, client))
+                continue
+            mine = sorted(p for p, (_, e) in owned.items() if e is entity)
+            if mine or self.in_prefix(entity):  # a pasta que não foi listada não diz que falta partição
+                self._entity(report, lib_name, entity, client, mine, pattern)
+                self._parts(report, lib_name, entity, client, paths, mine, pattern)
+
+    def _readable(self, report: AuditReport, lib: str, entity: Any, path: str, check: Callable[[], None]) -> bool:
+        """Faz a conferência; o que não dá para ler vira LAKE-14 e a auditoria segue (nunca passa por conferido)."""
+        try:
+            check()
+        except Exception as exc:  # corrompido, sem permissão, formato trocado: o tipo basta, o texto pode ter valor
+            report.findings.append(LakeFinding(
+                "LAKE-14", ERROR, f"não deu para ler ({type(exc).__name__}): nada foi conferido aqui",
+                path=shown_entity_path(entity, path), lib=lib, entity=entity.name,
+                fix="confira a permissão de leitura e se o arquivo abre; corrompido, regrave a partição pelo pipeline "
+                    "(daedaluspy backfill)",
+            ))
+            return False
+        return True
+
+    def _entity(self, report: AuditReport, lib: str, entity: Any, client: Any, mine: List[str], pattern: Any) -> None:
+        """As partições de uma entidade de arquivo: frescor, retenção, cada arquivo e as chaves da máscara."""
+        from daedaluspy.governance.lake import partition_of
+
+        partitions = [x for x in (partition_of(entity, p, pattern) for p in mine) if x is not None]
+        self._freshness(report, lib, entity, partitions)
+        key_ids: Dict[str, List[str]] = {}
+        readable = []
+        for partition in partitions:
+            if self.max_files is not None and report.files_read >= self.max_files:
+                report.partial = True
+                break
+            if self._readable(report, lib, entity, partition.path,
+                              partial(self._file, report, lib, entity, client, partition.path, key_ids)):
+                readable.append(partition)
+        self._retention(report, lib, entity, client, readable if not report.partial else partitions)
+        self._keys(report, lib, entity, key_ids)
+
+    def _keys(self, report: AuditReport, lib: str, entity: Any, key_ids: Dict[str, List[str]]) -> None:
+        verifier = self.verifiers.get(lib)
+        current = verifier.key_id if verifier is not None else None
+        if len(key_ids) > 1:
+            detail = ", ".join(f"{kid} em {len(items)} arquivo(s)" for kid, items in sorted(key_ids.items()))
+            text = f"tokens de chaves de máscara diferentes ({detail}): joins e privacy subject quebram"
+        elif current is not None and key_ids and current not in key_ids:
+            text = (f"tokens de uma chave de máscara ({next(iter(key_ids))}) que não é a atual ({current}): "
+                    "joins e privacy subject quebram")
+        else:
+            return
+        report.findings.append(LakeFinding(
+            "LAKE-06", WARN, text, lib=lib, entity=entity.name,
+            fix="reprocesse as partições antigas com a chave atual (backfill) antes de cruzar os dados",
+        ))
+
+    def _parts(self, report: AuditReport, lib: str, entity: Any, client: Any, paths: List[str], mine: List[str],
+               pattern: Any) -> None:
+        """LAKE-15: as partes que o Spark gravou contra a lista ``_partes.json`` de cada partição."""
+        from daedaluspy.lib_template.data.base.handlers import ParquetParts
+
+        if entity.file_handler.extension != "parquet":
+            return
+        written: Dict[str, Set[str]] = {}
+        for path in mine:
+            if ParquetParts.owner(path) != path:
+                written.setdefault(ParquetParts.owner(path), set()).add(path)
+        for path in paths:
+            if path.endswith(f"/{ParquetParts.MANIFEST}") and pattern.match(ParquetParts.owner(path)):
+                written.setdefault(ParquetParts.owner(path), set())
+        for owner, found in sorted(written.items()):
+            listed: Set[str] = set()
+            if not self._readable(report, lib, entity, owner, lambda: listed.update(  # noqa: B023 - roda já
+                    ParquetParts(entity.storage_provider, client, owner).paths())):  # noqa: B023
+                continue
+            missing, extra = len(listed - found), len(found - listed)
+            if missing:
+                report.findings.append(LakeFinding(
+                    "LAKE-15", ERROR, f"{missing} parte(s) da lista do Spark ({ParquetParts.MANIFEST}) não existe(m): a "
+                    "partição está incompleta e a leitura falha", path=shown_entity_path(entity, owner), lib=lib,
+                    entity=entity.name, fix=f"regrave a partição: daedaluspy backfill {entity.name} --dates <data da partição>",
+                ))
+            if extra:
+                report.findings.append(LakeFinding(
+                    "LAKE-15", WARN, f"{extra} parte(s) fora da lista do Spark: sobra de gravação interrompida, que a lib não "
+                    "lê e quem lê a pasta por fora lê em dobro", path=shown_entity_path(entity, owner), lib=lib,
+                    entity=entity.name, fix="a próxima gravação da partição limpa o que tem mais de um dia",
+                ))
+
+    @staticmethod
+    def _names(report: AuditReport, lib: Optional[str], paths: List[str], owned: Dict[str, Tuple[str, Any]]) -> None:
+        """LAKE-12 e LAKE-13: nome de arquivo fora do raw com dado pessoal, ou que não é o que a lib grava."""
+        for path in paths:
+            entity_of = owned.get(path)
+            if path.split("/", 1)[0] == "raw":
+                continue
+            if personal_in_name(path.rsplit("/", 1)[-1]):
+                report.findings.append(LakeFinding(
+                    "LAKE-12", ERROR, "objeto fora do raw com dado pessoal no nome do arquivo (forma de CPF, "
+                    "e-mail ou telefone)", path=_hidden(path), lib=entity_of[0] if entity_of else lib,
+                    entity=entity_of[1].name if entity_of else None,
+                    fix="reprocesse o arquivo de origem (daedaluspy run <pipeline> --date <data> --file <nome no "
+                        "raw>), confira a saída nova <filename>_<timestamp>.parquet e apague este objeto: a "
+                        "lib grava fora do raw só com o nome da saída (o nome sai *** aqui; liste a pasta "
+                        "no storage para achá-lo)",
+                ))
+            elif (entity_of is not None and _is_save_by_file(entity_of[1])
+                  and not _is_output_name(entity_of[1], path.rsplit("/", 1)[-1])):
+                entity = entity_of[1]
+                report.findings.append(LakeFinding(
+                    "LAKE-13", ERROR, "objeto de entidade por arquivo (SaveByFile) fora do raw com nome fora do "
+                    f"padrão <filename>_<timestamp UTC>.{getattr(entity.file_handler, 'extension', '')} "
+                    "(saída de antes da 2.1, que pode ter o nome de origem, ou gravada sem a lib)",
+                    path=_hidden(path), lib=entity_of[0], entity=entity.name,
+                    fix="reprocesse o dia (daedaluspy run <pipeline> --date <data>): a saída nova sai com o "
+                        "nome <filename>_<timestamp> e a lib apaga a antiga quando a reconhece; o que "
+                        "sobrar, apague depois de conferir a saída nova (o nome sai *** aqui; liste a "
+                        "pasta no storage para achá-lo)",
+                ))
+
+    def _orphans(self, report: AuditReport, lib: Optional[str], paths: List[str], owned: Dict[str, Tuple[str, Any]],
+                 known: List[Any]) -> None:
+        """LAKE-02: nenhuma entidade do projeto grava o caminho (o seletor não muda isso)."""
+        from daedaluspy.lib_template.data.base.handlers import ParquetParts
+
+        for path in paths:
+            whose = ParquetParts.owner(path)  # a lista de partes é da partição que ela substitui
+            if (whose in owned or path.split("/", 1)[0] not in TIERS or _is_control(path)
+                    or any(p.match(whose) or p.match(path) for p in known)):
+                continue
+            report.findings.append(LakeFinding(
+                "LAKE-02", ERROR, "arquivo fora de qualquer entidade do projeto (órfão)", path=_hidden(path),
+                lib=lib,
+                fix="declare a entidade que grava este caminho, ou apague o arquivo (depois de conferir com o "
+                    "dono); o nome sai *** (pode ser nome de origem com dado pessoal): liste a pasta no "
+                    "storage para achá-lo",
+            ))
 
     # --- tabela (Delta, Iceberg, SQL) ---------------------------------------------
     def _table(self, report: AuditReport, lib: str, entity: Any, client: Any) -> None:
@@ -603,11 +724,15 @@ class LakeAudit:
                 ))
         self._retention(report, lib, entity, client, partitions)
         if entity.tier in ("clear", "model") and personal:
-            report.findings.append(LakeFinding(
-                "LAKE-08", WARN, f"tabela {handler.extension}: a máscara de {', '.join(sorted(personal))} não é conferida "
-                "(só metadado é lido)", path=table.name, lib=lib, entity=entity.name,
-                fix="garanta por permissão que só o pipeline grava nesta tabela",
-            ))
+            self._table_values(report, lib, entity, handler, table)
+
+    def _table_values(self, report: AuditReport, lib: str, entity: Any, handler: Any, table: Any) -> None:
+        """A máscara do que está na tabela: só com metadado, não dá para conferir."""
+        report.findings.append(LakeFinding(
+            "LAKE-08", WARN, f"tabela {handler.extension}: a máscara de {', '.join(sorted(table.personal))} não é conferida "
+            "(só metadado é lido)", path=table.name, lib=lib, entity=entity.name,
+            fix="daedaluspy audit cloud confere os valores; garanta por permissão que só o pipeline grava nesta tabela",
+        ))
 
     # --- regras -------------------------------------------------------------------
     def _freshness(self, report: AuditReport, lib: str, entity: Any, partitions: List[Any]) -> None:
@@ -646,44 +771,33 @@ class LakeAudit:
             ))
             return
         path = control_path("retention", f"{type(entity).__module__}.{entity.name}")
-        treated_until = None
+        record = None
         try:
-            record = self._control(entity, client, path)
-            if record and record.get("cutoff"):
-                treated_until = date.fromisoformat(str(record["cutoff"]))
+            record = _Applied.read(self._control(entity, client, path))
         except (ValueError, TypeError, UnicodeDecodeError):  # registro ilegível: conta como nunca aplicado e avisa
             report.findings.append(LakeFinding(
                 "LAKE-04", WARN, "registro de controle da retenção ilegível: considerado nunca aplicado",
                 path=shown_entity_path(entity, path), lib=lib, entity=entity.name, fix="rode a retenção de novo (--apply regrava o registro)",
             ))
-        if retention.after:
-            if treated_until is not None and treated_until >= cutoff:
-                return
-            after = str(retention.after)
-            expired = []
-            for partition in partitions:
-                if partition.day is not None and partition.day < cutoff:
-                    expired.append(partition)  # a data do evento não passa da data da partição
-                elif entity.file_handler.extension == "parquet":
-                    oldest = parquet_min(entity, client, partition.path, after)
-                    if oldest is not None and _as_date(oldest) < cutoff:
-                        expired.append(partition)
-            if expired:
-                report.findings.append(LakeFinding(
-                    "LAKE-04", WARN,
-                    f"{len(expired)} partição(ões) com linhas além da retenção por '{after}' (corte {cutoff.isoformat()}, "
-                    f"último corte aplicado: {treated_until.isoformat() if treated_until else 'nunca'})",
-                    path=shown_entity_path(entity, expired[0].path), lib=lib, entity=entity.name,
-                    fix=f"daedaluspy retention --select {entity.name} --date {self.reference.isoformat()} --apply",
-                ))
-            return
-        expired = [
-            p for p in partitions
-            if p.day is not None and p.day < cutoff and (treated_until is None or p.day >= treated_until)
-        ]
+        parquet = entity.file_handler.extension == "parquet"
+        expired = []
+        for partition in partitions:
+            old = partition.day is not None and partition.day < cutoff
+            if retention.after and parquet and (not old or not anonymizes):  # a coluna diz; a data do evento não passa da partição
+                oldest = parquet_min(entity, client, partition.path, str(retention.after))
+                old = old if oldest is None else _as_date(oldest) < cutoff
+                trusts_record = anonymizes or oldest is None
+            else:
+                trusts_record = anonymizes or bool(retention.after)  # o apagar por linha num CSV só o registro conta
+            if old and not (trusts_record and record is not None and record.covers(entity, client, partition, cutoff)):
+                expired.append(partition)
         if expired:
+            what = (f"{len(expired)} partição(ões) com linhas além da retenção por '{retention.after}'" if retention.after
+                    else f"{len(expired)} partição(ões) além da retenção")
             report.findings.append(LakeFinding(
-                "LAKE-04", WARN, f"{len(expired)} partição(ões) além da retenção (corte {cutoff.isoformat()})",
+                "LAKE-04", WARN,
+                f"{what} (corte {cutoff.isoformat()}, último corte aplicado: "
+                f"{record.cutoff.isoformat() if record is not None else 'nunca'})",
                 path=shown_entity_path(entity, expired[0].path), lib=lib, entity=entity.name,
                 fix=f"daedaluspy retention --select {entity.name} --date {self.reference.isoformat()} --apply",
             ))
@@ -802,6 +916,13 @@ class LakeAudit:
         present_list = list(present)
         missing = [name for name, column in declared.items() if name not in present_list]
         extra = [name for name in present_list if name not in declared]
+        if len(missing) == len(declared):
+            report.findings.append(LakeFinding(
+                "LAKE-03", ERROR, f"nenhuma coluna do contrato na primeira linha ({len(extra)} campo(s)): arquivo sem "
+                "cabeçalho, com outro separador ou de outra origem", path=shown_entity_path(entity, path), lib=lib,
+                entity=entity.name, fix="peça à origem o arquivo com cabeçalho, separado por vírgula, ou confira o contrato",
+            ))
+            return
         if missing:
             report.findings.append(LakeFinding(
                 "LAKE-03", ERROR, f"coluna(s) do contrato ausente(s) no arquivo: {', '.join(missing)}",
@@ -809,7 +930,7 @@ class LakeAudit:
             ))
         if extra:
             report.findings.append(LakeFinding(
-                "LAKE-03", ERROR, f"coluna(s) não declarada(s) no contrato: {', '.join(extra)}",
+                "LAKE-03", ERROR, f"coluna(s) não declarada(s) no contrato: {', '.join(shown_column_names(extra))}",
                 path=shown_entity_path(entity, path), lib=lib, entity=entity.name,
                 fix="declare a coluna em Columns (com personal=... se for dado pessoal) ou corrija quem grava",
             ))

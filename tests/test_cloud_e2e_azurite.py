@@ -407,8 +407,17 @@ def _audit_subject_export_and_retention(lake):
     # órfão do raw: o nome pode ser o de origem (AUD-36), então sai ***, com a pasta e a extensão
     assert [(c, p) for c, _, p in findings if c == "LAKE-02"] == [("LAKE-02", "raw/sem_dono/2026/***.csv")]
     assert ("LAKE-05", "VendaCliente", "clear/vendas/venda_cliente/2026/12/2026.12.15/venda_cliente.parquet") in findings
+    code, whole = lake.json("audit", "cloud", "--date", "2026-12-18")
+    opened = {(f["entity"], f["column"]) for f in whole["result"]["findings"] if f["code"] == "CLOUD-04"}
+    assert code == 3 and ("VendaCliente", "nome_cliente") in opened and "Ana Souza" not in json.dumps(whole)
     lake.delete("clear/vendas/venda_cliente/2026/12/2026.12.15/venda_cliente.parquet")
     lake.delete("raw/sem_dono/2026/x.csv")
+    code, whole = lake.json("audit", "cloud", "--date", "2026-12-18", "--publish")
+    status = {e["entity"]: e["status"] for e in whole["result"]["entities"]}
+    assert code == 0 and status["VendaCliente"] == status["Cliente"] == "conforme", whole
+    published = whole["result"]["published"][0].partition("/")[2]
+    assert published.startswith("_control/audit/") and published in lake.files()
+    lake.delete(published)
 
     code, subject = lake.json("privacy", "subject", "--from", "2026-12-16", "--to", "2026-12-18", stdin=cpfs[0])
     assert code == 0 and subject["result"]["result"] == "found"

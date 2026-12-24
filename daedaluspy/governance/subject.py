@@ -27,13 +27,14 @@ que não pôde ser lida, entra em ``incomplete`` e a busca não pode ser lida co
 from __future__ import annotations
 
 import re
+import warnings
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import polars as pl
 
-from daedaluspy.governance.lake import list_partitions
+from daedaluspy.governance.lake import entity_labels, list_partitions
 from daedaluspy.governance.project import LibGovernance
 from daedaluspy.lib_template.governance.masks import EMAIL_PATTERN, cpf_digits_valid, shown_entity_path
 from daedaluspy.lib_template.tools.frames import to_pandas
@@ -246,12 +247,25 @@ class SubjectSearch:
         end: Optional[date] = None,
     ):
         self.entities = [_instance(e) for e in entities]
-        self.by_name = {e.name: e for e in self.entities}
+        self._names = entity_labels(self.entities)
         self.client_for = client_for
         self.mask_key = mask_key
         self.lib = lib
         self.start = start
         self.end = end
+
+    def _key(self, entity: Any) -> str:
+        """O nome da entidade no relatório."""
+        return self._names[id(entity)]
+
+    def _target(self, reference: Any) -> Optional[str]:
+        """A entidade dona da coluna de um ``references``, também quando há duas de mesmo nome."""
+        owner = getattr(reference, "owner", None)
+        for entity in self.entities:
+            if owner is not None and type(entity).Columns is owner:
+                return self._key(entity)
+        name = getattr(reference, "entity_name", None)
+        return None if name is None else str(name)
 
     def _scan(
         self, entity: Any, wanted: Dict[str, Set[str]], report: SubjectReport, collect: Sequence[str] = (),
@@ -262,17 +276,25 @@ class SubjectSearch:
             client = self.client_for(entity)
             partitions = list_partitions(entity, client, self.start, self.end)
         except Exception as exc:  # sem listar não dá para afirmar nada: busca incompleta
-            report.incomplete.append((entity.name, f"não consegui listar as partições ({type(exc).__name__})"))
+            report.incomplete.append((self._key(entity), f"não consegui listar as partições ({type(exc).__name__})"))
             return collected
-        report.searched.setdefault(entity.name, 0)
+        report.searched.setdefault(self._key(entity), 0)
         for partition in partitions:
             shown = shown_entity_path(entity, partition.path)  # arquivo de origem: o nome sai como token
             try:
-                frame = to_pandas(entity._read(partition.path, client, self.mask_key))  # leitura pela lib: sempre mascarada
+                with warnings.catch_warnings(record=True) as raised:
+                    warnings.simplefilter("always")
+                    frame = to_pandas(entity._read(partition.path, client, self.mask_key))  # pela lib: sempre mascarada
             except Exception as exc:  # partição ilegível: busca incompleta, nunca "não encontrado"
                 report.incomplete.append((shown, f"não consegui ler ({type(exc).__name__})"))
                 continue
-            report.searched[entity.name] += 1
+            for warning in raised:
+                if warning.category.__name__ != "MaskKeyRotation":
+                    warnings.warn_explicit(warning.message, warning.category, warning.filename, warning.lineno)
+            if any(w.category.__name__ == "MaskKeyRotation" for w in raised):  # o token antigo nunca casa com o de agora
+                report.incomplete.append((shown, "tokens de outra chave de máscara: o titular pode estar aqui e não casar; "
+                                                 "regrave a partição com a chave atual (backfill)"))
+            report.searched[self._key(entity)] += 1
             absent = [column for column in wanted if column not in frame.columns]
             if absent:
                 report.incomplete.append((shown, f"coluna '{', '.join(absent)}' ausente no arquivo"))
@@ -285,7 +307,7 @@ class SubjectSearch:
                 continue
             matches = frame[mask]
             matched = ", ".join(column for column, flags in found.items() if bool(flags.any()))
-            report.hits.append(SubjectHit(entity.name, matched, shown, int(len(matches))))
+            report.hits.append(SubjectHit(self._key(entity), matched, shown, int(len(matches))))
             for name in collect:
                 if name in matches.columns:
                     collected[name].update(str(v) for v in matches[name].dropna())
@@ -296,7 +318,7 @@ class SubjectSearch:
         referenced: Dict[str, Set[str]] = {}
         for entity in self.entities:
             for column in entity.columns():
-                ref_entity = getattr(column.references, "entity_name", None)
+                ref_entity = self._target(column.references)
                 if column.references is not None and ref_entity:
                     referenced.setdefault(ref_entity, set()).add(str(column.references))
         return referenced
@@ -334,24 +356,28 @@ class SubjectSearch:
             key_column = None if entity.subject_key is None else str(entity.subject_key)
             if key_column is None:
                 if personal:
-                    plan.incomplete.append((entity.name, "tem dado pessoal e não declara subject_key"))
+                    plan.incomplete.append((self._key(entity), "tem dado pessoal e não declara subject_key"))
+                elif not getattr(entity.file_handler, "tabular", False):
+                    plan.skipped[self._key(entity)] = (
+                        f"arquivo .{entity.file_handler.extension} sem coluna pessoal declarada: o conteúdo não é lido"
+                    )
                 continue
             info = personal.get(key_column)
             if info is None:
                 plan.pending.append(entity)  # chave não pessoal: alcançada pelos references
                 continue
             if info.effective_mask is not self.lib.types.Mask.HMAC:
-                plan.incomplete.append((entity.name, f"subject_key com máscara {info.effective_mask.value}: não dá para achar"))
+                plan.incomplete.append((self._key(entity), f"subject_key com máscara {info.effective_mask.value}: não dá para achar"))
                 continue
             key_kind = identifier_kind(_column(entity, key_column))
-            plan.declared[entity.name] = f"{key_column} ({_label(key_kind)})"
-            plan.key_kinds[entity.name] = key_kind
+            plan.declared[self._key(entity)] = f"{key_column} ({_label(key_kind)})"
+            plan.key_kinds[self._key(entity)] = key_kind
             columns = ([key_column] if key_kind in matches else []) + self._same_kind(entity, matches, skip=key_column)
             if columns:
-                plan.columns[entity.name] = columns
-                plan.via[entity.name] = f"token de {', '.join(columns)}"
+                plan.columns[self._key(entity)] = columns
+                plan.via[self._key(entity)] = f"token de {', '.join(columns)}"
             else:
-                plan.skipped[entity.name] = (
+                plan.skipped[self._key(entity)] = (
                     f"subject_key {key_column} é {_label(key_kind)}; o identificador é {_label(kind)}"
                 )
         return plan
@@ -373,15 +399,15 @@ class SubjectSearch:
 
         def record(entity: Any, found: Dict[str, Set[str]]) -> None:
             for name, items in found.items():
-                values[(entity.name, name)] = items
+                values[(self._key(entity), name)] = items
 
         for entity in self.entities:
-            columns = plan.columns.get(entity.name)
+            columns = plan.columns.get(self._key(entity))
             if not columns:
                 continue
-            report.via[entity.name] = plan.via[entity.name]
-            report.columns[entity.name] = list(columns)
-            record(entity, self._scan(entity, tokens(entity, columns), report, sorted(referenced.get(entity.name, set()))))
+            report.via[self._key(entity)] = plan.via[self._key(entity)]
+            report.columns[self._key(entity)] = list(columns)
+            record(entity, self._scan(entity, tokens(entity, columns), report, sorted(referenced.get(self._key(entity), set()))))
         pending = list(plan.pending)
         progressed = True
         while pending and progressed:
@@ -389,9 +415,9 @@ class SubjectSearch:
             for entity in list(pending):
                 key_column = str(entity.subject_key)
                 ref = getattr(_column(entity, key_column), "references", None)
-                ref_entity = getattr(ref, "entity_name", None)
+                ref_entity = self._target(ref)
                 if ref is None or not ref_entity:
-                    report.incomplete.append((entity.name, f"subject_key '{key_column}' não é pessoal nem tem references"))
+                    report.incomplete.append((self._key(entity), f"subject_key '{key_column}' não é pessoal nem tem references"))
                     pending.remove(entity)
                     progressed = True
                     continue
@@ -401,7 +427,7 @@ class SubjectSearch:
                     pending.remove(entity)
                     progressed = True
                     if not own:
-                        report.skipped[entity.name] = f"alcançada por {ref_entity}, que não foi pesquisada (tipo diferente)"
+                        report.skipped[self._key(entity)] = f"alcançada por {ref_entity}, que não foi pesquisada (tipo diferente)"
                         continue
                     source = set()
                 elif source is None:
@@ -414,16 +440,16 @@ class SubjectSearch:
                     wanted[key_column] = source
                 ways = ([f"{key_column} → {ref_entity}.{ref}"] if ref_entity not in report.skipped else [])
                 ways += [f"token de {', '.join(own)}"] if own else []
-                report.via[entity.name] = "; ".join(ways)
-                report.columns[entity.name] = [*([key_column] if source is not None and ref_entity not in report.skipped else []), *own]
-                collect = sorted(referenced.get(entity.name, set()))
+                report.via[self._key(entity)] = "; ".join(ways)
+                report.columns[self._key(entity)] = [*([key_column] if source is not None and ref_entity not in report.skipped else []), *own]
+                collect = sorted(referenced.get(self._key(entity), set()))
                 if wanted:
                     record(entity, self._scan(entity, wanted, report, collect))
                 else:  # o titular não está na entidade referenciada: nada a procurar aqui
-                    report.searched.setdefault(entity.name, 0)
+                    report.searched.setdefault(self._key(entity), 0)
                     record(entity, {name: set() for name in collect})
         for entity in pending:
-            report.incomplete.append((entity.name, "a entidade referenciada pelo subject_key não está no escopo"))
+            report.incomplete.append((self._key(entity), "a entidade referenciada pelo subject_key não está no escopo"))
         return report
 
 

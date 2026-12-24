@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/storage.py v2.2.0 sha256:88574551ebe2917d
+# daedaluspy-template: data/base/storage.py v2.2.0 sha256:d23d1f341d1bf2e2
 """
 Storage: o contrato do provedor (``StorageProvider``), o cliente, os erros, o disco local e o Spark. As nuvens
 ficam em ``clouds.py``.
@@ -525,6 +525,7 @@ class StorageProvider:
     extra: ClassVar[str] = ""  # extra da lib gerada que instala o SDK: pip install <lib>[extra]
     portable_kinds: ClassVar[Tuple[str, ...]] = ()  # clientes portáteis aceitos além do LocalContainer
     spark_schemes: ClassVar[Tuple[str, ...]] = ()  # esquemas de SparkFileSystem aceitos além de file://
+    note_size: ClassVar[int] = 1000  # a descrição de coluna que o catálogo aceita (o BigQuery vai até 1.024)
     stores_files: ClassVar[bool] = True  # banco e catálogo Iceberg guardam só tabela
 
     def __init__(self, container: Optional[str] = None):

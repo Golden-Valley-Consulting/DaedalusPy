@@ -33,6 +33,7 @@ from daedaluspy.lib_template.governance.masks import (
     REDACTED,
     redact_personal,
     sample_shown_columns,
+    shown_column_names,
 )
 from daedaluspy.lib_template.tools.frames import is_frame, is_pandas, to_polars
 from daedaluspy.lib_template.tools.logger.redact import (
@@ -258,8 +259,8 @@ class ProcessStep(ABC):
             rows_in=rows_in,
             rows_out=engine.count(output),
             duration_s=_time.perf_counter() - started,
-            columns_added=tuple(c for c in columns_out if c not in columns_in),
-            columns_removed=tuple(c for c in columns_in if c not in columns_out),
+            columns_added=tuple(shown_column_names([c for c in columns_out if c not in columns_in])),
+            columns_removed=tuple(shown_column_names([c for c in columns_in if c not in columns_out])),
             reads=tuple(self.reads),
             metrics=tuple(self.__dict__.get("_metrics", ())),
             output=output,

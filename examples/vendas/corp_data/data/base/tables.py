@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/tables.py v2.2.0 sha256:f5b5e4a4d21c592f
+# daedaluspy-template: data/base/tables.py v2.2.0 sha256:8ca5dce7e7dcc2aa
 """
 Tabelas: Delta, Iceberg e bancos SQL (PostgreSQL e outros, SQL Server), com o handler e o provedor de cada
 uma.
@@ -68,7 +68,7 @@ class _TableStoreProvider(StorageProvider):
         for label, value in (("schema", schema), ("table", table)):
             if value is None and label == "table":
                 continue
-            if not isinstance(value, str) or not re.match(r"^[A-Za-z_][A-Za-z0-9_$]*$", value):
+            if not isinstance(value, str) or not re.match(r"[A-Za-z_][A-Za-z0-9_$]*\Z", value):
                 raise StorageError(f"{type(self).__name__}: {label} inválido: {value!r}. Use letras, números e '_'.")
         self.schema = schema
         self.table = table  # só para tabela que já existe com nome fora do snake_case (ex.: SC5010)
@@ -339,6 +339,16 @@ class TableHandler(FileExtensionHandler):
             if self._columns(session, t) is not None:
                 self._purge(session, t)
 
+    def catalog(self, t: TableRef) -> Optional[Tuple[str, Dict[str, str]]]:
+        """A descrição da tabela e a de cada coluna, como estão no catálogo; ``None`` onde não há onde guardar."""
+        with self._errors("conferir o catálogo de", t), self._session(t) as session:
+            return self._catalog(session, t) if self._columns(session, t) is not None else None
+
+    def neighbors(self, t: TableRef) -> Optional[List[str]]:
+        """As tabelas do mesmo schema, pelo nome; ``None`` na tabela que mora numa pasta do lake."""
+        with self._errors("listar o schema de", t), self._session(t) as session:
+            return self._neighbors(session, t)
+
     # --- conferência da tabela que já existe -----------------------------------------
     def _require_lib_columns(self, t: TableRef, existing: Dict[str, str]) -> None:
         missing = [c for c in (t.partition, WRITTEN_AT) if c is not None and c not in existing]
@@ -416,6 +426,12 @@ class TableHandler(FileExtensionHandler):
 
     def _purge(self, session: Any, t: TableRef) -> None:
         """Formato sem histórico não tem o que limpar."""
+
+    def _catalog(self, session: Any, t: TableRef) -> Optional[Tuple[str, Dict[str, str]]]:
+        return None
+
+    def _neighbors(self, session: Any, t: TableRef) -> Optional[List[str]]:
+        return None
 
     def _parts(self, session: Any, t: TableRef, stamped: bool) -> List[TablePart]:
         """Lê só as colunas da lib e agrupa (Delta e Iceberg; o SQL agrupa no banco)."""
@@ -508,6 +524,11 @@ class DeltaHandler(TableHandler):
         session.vacuum()
 
 
+def _quoted(value: Any) -> str:
+    """O texto dentro de aspas simples do SQL: o valor pode ter vindo de uma tabela gravada por fora."""
+    return str(value).replace("'", "''")
+
+
 class _DeltaRs:
     """A tabela Delta pelo delta-rs (pacote ``deltalake``), sem Spark."""
 
@@ -525,7 +546,9 @@ class _DeltaRs:
             return None
         if isinstance(value, datetime):
             return f"`{column}` = arrow_cast('{value.isoformat()}', 'Timestamp(Microsecond, None)')"
-        return f"`{column}` = DATE '{value.isoformat()}'" if isinstance(value, date) else f"`{column}` = '{value}'"
+        if isinstance(value, date):
+            return f"`{column}` = DATE '{value.isoformat()}'"
+        return f"`{column}` = '{_quoted(value)}'"
 
     def columns(self) -> Optional[Dict[str, str]]:
         import pyarrow as pa
@@ -601,7 +624,10 @@ class _SparkDelta:
             return None
         if isinstance(value, datetime):
             return f"`{column}` = TIMESTAMP_NTZ '{value.isoformat(sep=' ')}'"
-        return f"`{column}` = DATE '{value.isoformat()}'" if isinstance(value, date) else f"`{column}` = '{value}'"
+        if isinstance(value, date):
+            return f"`{column}` = DATE '{value.isoformat()}'"
+        escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
+        return f"`{column}` = '{escaped}'"
 
     def _frame(self, data: Any) -> Any:
         return _spark_rows(self._spark, data)
@@ -705,9 +731,11 @@ class IcebergHandler(TableHandler):
         return {f.name: _type_kind(f.type) for f in t.client.load_table(session).schema().as_arrow()}
 
     def _create(self, session: Any, t: TableRef) -> None:
-        # Sem min e max de coluna pessoal nos manifestos: eles seriam dado aberto fora do arquivo de dados.
-        properties = {f"write.metadata.metrics.column.{c}": "none" for c in t.personal}
-        t.client.create_namespace_if_not_exists(session[:-1])
+        properties = self._closed_metrics(t.personal)
+        try:
+            t.client.load_namespace_properties(session[:-1])
+        except Exception:  # não existe, ou a identidade não o vê: a criação diz qual dos dois
+            t.client.create_namespace_if_not_exists(session[:-1])
         with t.client.create_table_transaction(session, schema=t.schema, properties=properties) as transaction:
             if t.partition is not None:
                 with transaction.update_spec() as spec:
@@ -716,19 +744,37 @@ class IcebergHandler(TableHandler):
     def _add_columns(self, session: Any, t: TableRef, new: Sequence[Any]) -> None:
         import pyarrow as pa
 
-        with t.client.load_table(session).update_schema() as update:
-            update.union_by_name(pa.schema(list(new)))
+        with t.client.load_table(session).transaction() as transaction:
+            with transaction.update_schema() as update:
+                update.union_by_name(pa.schema(list(new)))
+            transaction.set_properties(self._closed_metrics([f.name for f in new if f.name in t.personal]))
+
+    @staticmethod
+    def _closed_metrics(personal: Sequence[str]) -> Dict[str, str]:
+        """Sem min e max de coluna pessoal nos manifestos: eles seriam dado aberto fora do arquivo de dados."""
+        return {f"write.metadata.metrics.column.{c}": "none" for c in personal}
 
     def save(self, t: TableRef, data: Any, part: Any, mode: str = "overwrite", keys: Sequence[str] = ()) -> None:
         super().save(t, data, part, mode, keys)
         publish_notes(self, t)
 
+    @staticmethod
+    def _about_key(t: TableRef) -> str:
+        return "Description" if t.provider.provider_name == "glue" else "comment"
+
+    def _catalog(self, session: Any, t: TableRef) -> Tuple[str, Dict[str, str]]:
+        table = t.client.load_table(session)
+        return str(table.properties.get(self._about_key(t)) or ""), {f.name: f.doc or "" for f in table.schema().fields}
+
+    def _neighbors(self, session: Any, t: TableRef) -> List[str]:
+        return sorted(str(name[-1]) for name in t.client.list_tables(session[:-1]))
+
     def _publish_notes(self, session: Any, t: TableRef) -> None:
         """Descrição no ``doc`` das colunas e na propriedade que cada catálogo mostra como descrição da tabela."""
-        table = t.client.load_table(session)
-        key = "Description" if t.provider.provider_name == "glue" else "comment"
-        changed = {f.name: t.notes[f.name] for f in table.schema().fields if t.notes.get(f.name, f.doc) != f.doc}
-        about = {key: t.about} if t.about and table.properties.get(key) != t.about else {}
+        table, key = t.client.load_table(session), self._about_key(t)
+        about_now, notes_now = self._catalog(session, t)
+        changed = {c: t.notes[c] for c, note in notes_now.items() if t.notes.get(c, note) != note}
+        about = {key: t.about} if t.about and about_now != t.about else {}
         if not changed and not about:
             return
         with table.transaction() as transaction:
@@ -845,6 +891,15 @@ class SQLHandler(TableHandler):
         import sqlalchemy as sa
 
         return sa.true() if part is None or t.partition is None else table.c[t.partition] == part
+
+    def _neighbors(self, session: Any, t: TableRef) -> List[str]:
+        import sqlalchemy as sa
+
+        schema = t.provider.schema  # type: ignore[attr-defined]
+        if t.client.dialect.name != "sqlite":
+            return sorted(sa.inspect(session).get_table_names(schema=schema))
+        names = sa.inspect(session).get_table_names()
+        return sorted(n.partition(".")[2] for n in names if n.startswith(f"{schema}."))
 
     def _columns(self, session: Any, t: TableRef) -> Optional[Dict[str, str]]:
         import sqlalchemy as sa

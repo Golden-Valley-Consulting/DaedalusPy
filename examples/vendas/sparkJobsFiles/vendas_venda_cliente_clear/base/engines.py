@@ -1,11 +1,15 @@
-# daedaluspy-template: base/engines.py v2.2.0 sha256:96e6d06421fb15c4
+# daedaluspy-template: base/engines.py v2.2.0 sha256:be2b89323be13220
 """Motores de DataFrame: Polars (padrão), pandas e Spark (Synapse, Databricks, Fabric)."""
 
 from __future__ import annotations
 
+import json
 import unicodedata
 import warnings
+from concurrent.futures import ThreadPoolExecutor
+from functools import reduce
 from io import BytesIO
+from itertools import chain
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -37,7 +41,7 @@ from corp_data.data.base.save_by import (
     SaveBySufix,
     SaveByTable,
 )
-from corp_data.data.base.spark import spark_path, spark_to_polars
+from corp_data.data.base.spark import ReadBatches, spark_path, spark_to_polars
 from corp_data.governance.masks import (
     MASKED_ATTR,
     REDACTED,
@@ -147,7 +151,6 @@ FILE_COLUMN = "_arquivo"
 SPARK_FORMATS = ("parquet", "csv")
 
 
-_TOTAL_ROWS = "__daedalus_linhas__"  # contagem de linhas junto com a conferência de tipo (um job só)
 
 
 class SparkEngine:
@@ -213,6 +216,7 @@ class SparkEngine:
         """Polars → Spark com os tipos do contrato (colunas mascaradas viram texto e ficam marcadas)."""
         if not isinstance(df, pl.DataFrame):
             return df  # arquivo não tabular (XML, PDF): o step recebe como veio
+        from pyspark.sql import functions as F  # noqa: N812
         from pyspark.sql import types as T  # noqa: N812
 
         masked = masked_columns(df)
@@ -221,12 +225,18 @@ class SparkEngine:
             if entity is not None and entity.is_typed()
             else {}
         )
-        fields = []
+        fields, moments = [], {}
         for name, kind in df.schema.items():
             metadata = {MASK_METADATA_KEY: masked[name]} if name in masked else {}
             data_type = T.StringType() if name in masked else contract.get(name) or self._spark_type(kind)
+            if isinstance(data_type, T.TimestampType):
+                # entra sem fuso e o Spark a põe no fuso da sessão; direto, ela seria lida no fuso desta máquina
+                data_type, moments[name] = T.TimestampNTZType(), metadata
             fields.append(T.StructField(name, data_type, True, metadata))
-        return self.session.createDataFrame(df.rows(), T.StructType(fields))
+        frame = self.session.createDataFrame(df.rows(), T.StructType(fields))
+        for name, metadata in moments.items():
+            frame = frame.withColumn(name, F.col(f"`{name}`").cast("timestamp").alias(name, metadata=metadata))
+        return frame
 
     @staticmethod
     def _spark_type(kind: Any) -> Any:
@@ -318,7 +328,7 @@ class SparkEngine:
                 if isinstance(layout, SaveByFile):
                     candidates.extend((entity, entity.path_by_file(name)) for name in entity.list_files_by_date(client))
                 elif isinstance(layout, SaveByDatetime):
-                    candidates.extend((entity, path) for path, _ in source._datetime_attempts(entity, day, client))
+                    candidates.extend(source._datetime_parts(entity, day, client))
                 else:
                     candidates.append((entity, entity.path_by_date()))
         if isinstance(layout, SaveByFile):
@@ -351,7 +361,7 @@ class SparkEngine:
 
         try:
             if isinstance(client, SparkCatalog):
-                frame = client.frame(sample)
+                frame = client._open_frame(sample)
             else:
                 uri = spark_path(sample.storage_provider.spark_uri(sample.partition_prefix(), client))
                 frame = self.session.read.format("delta").load(uri)
@@ -380,43 +390,93 @@ class SparkEngine:
     ) -> Any:
         """Lê os arquivos da entidade, converte para o contrato e mascara o dado pessoal."""
         extension = entity.file_handler.extension
-        reader = self.session.read
         paths = [spark_path(uri) for uri in uris]
         if extension == "parquet":
-            frame = reader.parquet(*paths)
+            groups = [self._in_utc(frame) for frame in self._parquet(paths)]
         elif extension == "csv":
-            options = {"header": True, "inferSchema": False, "quote": '"', "escape": '"', "encoding": "UTF-8"}
-            # AUD-55: o multiLine infere o cabeçalho pelo binaryFiles, que lê o caminho já resolvido de novo
-            # como glob ("[ ]" e "{ }" no nome dão PATH_NOT_FOUND). O cabeçalho vem da leitura por linha (que
-            # não refaz o glob) e vai como schema para a leitura multiLine, que então não infere nada.
-            header = self.session.read.options(**options).option("multiLine", False).csv(paths).schema
-            frame = reader.options(**options).option("multiLine", True).schema(header).csv(paths)
+            groups = self._csv(paths)
         else:
             raise EngineError(
                 f"O engine Spark lê {', '.join(SPARK_FORMATS)}; {entity.name} grava {extension}. "
                 "Use engine=Engine.POLARS no config desse pipeline."
             )
-        if labels is not None:
-            from itertools import chain
-
-            from pyspark.sql import functions as F  # noqa: N812
-
-            # _arquivo (AUD-51): o nome fora do raw é decidido no driver (file_label, o mesmo dos outros motores) e
-            # casado pela pasta da data e pelo nome que o Spark mostra no _metadata (o nome da URI do Java,
-            # com %XX, em NFC ou NFD) ou cru; nome que não está no mapa sai *** e nunca aberto.
-            keys: Dict[str, str] = {}
-            for (folder, name), label in labels.items():
-                for form in _spark_name_forms(name):
-                    keys[f"{folder}/{form}"] = label
-            mapping = F.create_map(*[F.lit(value) for value in chain.from_iterable(keys.items())])
-            where = F.concat(
-                F.regexp_extract(F.col("_metadata.file_path"), r"([^/]+)/[^/]+$", 1),
-                F.lit("/"),
-                F.col("_metadata.file_name"),
-            )
-            frame = frame.withColumn(FILE_COLUMN, F.coalesce(F.element_at(mapping, where), F.lit(REDACTED)))
-        frame = self.conform(entity, frame)
+        # cada grupo no tipo do contrato antes da união: assim ela casa pelo nome, e nunca pela posição
+        frames = []
+        for frame in groups:
+            entity.require_header(frame.drop(ReadBatches.EXCESS).columns)
+            if labels is not None:
+                frame = frame.withColumn(FILE_COLUMN, self._file_names(labels))
+            frames.append(self._convert(entity, frame, csv=extension == "csv"))
+        frame = reduce(lambda one, other: one.unionByName(other, allowMissingColumns=True), frames)
         return self.mask(entity, frame, mask_key, lib_columns=(FILE_COLUMN,) if labels is not None else ())
+
+    def _parquet(self, paths: Sequence[str]) -> List[Any]:
+        """Os arquivos juntos, com as colunas de todos; se os tipos não batem entre eles, um por vez."""
+        try:
+            return [self.session.read.option("mergeSchema", len(paths) > 1).parquet(*paths)]
+        except Exception as exc:
+            if len(paths) == 1 or "MERGE" not in str(exc).upper():
+                raise
+            return self._by_schema(paths, lambda path: self.session.read.parquet(path).schema,
+                                   lambda schema, same: self.session.read.parquet(*same))
+
+    def _in_utc(self, frame: Any) -> Any:
+        """Data e hora gravada com fuso (por outro sistema) vira o horário UTC, como nos outros motores."""
+        from pyspark.sql import functions as F  # noqa: N812
+        from pyspark.sql import types as T  # noqa: N812
+
+        zone = self.session.conf.get("spark.sql.session.timeZone")
+        zoned = [f.name for f in frame.schema.fields if isinstance(f.dataType, T.TimestampType)]
+        for name in zoned:
+            frame = frame.withColumn(name, F.to_utc_timestamp(f"`{name}`", zone))
+        return frame
+
+    def _csv(self, paths: Sequence[str]) -> List[Any]:
+        """Um DataFrame por cabeçalho diferente: no Spark, o cabeçalho de um arquivo valeria para todos."""
+        from pyspark.sql import types as T  # noqa: N812
+
+        options = {"header": True, "inferSchema": False, "quote": '"', "escape": '"', "encoding": "UTF-8"}
+
+        def header(path: str) -> Any:
+            # AUD-55: o multiLine infere o cabeçalho pelo binaryFiles, que lê o caminho já resolvido de novo como glob
+            # ("[ ]" e "{ }" no nome dão PATH_NOT_FOUND). O cabeçalho vem da leitura por linha, que não refaz o glob.
+            return self.session.read.options(**options).option("multiLine", False).csv(path).schema
+
+        def read(schema: Any, same: Sequence[str]) -> Any:
+            wider = T.StructType([*schema.fields, T.StructField(ReadBatches.EXCESS, T.StringType())])
+            return self.session.read.options(**options).option("multiLine", True).schema(wider).csv(list(same))
+
+        return self._by_schema(paths, header, read)
+
+    @staticmethod
+    def _by_schema(paths: Sequence[str], schema_of: Any, read: Any) -> List[Any]:
+        """``read(schema, arquivos)`` para cada grupo de arquivos com o mesmo schema."""
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            schemas = list(pool.map(schema_of, paths))
+        groups: Dict[str, Tuple[Any, List[str]]] = {}
+        for path, schema in zip(paths, schemas, strict=True):
+            groups.setdefault(schema.json(), (schema, []))[1].append(path)
+        return [read(schema, same) for schema, same in groups.values()]
+
+    @staticmethod
+    def _file_names(labels: Dict[Tuple[str, str], str]) -> Any:
+        """A coluna ``_arquivo``."""
+        from pyspark.sql import functions as F  # noqa: N812
+
+        # AUD-51: o nome fora do raw é decidido no driver (file_label, o mesmo dos outros motores) e
+        # casado pela pasta da data e pelo nome que o Spark mostra no _metadata (o nome da URI do Java,
+        # com %XX, em NFC ou NFD) ou cru; nome que não está no mapa sai *** e nunca aberto.
+        keys: Dict[str, str] = {}
+        for (folder, name), label in labels.items():
+            for form in _spark_name_forms(name):
+                keys[f"{folder}/{form}"] = label
+        mapping = F.create_map(*[F.lit(value) for value in chain.from_iterable(keys.items())])
+        where = F.concat(
+            F.regexp_extract(F.col("_metadata.file_path"), r"([^/]+)/[^/]+$", 1),
+            F.lit("/"),
+            F.col("_metadata.file_name"),
+        )
+        return F.coalesce(F.element_at(mapping, where), F.lit(REDACTED))
 
     def empty_frame(self, entity: BaseEntity, columns: Sequence[str] = ()) -> Any:
         frame = self.session.createDataFrame([], entity.schema("spark"))
@@ -424,58 +484,72 @@ class SparkEngine:
 
     def conform(self, entity: BaseEntity, frame: Any) -> Any:
         """Converte as colunas do contrato para o tipo da entidade. Valor que não converte é ContractError."""
-        if not entity.is_typed():
-            return frame
-        from pyspark.sql import functions as F  # noqa: N812
+        return self._convert(entity, frame) if entity.is_typed() else frame
 
-        types = {f.name: f.dataType for f in entity.schema("spark").fields}
+    def _convert(self, entity: BaseEntity, frame: Any, csv: bool = False) -> Any:
+        """A conversão da lib em cada nó: o mesmo valor vira o mesmo dado no Polars, no pandas e no Spark."""
+        from pyspark.sql import functions as F  # noqa: N812
+        from pyspark.sql import types as T  # noqa: N812
+        from pyspark.sql.pandas.types import to_arrow_schema
+
         personal = personal_columns(entity)
-        columns = {str(c): c for c in entity.columns()}
+        types = {f.name: f.dataType for f in entity.schema("spark").fields} if entity.is_typed() else {}
         current = {f.name: f.dataType for f in frame.schema.fields}
-        casts = {
-            name: dtype
-            for name, dtype in types.items()
-            if name in current and name not in personal and current[name] != dtype
+        differ = [n for n, kind in types.items() if n in current and n not in personal and current[n] != kind]
+        moved = [n for n in differ if not self._same_value(current[n], types[n])]
+        if moved or csv:
+            self._refuse_unreadable(entity, frame, moved, csv)
+            fields = []
+            for item in frame.drop(ReadBatches.EXCESS).schema.fields:
+                kind = types[item.name] if item.name in moved else item.dataType
+                kind = T.TimestampNTZType() if isinstance(kind, T.TimestampType) else kind  # sem fuso, como no contrato
+                fields.append(T.StructField(item.name, kind, True, item.metadata))
+            schema = T.StructType(fields)
+            frame = frame.mapInArrow(ReadBatches(entity, moved, to_arrow_schema(schema), csv), schema)
+        columns = []
+        for item in frame.schema.fields:
+            found = F.col(f"`{item.name}`")
+            if item.name in types and item.name not in personal and item.dataType != types[item.name]:
+                found = found.cast(types[item.name])
+            if isinstance(types.get(item.name), T.DoubleType) and item.name not in personal:
+                found = F.when(~F.isnan(found), found)  # NaN é nulo em todo motor
+            columns.append(found.alias(item.name, metadata=item.metadata))
+        return frame.select(*columns)
+
+    @staticmethod
+    def _same_value(found: Any, wanted: Any) -> bool:
+        """O Spark converte sozinho sem mudar o valor? (inteiro e real menores, data e hora sem fuso)"""
+        pair = (found.typeName(), wanted.typeName())
+        return pair in {
+            ("byte", "long"), ("short", "long"), ("integer", "long"), ("float", "double"),
+            ("timestamp_ntz", "timestamp"), ("date", "timestamp"),
         }
-        if not casts:
-            return frame
-        converted = frame.select(
-            *[
-                F.expr(f"try_cast(`{name}` AS {casts[name].simpleString()})").alias(name)
-                if name in casts
-                else F.col(f"`{name}`")
-                for name in frame.columns
-            ]
-        )
-        checks = [
-            F.sum(
-                F.when(
-                    F.col(f"`{name}`").isNotNull() & F.expr(f"try_cast(`{name}` AS {dtype.simpleString()})").isNull(), 1
-                ).otherwise(0)
-            ).alias(name)
-            for name, dtype in casts.items()
-        ]
-        row = frame.select(F.count(F.lit(1)).alias(_TOTAL_ROWS), *checks).collect()[0].asDict()
-        total = int(row.pop(_TOTAL_ROWS) or 0)
-        # AUD-44: contagem e tipo encontrado, nunca o valor; o Spark não tem posição de linha
-        problems = tuple(
-            RuleResult(
-                entity=entity.name,
-                rule="tipo",
-                severity="error",
-                failed_rows=int(count),
-                total_rows=total,
-                column=name,
-                message=type_problem_text(
-                    entity.name, name, dtype_name(columns[name].dtype), int(count), total, current[name].simpleString()
-                ),
+
+    @staticmethod
+    def _refuse_unreadable(entity: BaseEntity, frame: Any, columns: Sequence[str], csv: bool) -> None:
+        """Valor que não converte ou linha quebrada é erro, com a contagem e nunca o valor (AUD-44)."""
+        names = [f"`{c}`" for c in (frame.columns if csv else columns)]
+        check = ReadBatches(entity, columns, None, csv, check=True)
+        parts = [json.loads(row[0]) for row in frame.select(*names).mapInArrow(check, check.SCHEMA).collect()]
+        broken = sum(part["broken"] for part in parts)
+        if broken:
+            raise EngineError(
+                f"{entity.name}: {broken} linha(s) do CSV com campos a mais que o cabeçalho ou texto fora do UTF-8; o "
+                "conteúdo não é mostrado."
             )
-            for name, count in row.items()
-            if count
-        )
+        total = sum(part["rows"] for part in parts)
+        kinds = {f.name: f.dataType.simpleString() for f in frame.schema.fields}
+        declared = {str(c): c for c in entity.columns()}
+        problems = []
+        for name in columns:
+            count = sum(part["failed"][name] for part in parts)
+            if count:
+                expected = dtype_name(declared[name].dtype)
+                message = type_problem_text(entity.name, name, expected, count, total, kinds[name])
+                problems.append(RuleResult(entity=entity.name, rule="tipo", severity="error", failed_rows=count,
+                                           total_rows=total, column=name, message=message))
         if problems:
-            raise ContractError(ValidationReport(entity.name, total, problems))
-        return converted
+            raise ContractError(ValidationReport(entity.name, total, tuple(problems)))
 
     def mask(self, entity: Any, frame: Any, mask_key: Optional[MaskKey], lib_columns: Sequence[str] = ()) -> Any:
         """Mascara as colunas pessoais com o ``apply_masks`` da lib, em cada partição (o mesmo HMAC em todo motor)."""
