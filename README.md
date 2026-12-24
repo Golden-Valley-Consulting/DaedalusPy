@@ -6,7 +6,8 @@ DaedalusPy is a code generation toolkit for data engineering. It scaffolds
 **corporate data libraries** (typed entities with data contracts, governance,
 integration services) and **modular pipelines** following the medallion layers
 (`raw`, `clear`, `model`), on Azure, Fabric, Databricks, AWS, Google Cloud or Snowflake.
-Tables are written as Parquet, Delta, Iceberg, SQL or T-SQL.
+Tables are written as Parquet, Delta, Iceberg, SQL or T-SQL, or straight into the catalog of Databricks (Unity Catalog),
+Snowflake, BigQuery, Redshift, Glue, Synapse and Fabric.
 
 The goal is to standardize how data is modeled and integrated across a company:
 the data library works as a shared business language, and pipelines consume it.
@@ -132,7 +133,7 @@ The guides are in Portuguese. Start at the [documentation index](https://github.
 
 - [Tutorial](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/getting_started.md), [concepts](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/concepts.md) and [troubleshooting](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/troubleshooting.md)
 - [Entities and services](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/entities_and_services.md), [pipelines](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/pipeline_system.md) and [tests](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/tests.md)
-- [Delta, Iceberg, SQL and T-SQL tables](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/tables.md)
+- [Tables and catalogs](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/tables.md)
 - [Personal data](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/personal_data.md), [privacy laws](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/privacy_laws.md) and [governance](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/governance.md)
 - [Clouds](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/clouds.md), [wheels](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/wheel_distribution.md) and [upgrading](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/upgrade.md)
 - [CLI reference](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/cli.md)

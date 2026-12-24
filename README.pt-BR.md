@@ -6,7 +6,8 @@ DaedalusPy é um gerador de código para engenharia de dados. Ele cria
 **bibliotecas de dados corporativas** (ou **libs**: entidades tipadas com contrato de dados,
 governança e serviços de integração) e **pipelines modulares** nas camadas do
 medalhão (`raw`, `clear`, `model`), em Azure, Fabric, Databricks, AWS, Google Cloud ou Snowflake.
-As tabelas são gravadas em Parquet, Delta, Iceberg, SQL ou T-SQL.
+As tabelas são gravadas em Parquet, Delta, Iceberg, SQL ou T-SQL, ou direto no catálogo do Databricks (Unity Catalog),
+do Snowflake, do BigQuery, do Redshift, do Glue, do Synapse e do Fabric.
 
 O objetivo é padronizar como a empresa modela e integra dados: a biblioteca de
 dados funciona como a linguagem de negócio comum, e os pipelines a consomem.
@@ -132,7 +133,7 @@ Comece pelo [índice da documentação](docs/README.md):
 
 - [Primeiros passos](docs/getting_started.md), [conceitos](docs/concepts.md) e [solução de problemas](docs/troubleshooting.md)
 - [Entidades e serviços](docs/entities_and_services.md), [pipelines](docs/pipeline_system.md) e [testes](docs/tests.md)
-- [Tabelas Delta, Iceberg, SQL e T-SQL](docs/tables.md)
+- [Tabelas e catálogos](docs/tables.md)
 - [Dado pessoal](docs/personal_data.md), [leis de privacidade](docs/privacy_laws.md) e [governança](docs/governance.md)
 - [Nuvens](docs/clouds.md), [wheel da lib](docs/wheel_distribution.md) e [atualização](docs/upgrade.md)
 - [Referência do CLI](docs/cli.md)

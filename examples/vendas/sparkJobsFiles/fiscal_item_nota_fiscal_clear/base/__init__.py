@@ -1,4 +1,4 @@
-# daedaluspy-template: base/__init__.py v2.1.0 sha256:a67e85d6f809deba
+# daedaluspy-template: base/__init__.py v2.2.0 sha256:a67e85d6f809deba
 """
 Base do pipeline, um arquivo por tema. Mora na pasta do pipeline, separada da lib.
 

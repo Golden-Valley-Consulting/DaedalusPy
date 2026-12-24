@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/columns.py v2.1.0 sha256:4cef6f5a6c668fcf
+# daedaluspy-template: data/base/columns.py v2.2.0 sha256:4cef6f5a6c668fcf
 """Contrato da entidade: tipos e regras das colunas, validação, conversão e dados de exemplo."""
 from __future__ import annotations
 

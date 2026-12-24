@@ -42,6 +42,10 @@ EXTRAS = {
     "iceberg": ["pyiceberg[pyarrow]>=0.12"],
     "sql": ["sqlalchemy>=2.0", "psycopg[binary]>=3.1"],
     "tsql": ["sqlalchemy>=2.0", "pyodbc>=5.1"],
+    "unity": ["databricks-sql-connector>=4.0", "databricks-sqlalchemy>=2.0", "databricks-sdk>=0.30"],
+    "bigquery": ["google-cloud-bigquery>=3.20"],
+    "redshift": ["sqlalchemy>=2.0", "sqlalchemy-redshift>=1.0", "psycopg2-binary>=2.9.9", "boto3>=1.34"],
+    "glue": ["pyiceberg[pyarrow,glue]>=0.12", "boto3>=1.34"],
     "dotenv": ["python-dotenv>=1.2.2"],
 }
 
@@ -61,7 +65,7 @@ setup(
     cmdclass={"build_py": _BuildPy},
     python_requires=">=${python_requires}",
     install_requires=_requirements(),
-    # SDKs de nuvem são opcionais: pip install ${lib_name}[azure] (ou [aws], [gcp], [databricks], [snowflake], [spark], [delta], [iceberg], [sql], [tsql]).
+    # SDKs de nuvem são opcionais: pip install ${lib_name}[azure] (ou [aws], [gcp], [databricks], [snowflake], [spark], [delta], [iceberg], [sql], [tsql], [unity], [bigquery], [redshift], [glue]).
     extras_require=EXTRAS,
     classifiers=[
         "Programming Language :: Python :: 3",

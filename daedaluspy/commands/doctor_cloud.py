@@ -102,6 +102,41 @@ CLOUDS: Dict[str, CloudNeeds] = {
         "Catálogo Iceberg", "iceberg", ("pyiceberg",), (("ICEBERG_URI",), ("ICEBERG_TYPE",)), None,
         "defina ICEBERG_URI (ou ICEBERG_TYPE=glue), com ICEBERG_CREDENTIAL ou ICEBERG_TOKEN no cofre",
     ),
+    "unity": CloudNeeds(
+        "Unity Catalog (Databricks)", "unity", ("databricks-sql-connector", "databricks-sqlalchemy", "databricks-sdk"), (),
+        "DATABRICKS_CLIENT_SECRET",
+        "defina DATABRICKS_HOST, DATABRICKS_HTTP_PATH e DATABRICKS_CLIENT_ID, com o secret no cofre; no notebook, "
+        "UnityCatalogConfig.from_spark dispensa tudo isso",
+    ),
+    "snowflake_db": CloudNeeds(
+        "Snowflake (tabelas)", "snowflake", ("snowflake-connector-python",),
+        (("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_WAREHOUSE", "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER"),), "SNOWFLAKE_PRIVATE_KEY",
+        "defina SNOWFLAKE_ACCOUNT e SNOWFLAKE_WAREHOUSE, com SNOWFLAKE_AUTHENTICATOR=WORKLOAD_IDENTITY ou SNOWFLAKE_USER e a "
+        "chave privada no cofre",
+    ),
+    "bigquery": CloudNeeds(
+        "BigQuery", "bigquery", ("google-cloud-bigquery",), (("GOOGLE_CLOUD_PROJECT",), ("GOOGLE_APPLICATION_CREDENTIALS",)),
+        None, "no job vale a service account (ADC/Workload Identity); em dev, gcloud auth application-default login",
+    ),
+    "redshift": CloudNeeds(
+        "Amazon Redshift", "redshift", ("sqlalchemy", "sqlalchemy-redshift", "psycopg2-binary", "boto3"),
+        (("REDSHIFT_HOST", "REDSHIFT_WORKGROUP"), ("REDSHIFT_HOST", "REDSHIFT_CLUSTER")), "REDSHIFT_PASSWORD",
+        "defina REDSHIFT_HOST e REDSHIFT_WORKGROUP ou REDSHIFT_CLUSTER (papel IAM), ou REDSHIFT_USER com a senha no cofre",
+    ),
+    "glue": CloudNeeds(
+        "AWS Glue (Iceberg)", "glue", ("pyiceberg", "boto3"),
+        (("AWS_REGION",), ("AWS_DEFAULT_REGION",), ("AWS_PROFILE",), ("AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE")), None,
+        "no job vale o papel IAM (Glue/EMR/ECS); em dev, AWS_PROFILE ou AWS_REGION com SSO",
+    ),
+    "synapse_sql": CloudNeeds(
+        "Azure Synapse (SQL pool)", "tsql", ("sqlalchemy", "pyodbc"), (("SYNAPSE_HOST",),), None,
+        "defina SYNAPSE_HOST; sem SYNAPSE_USER vale a managed identity, com ele o segredo SYNAPSE_PASSWORD vem do cofre",
+    ),
+    "fabric_warehouse": CloudNeeds(
+        "Fabric Warehouse", "tsql", ("sqlalchemy", "pyodbc"), (("FABRIC_WAREHOUSE_HOST",),), None,
+        "defina FABRIC_WAREHOUSE_HOST; sem FABRIC_WAREHOUSE_USER vale a managed identity, com ele o segredo "
+        "FABRIC_WAREHOUSE_PASSWORD vem do cofre",
+    ),
 }
 
 # tabela Delta: o lake e a credencial são os da nuvem; só o pacote muda
@@ -180,7 +215,7 @@ def _identity_check(cloud: str, needs: CloudNeeds) -> Check:
         status = OK if _defined(needs.secret) else FAIL
         detail = f"dev: {needs.secret} {'definida' if status == OK else 'ausente'} no ambiente"
         return Check(name, status, detail, "" if status == OK else needs.identity_hint)
-    if cloud in ("aws", "google"):
+    if cloud in ("aws", "google", "bigquery", "glue"):
         return Check(name, WARN, "nenhuma variável; vale a identidade do ambiente (papel IAM/service account), se houver", needs.identity_hint)
     return Check(name, FAIL, "nenhuma identidade nem cofre configurado", needs.identity_hint)
 

@@ -309,7 +309,8 @@ def test_snowflake_stage_name_is_validated(bad):
 
 def test_providers_table_and_describe(tmp_path):
     assert set(PROVIDERS) == {"local", "azure", "onelake", "aws", "google", "databricks", "snowflake",
-                              "sql", "tsql", "iceberg"}
+                              "sql", "tsql", "iceberg", "unity", "snowflake_db", "bigquery", "redshift", "glue", "synapse_sql",
+                              "fabric_warehouse"}
     assert AzureStorageProvider(container="datalake").describe() == {"provider": "azure", "container": "datalake", "extra": "azure"}
     one = OneLakeStorageProvider(workspace="Vendas", lakehouse="corp")
     assert one.describe()["root"] == "corp.Lakehouse/Files"

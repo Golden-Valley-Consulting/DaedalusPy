@@ -16,16 +16,24 @@ STORES = {
     "sql": (["--cloud", "sql", "--container", "dw", "--schema", "vendas"], "banco"),
     "tsql": (["--cloud", "tsql", "--container", "dw", "--schema", "vendas"], "banco"),
     "iceberg": (["--cloud", "iceberg", "--container", "corp", "--schema", "vendas"], "catalogo"),
+    "onelake": (["--cloud", "onelake", "--container", "corp-dados", "--lakehouse", "vendas", "--extension", "delta",
+                 "--schema", "dbo"], "lake"),
+    "unity": (["--cloud", "unity", "--container", "main", "--schema", "vendas"], "catalogo"),
+    "snowflake_db": (["--cloud", "snowflake_db", "--container", "DW", "--schema", "vendas"], "banco"),
+    "bigquery": (["--cloud", "bigquery", "--container", "corp-dados", "--schema", "vendas"], "banco"),
+    "glue": (["--cloud", "glue", "--container", "corp.tabelas", "--schema", "vendas"], "catalogo"),
 }
+DELTA = ("delta", "onelake")
 
 
 @pytest.fixture(params=STORES)
 def project(request, temp_workspace, cli_runner):
     """raw em CSV no lake → clear na tabela por data → model na tabela inteira."""
     store, client = STORES[request.param]
-    pytest.importorskip({"delta": "deltalake", "iceberg": "pyiceberg"}.get(request.param, "sqlalchemy"))
+    pytest.importorskip({"delta": "deltalake", "onelake": "deltalake", "iceberg": "pyiceberg", "glue": "pyiceberg"}.get(request.param, "sqlalchemy"))
     _ok(cli_runner(["create-lib", "shop"]))
-    _ok(cli_runner(["create-data", "Pedido", "--tier", "raw", "--cloud", "azure", "--columns", COLUMNS, "--primary-key", "id_pedido"]))
+    raw = store[:6] if request.param == "onelake" else ["--cloud", "azure"]  # um pipeline tem um lake só
+    _ok(cli_runner(["create-data", "Pedido", "--tier", "raw", *raw, "--columns", COLUMNS, "--primary-key", "id_pedido"]))
     _ok(cli_runner(["create-data", "Vendas", "--tier", "clear", *store, "--columns", COLUMNS, "--primary-key", "id_pedido"]))
     _ok(cli_runner(["create-data", "Receita", "--tier", "model", *store, "--columns", "id_pedido:int,valor:decimal",
                     "--primary-key", "id_pedido", "--save-by", "table"]))
@@ -41,7 +49,7 @@ def project(request, temp_workspace, cli_runner):
         purge_modules("shop")
         from shop.data.raw.pedido import Pedido
 
-        lake, key = local_lake("shop")
+        lake, key = local_lake("shop", raw[3] if request.param == "onelake" else "datalake")
         for day in (datetime(2016, 12, 18), datetime(2026, 12, 18)):
             Pedido(day).write_data_by_date(Pedido.fake(rows=6, seed=day.year), lake, key)
     finally:
@@ -87,7 +95,7 @@ def test_log_and_control_without_a_lake(project, cli_runner):
     _ok(cli_runner(["run", "loja_vendas_clear", "--date", "2026-12-18"]))
     _ok(cli_runner(["run", "loja_receita_model", "--date", "2026-12-18"]))
     local = list((root / ".daedaluspy" / "logs" / "loja_receita_model").rglob("*.json"))
-    assert bool(local) == (store != "delta")
+    assert bool(local) == (store not in DELTA)
 
 
 def test_one_client_per_database(temp_workspace, cli_runner):
@@ -123,4 +131,37 @@ def test_seed_and_path_know_tables(project, cli_runner):
     for args, rows in ((["Vendas", "--date", "2026-12-18"], 3), (["Vendas", "--date", "2026-12-17"], 2), (["Receita"], 4)):
         assert len(_json(_ok(cli_runner(["show", *args, "--json"])))["data"]["rows"]) == rows
     place = _json(_ok(cli_runner(["path", "Vendas", "--date", "2026-12-18", "--json"])))["result"]["local_path"]
-    assert {"delta": "/datalake/", "iceberg": "/_iceberg "}.get(store, "/_sql ") in place
+    assert {"delta": "/datalake/", "onelake": "/corp-dados/Tables/dbo/", "iceberg": "/_iceberg ", "glue": "/_iceberg "}.get(store, "/_sql ") in place
+
+
+@pytest.mark.parametrize("args, code", [
+    (["--cloud", "onelake", "--container", "w", "--lakehouse", "l", "--schema", "dbo"], "SCHEMA_ONLY_TABLES"),
+    (["--cloud", "azure", "--extension", "delta", "--schema", "dbo"], "SCHEMA_ONLY_TABLES"),
+    (["--cloud", "unity", "--container", "main"], "SCHEMA_REQUIRED"),
+    (["--cloud", "bigquery", "--container", "Corp", "--schema", "vendas"], "CONTAINER_INVALID"),
+    (["--cloud", "glue", "--container", "Corp_Dados", "--schema", "vendas"], "CONTAINER_INVALID"),
+    (["--cloud", "redshift", "--schema", "vendas"], "CONTAINER_REQUIRED"),
+])
+def test_wrong_names_are_refused(temp_workspace, cli_runner, args, code):
+    _ok(cli_runner(["create-lib", "shop"]))
+    result = cli_runner(["create-data", "Venda", "--tier", "clear", *args, "--json"])
+    assert not result["success"] and code in result["stdout"] + result["stderr"]
+
+
+@pytest.mark.parametrize("store, line", [
+    ("unity", 'catalogo = UnityCatalogConfig.from_spark(spark, catalog="nome")'),
+    ("snowflake_db", 'banco = SnowflakeDatabaseConfig.from_env(os.environ, database="nome", secrets=cofre)'),
+    ("bigquery", 'banco = BigQueryConfig.from_env(os.environ, project="nome")'),
+    ("redshift", 'banco = RedshiftConfig.from_env(os.environ, database="nome", secrets=cofre)'),
+    ("glue", 'catalogo = GlueConfig.from_env(os.environ, bucket="nome")'),
+    ("synapse_sql", 'banco = SynapseConfig.from_env(os.environ, database="nome", secrets=cofre)'),
+    ("fabric_warehouse", 'banco = FabricWarehouseConfig.from_env(os.environ, warehouse="nome", secrets=cofre)'),
+])
+def test_readme_shows_the_connection(temp_workspace, cli_runner, store, line):
+    _ok(cli_runner(["create-lib", "shop"]))
+    _ok(cli_runner(["create-data", "Venda", "--tier", "clear", "--cloud", store, "--container", "nome", "--schema", "vendas"]))
+    _ok(cli_runner(["create-data", "Pedido", "--tier", "raw", "--cloud", "azure"]))
+    _ok(cli_runner(["create-pipeline", "loja", "Venda", "--tier", "clear", "--sources", "pedidos=Pedido"]))
+    readme = (temp_workspace / "loja_venda_clear" / "README.md").read_text(encoding="utf-8")
+    assert line in readme
+    assert ("secrets=cofre" in line) <= (readme.index("cofre = ") < readme.index(line))

@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/__init__.py v2.1.0 sha256:c69882ff0460bdea
+# daedaluspy-template: data/base/__init__.py v2.2.0 sha256:12c423666cb9c0b7
 """
 Base das entidades da biblioteca, um arquivo por tema.
 
@@ -9,6 +9,7 @@ Base das entidades da biblioteca, um arquivo por tema.
 - ``storage.py``: ``StorageProvider``, o cliente e o disco local.
 - ``clouds.py``: um provedor por nuvem (Azure, OneLake, AWS, Google, Databricks, Snowflake).
 - ``tables.py``: tabelas Delta, Iceberg, SQL e T-SQL (handler e provedor).
+- ``warehouses.py``: tabelas no catálogo de cada plataforma (Unity Catalog, Snowflake, BigQuery, Redshift, Glue, Synapse, Fabric).
 
 Importe daqui: ``from <lib>.data.base import BaseEntity, Column, SaveByDate``.
 """
@@ -86,6 +87,7 @@ from .tables import (
     LIB_TABLE_COLUMNS,
     TABLE_MODES,
     WRITTEN_AT,
+    CatalogWarning,
     DeltaHandler,
     IcebergHandler,
     IcebergStorageProvider,
@@ -97,12 +99,24 @@ from .tables import (
     TableSchemaError,
     TSQLStorageProvider,
 )
+from .warehouses import (
+    BigQueryStorageProvider,
+    FabricWarehouseStorageProvider,
+    GlueStorageProvider,
+    RedshiftStorageProvider,
+    SnowflakeStorageProvider,
+    SparkCatalog,
+    SynapseStorageProvider,
+    UnityCatalogStorageProvider,
+)
 
 __all__ = [
     "AWSStorageProvider",
     "AzureStorageProvider",
     "BaseEntity",
+    "BigQueryStorageProvider",
     "CSVHandler",
+    "CatalogWarning",
     "Category",
     "Classification",
     "Column",
@@ -116,9 +130,11 @@ __all__ = [
     "EntityDeclarationError",
     "Erasure",
     "ExcelHandler",
+    "FabricWarehouseStorageProvider",
     "FileExtensionHandler",
     "Freshness",
     "FreshnessStatus",
+    "GlueStorageProvider",
     "GoogleStorageProvider",
     "HandlerFactory",
     "IcebergHandler",
@@ -138,6 +154,7 @@ __all__ = [
     "ParquetHandler",
     "Partition",
     "Personal",
+    "RedshiftStorageProvider",
     "Retention",
     "Rule",
     "RuleResult",
@@ -152,6 +169,8 @@ __all__ = [
     "SaveByTable",
     "SnowflakeStage",
     "SnowflakeStageProvider",
+    "SnowflakeStorageProvider",
+    "SparkCatalog",
     "SparkFileSystem",
     "StorageClient",
     "StorageClientError",
@@ -162,12 +181,14 @@ __all__ = [
     "StorageProvider",
     "StorageUnsupported",
     "Subjects",
+    "SynapseStorageProvider",
     "TABLE_MODES",
     "TSQLStorageProvider",
     "TableHandler",
     "TablePart",
     "TableRef",
     "TableSchemaError",
+    "UnityCatalogStorageProvider",
     "UnmaskedReadRefused",
     "ValidationReport",
     "WRITTEN_AT",

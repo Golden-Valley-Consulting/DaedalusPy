@@ -67,7 +67,7 @@ def shop(temp_workspace, cli_runner):
     return temp_workspace
 
 
-def local_lake(lib: str):
+def local_lake(lib: str, container: str = "datalake"):
     """
     O lake local (``LAKE_LOCAL_ROOT``) e a chave de teste (``DATA_MASK_KEY``), montados pela lib
     ``lib`` como o notebook monta e passa à lib: (cliente, MaskKey).
@@ -76,7 +76,7 @@ def local_lake(lib: str):
 
     config = importlib.import_module(f"{lib}.config.config")
     masks = importlib.import_module(f"{lib}.governance.masks")
-    return (config.LocalConfig.from_env(os.environ, "datalake"),
+    return (config.LocalConfig.from_env(os.environ, container),
             masks.MaskKey(os.environ["DATA_MASK_KEY"], origin="DATA_MASK_KEY do teste"))
 
 

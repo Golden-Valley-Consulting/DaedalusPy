@@ -44,7 +44,14 @@ Tabela em banco ou em catálogo Iceberg recebe o ``Engine`` do SQLAlchemy ou o `
     banco = TSQLConfig.from_env(os.environ, database="dw", secrets=cofre)
     catalogo = IcebergConfig.from_env(os.environ, catalog="corp", secrets=cofre)
 
-Tabela Delta usa o cliente do lake, como o Parquet.
+Tabela no catálogo de uma plataforma recebe o cliente dela, com o nome que a entidade declara::
+
+    catalogo = UnityCatalogConfig.from_spark(spark, catalog="main")               # notebook ou job do Databricks
+    catalogo = UnityCatalogConfig.from_env(os.environ, catalog="main", secrets=cofre)  # SQL warehouse, sem Spark
+    banco = SnowflakeDatabaseConfig.from_env(os.environ, database="DW", secrets=cofre)
+
+BigQuery, Redshift, Glue, Synapse e Fabric seguem o mesmo molde (``BigQueryConfig``, ``RedshiftConfig``,
+``GlueConfig``, ``SynapseConfig``, ``FabricWarehouseConfig``). Tabela Delta usa o cliente do lake, como o Parquet.
 
 Lake em disco (dev e CI) é ``LocalConfig.from_env(environ, container)``, com
 ``LAKE_LOCAL_ROOT`` no ambiente recebido, ou ``LocalContainer(root, container)``.
@@ -68,6 +75,12 @@ DB_HOST, DB_PORT, DB_USER, DB_DRIVER  banco do SQLStorageProvider (DB_PASSWORD n
 DB_SSLMODE                          TLS do PostgreSQL: require (padrão), verify-full ou disable (só dev)
 MSSQL_HOST, MSSQL_PORT, MSSQL_USER  SQL Server/Azure SQL (sem usuário: Entra ID; MSSQL_PASSWORD no cofre)
 ICEBERG_TYPE, ICEBERG_URI, ICEBERG_WAREHOUSE  catálogo Iceberg (ICEBERG_CREDENTIAL ou ICEBERG_TOKEN no cofre)
+DATABRICKS_HTTP_PATH                SQL warehouse das tabelas do Unity Catalog, com DATABRICKS_HOST e DATABRICKS_CLIENT_ID
+BIGQUERY_LOCATION                   região dos datasets do BigQuery (ex.: southamerica-east1)
+REDSHIFT_HOST, REDSHIFT_PORT        Redshift, com REDSHIFT_USER (REDSHIFT_PASSWORD no cofre) ou o papel IAM
+REDSHIFT_WORKGROUP, REDSHIFT_CLUSTER  de onde o papel IAM tira a credencial temporária (serverless ou cluster)
+SYNAPSE_HOST, SYNAPSE_USER          SQL pool dedicado (sem usuário: managed identity; SYNAPSE_PASSWORD no cofre)
+FABRIC_WAREHOUSE_HOST               endpoint SQL do Warehouse do Fabric (sem usuário: managed identity)
 SECRETS_PROVIDER                    keyvault | synapse | fabric | aws | gcp | databricks | env (dev),
                                     lida por secret_provider_from_env(environ)
 =================================== ===================================================
@@ -85,6 +98,7 @@ from ..data.base import (
     DatabricksVolume,
     LocalContainer,
     SnowflakeStage,
+    SparkCatalog,
     SparkFileSystem,
     StorageError,
 )
@@ -498,13 +512,16 @@ class SnowflakeConfig(CloudConfig):
     }
 
     @classmethod
-    def connect(cls, environ: Mapping[str, str], secrets: Optional[SecretProvider] = None) -> Any:
-        """Conexão do snowflake-connector-python pelo ambiente recebido, sem senha."""
+    def connect(cls, environ: Mapping[str, str], secrets: Optional[SecretProvider] = None,
+                database: Optional[str] = None) -> Any:
+        """Conexão do snowflake-connector-python pelo ambiente recebido, sem senha, no banco ``database`` se vier."""
         connector = _import("snowflake.connector", "snowflake", "snowflake-connector-python")
         account = _get(environ, "SNOWFLAKE_ACCOUNT")
         if not account:
             raise ConfigError("Defina SNOWFLAKE_ACCOUNT.")
         params: Dict[str, Any] = {"account": account}
+        if database:
+            params["database"] = database
         for key, var in (("role", "SNOWFLAKE_ROLE"), ("warehouse", "SNOWFLAKE_WAREHOUSE")):
             if _get(environ, var):
                 params[key] = _get(environ, var)
@@ -670,28 +687,34 @@ class TSQLConfig(BaseConfig, CloudConfig):
 
     @staticmethod
     def _connect(host: str, port: int, database: str, query: Dict[str, str], user: Optional[str],
-                 password: Optional[str]) -> Any:
+                 password: Optional[str], **options: Any) -> Any:
         _import("pyodbc", "tsql", "pyodbc e o driver ODBC do SQL Server")
         url = _import("sqlalchemy", "tsql", "sqlalchemy").URL.create(
             "mssql+pyodbc", username=user, password=password, host=host, port=port, database=database, query=query)
-        return _engine(url, "tsql", fast_executemany=True)
+        return _engine(url, "tsql", fast_executemany=True, **options)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None) -> Any:
         """``Engine`` do SQL Server pelo ambiente recebido: managed identity, ou usuário com a senha do cofre."""
+        return cls._from_variables("MSSQL", "SQL Server", environ, database, secrets)
+
+    @classmethod
+    def _from_variables(cls, prefix: str, label: str, environ: Mapping[str, str], database: str,
+                        secrets: Optional[SecretProvider], **options: Any) -> Any:
+        """O ``Engine`` com as variáveis ``<prefix>_*``: SQL Server, Synapse e Fabric falam o mesmo protocolo."""
         name = _container(database, "banco")
-        host = _get(environ, "MSSQL_HOST")
+        host = _get(environ, f"{prefix}_HOST")
         if not host:
-            raise ConfigError("SQL Server não configurado: defina MSSQL_HOST (e MSSQL_USER, se não usar managed identity).")
-        user, authentication = _get(environ, "MSSQL_USER"), _get(environ, "MSSQL_AUTHENTICATION")
-        password = _vault(secrets, "MSSQL_PASSWORD").get_secret("MSSQL_PASSWORD") if user else None
-        query = {"driver": _get(environ, "MSSQL_DRIVER") or "ODBC Driver 18 for SQL Server"}
+            raise ConfigError(f"{label} não configurado: defina {prefix}_HOST (e {prefix}_USER, se não usar managed identity).")
+        user, authentication = _get(environ, f"{prefix}_USER"), _get(environ, f"{prefix}_AUTHENTICATION")
+        password = _vault(secrets, f"{prefix}_PASSWORD").get_secret(f"{prefix}_PASSWORD") if user else None
+        query = {"driver": _get(environ, f"{prefix}_DRIVER") or "ODBC Driver 18 for SQL Server"}
         if authentication or not user:
             query["Authentication"] = authentication or "ActiveDirectoryMsi"
-        trust = _get(environ, "MSSQL_TRUST_SERVER_CERTIFICATE")
+        trust = _get(environ, f"{prefix}_TRUST_SERVER_CERTIFICATE")
         if trust:
             query["TrustServerCertificate"] = trust
-        return cls._connect(host, _port(environ, "MSSQL_PORT") or 1433, name, query, user, password)
+        return cls._connect(host, _port(environ, f"{prefix}_PORT") or 1433, name, query, user, password, **options)
 
     @classmethod
     def from_local(cls, environ: Mapping[str, str], database: str) -> Any:
@@ -749,6 +772,224 @@ class IcebergConfig(CloudConfig):
         return local
 
 
+class UnityCatalogConfig(CloudConfig):
+    """Tabelas do Unity Catalog: pelo Spark do notebook ou do job, ou por um SQL warehouse, sem Spark."""
+
+    cloud = "unity"
+    extra = "unity"
+    packages = ("databricks-sql-connector", "databricks-sqlalchemy", "databricks-sdk")
+    variables = {
+        "DATABRICKS_HOST": "workspace",
+        "DATABRICKS_HTTP_PATH": "SQL warehouse (/sql/1.0/warehouses/<id>)",
+        "DATABRICKS_CLIENT_ID": "service principal OAuth M2M",
+    }
+    secrets = {"DATABRICKS_CLIENT_SECRET": "secret do service principal, do cofre"}
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str], catalog: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """``Engine`` do SQL warehouse no catálogo ``catalog``, com o service principal do ambiente recebido."""
+        name = _container(catalog, "catálogo")
+        names = ("DATABRICKS_HOST", "DATABRICKS_HTTP_PATH", "DATABRICKS_CLIENT_ID")
+        values = {n: _get(environ, n) for n in names}
+        missing = [n for n, value in values.items() if not value]
+        if missing:
+            raise ConfigError(f"SQL warehouse não configurado: defina {', '.join(missing)}, com DATABRICKS_CLIENT_SECRET no "
+                              "cofre. No notebook ou no job, use UnityCatalogConfig.from_spark(spark, catalog).")
+        host = str(values["DATABRICKS_HOST"]).removeprefix("https://").rstrip("/")
+        secret = _vault(secrets, "DATABRICKS_CLIENT_SECRET").get_secret("DATABRICKS_CLIENT_SECRET")
+        _import("databricks.sqlalchemy", cls.extra, "databricks-sqlalchemy")
+        core = _import("databricks.sdk.core", cls.extra, "databricks-sdk")
+
+        def credentials() -> Any:
+            return core.oauth_service_principal(
+                core.Config(host=f"https://{host}", client_id=values["DATABRICKS_CLIENT_ID"], client_secret=secret))
+
+        url = _import("sqlalchemy", cls.extra, "sqlalchemy").URL.create(
+            "databricks", host=host, query={"http_path": str(values["DATABRICKS_HTTP_PATH"]), "catalog": name})
+        return _engine(url, cls.extra, connect_args={"credentials_provider": credentials})
+
+    @classmethod
+    def from_spark(cls, spark: Any, catalog: str) -> SparkCatalog:
+        """O catálogo pela sessão do Spark do Databricks, inclusive serverless, com a identidade do job."""
+        return SparkCatalog(_spark_session(spark), _container(catalog, "catálogo"))
+
+    @classmethod
+    def from_local(cls, environ: Mapping[str, str], catalog: str) -> Any:
+        """O banco local (sqlite) do dev e do CI, em ``LAKE_LOCAL_ROOT``."""
+        return _local_engine(environ, catalog, cls.extra)
+
+
+class SnowflakeDatabaseConfig(SnowflakeConfig):
+    """Tabelas do Snowflake, com as mesmas variáveis do stage (aqui SNOWFLAKE_WAREHOUSE é obrigatória)."""
+
+    cloud = "snowflake_db"
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """Conexão do snowflake-connector-python no banco ``database``, pelo ambiente recebido."""
+        name = _container(database, "banco")
+        if not _get(environ, "SNOWFLAKE_WAREHOUSE"):
+            raise ConfigError("Defina SNOWFLAKE_WAREHOUSE: ler e gravar tabela usa um warehouse.")
+        return cls.connect(environ, secrets, database=name)
+
+    @classmethod
+    def from_local(cls, environ: Mapping[str, str], database: str) -> Any:
+        """O banco local (sqlite) do dev e do CI, em ``LAKE_LOCAL_ROOT``."""
+        return _local_engine(environ, database, cls.extra)
+
+
+class BigQueryConfig(CloudConfig):
+    """Tabelas do BigQuery, com a service account do job (ADC ou Workload Identity)."""
+
+    cloud = "bigquery"
+    extra = "bigquery"
+    packages = ("google-cloud-bigquery",)
+    variables = {
+        "BIGQUERY_LOCATION": "região dos datasets (ex.: southamerica-east1); sem ela vale o padrão do projeto",
+        "GOOGLE_APPLICATION_CREDENTIALS": "arquivo de credencial (só dev; no job vale a service account)",
+    }
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str], project: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """``Client`` do google-cloud-bigquery no projeto ``project``."""
+        name = _container(project, "projeto")
+        location = _get(environ, "BIGQUERY_LOCATION")
+        return _import("google.cloud.bigquery", cls.extra, "google-cloud-bigquery").Client(project=name, location=location)
+
+    @classmethod
+    def from_local(cls, environ: Mapping[str, str], project: str) -> Any:
+        """O banco local (sqlite) do dev e do CI, em ``LAKE_LOCAL_ROOT``."""
+        return _local_engine(environ, project, cls.extra)
+
+
+class RedshiftConfig(CloudConfig):
+    """Tabelas do Amazon Redshift: credencial temporária do papel IAM, ou usuário com a senha do cofre."""
+
+    cloud = "redshift"
+    extra = "redshift"
+    packages = ("sqlalchemy", "sqlalchemy-redshift", "psycopg2-binary", "boto3")
+    variables = {
+        "REDSHIFT_HOST": "endpoint do cluster ou do workgroup",
+        "REDSHIFT_PORT": "porta (padrão 5439)",
+        "REDSHIFT_WORKGROUP": "workgroup do Redshift Serverless, para a credencial temporária do papel IAM",
+        "REDSHIFT_CLUSTER": "cluster provisionado, para a credencial temporária do papel IAM",
+        "REDSHIFT_USER": "usuário de serviço, no lugar do papel IAM",
+        "AWS_REGION": "região do Redshift",
+    }
+    secrets = {"REDSHIFT_PASSWORD": "senha do usuário de serviço, do cofre (só com REDSHIFT_USER)"}
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """``Engine`` do banco ``database`` pelo ambiente recebido. O TLS é o do dialeto, que confere o certificado."""
+        name = _container(database, "banco")
+        host, user = _get(environ, "REDSHIFT_HOST"), _get(environ, "REDSHIFT_USER")
+        workgroup, cluster = _get(environ, "REDSHIFT_WORKGROUP"), _get(environ, "REDSHIFT_CLUSTER")
+        if not host or not (user or workgroup or cluster):
+            raise ConfigError("Redshift não configurado: defina REDSHIFT_HOST e REDSHIFT_WORKGROUP ou REDSHIFT_CLUSTER (papel "
+                              "IAM), ou REDSHIFT_USER com o segredo REDSHIFT_PASSWORD no cofre.")
+        password = _vault(secrets, "REDSHIFT_PASSWORD").get_secret("REDSHIFT_PASSWORD") if user else None
+        _import("sqlalchemy_redshift", cls.extra, "sqlalchemy-redshift")
+        url = _import("sqlalchemy", cls.extra, "sqlalchemy").URL.create(
+            "redshift+psycopg2", username=user, password=password, host=host, port=_port(environ, "REDSHIFT_PORT") or 5439,
+            database=name)
+        engine = _engine(url, cls.extra)
+        if not user:
+            session = _import("boto3", cls.extra, "boto3").session.Session(region_name=_get(environ, "AWS_REGION"))
+
+            def temporary(_dialect: Any, _record: Any, _args: Any, params: Dict[str, Any]) -> None:
+                """Cada conexão nova pede a própria credencial, que vale por pouco tempo."""
+                if workgroup:
+                    got = session.client("redshift-serverless").get_credentials(workgroupName=workgroup, dbName=name)
+                    params.update(user=got["dbUser"], password=got["dbPassword"])
+                else:
+                    got = session.client("redshift").get_cluster_credentials_with_iam(ClusterIdentifier=cluster, DbName=name)
+                    params.update(user=got["DbUser"], password=got["DbPassword"])
+                register_secret(params["password"])
+
+            _import("sqlalchemy.event", cls.extra, "sqlalchemy").listen(engine, "do_connect", temporary)
+        return engine
+
+    @classmethod
+    def from_local(cls, environ: Mapping[str, str], database: str) -> Any:
+        """O banco local (sqlite) do dev e do CI, em ``LAKE_LOCAL_ROOT``."""
+        return _local_engine(environ, database, cls.extra)
+
+
+class GlueConfig(CloudConfig):
+    """Tabelas Iceberg no catálogo do AWS Glue, com os arquivos num bucket do S3 e o papel IAM do job."""
+
+    cloud = "glue"
+    extra = "glue"
+    packages = ("pyiceberg", "boto3")
+    variables = {
+        "AWS_REGION": "região do Glue e do bucket",
+        "GLUE_CATALOG_ID": "conta dona do catálogo, se não for a do job (opcional)",
+        "AWS_ENDPOINT_URL_GLUE": "endpoint alternativo do Glue (LocalStack em dev)",
+        "AWS_ENDPOINT_URL_S3": "endpoint alternativo do S3 (MinIO/LocalStack em dev)",
+    }
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str], bucket: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """``Catalog`` do pyiceberg sobre o Glue; as tabelas ficam em ``s3://<bucket>/<banco>.db/<tabela>``."""
+        name = _container(bucket, "bucket")
+        properties = {"type": "glue", "warehouse": f"s3://{name}"}
+        for key, variable in (("glue.region", "AWS_REGION"), ("s3.region", "AWS_REGION"), ("glue.id", "GLUE_CATALOG_ID"),
+                              ("glue.endpoint", "AWS_ENDPOINT_URL_GLUE"), ("s3.endpoint", "AWS_ENDPOINT_URL_S3")):
+            value = _get(environ, variable)
+            if value:
+                properties[key] = value
+        _import("boto3", cls.extra, "boto3")
+        return _import("pyiceberg.catalog", cls.extra, "pyiceberg[pyarrow,glue]").load_catalog(name, **properties)
+
+    @classmethod
+    def from_local(cls, environ: Mapping[str, str], bucket: str) -> Any:
+        """Catálogo local (sqlite e arquivos em disco) do dev e do CI, em ``LAKE_LOCAL_ROOT/_iceberg``."""
+        return IcebergConfig.from_local(environ, bucket)
+
+
+class SynapseConfig(CloudConfig):
+    """Tabelas do SQL pool dedicado do Azure Synapse."""
+
+    cloud = "synapse_sql"
+    extra = "tsql"
+    packages = ("sqlalchemy", "pyodbc")
+    variables = {
+        "SYNAPSE_HOST": "endpoint do SQL pool dedicado (<workspace>.sql.azuresynapse.net)",
+        "SYNAPSE_USER": "client id do service principal; sem ele vale a managed identity",
+        "SYNAPSE_AUTHENTICATION": "modo do Entra ID (padrão ActiveDirectoryMsi sem usuário; ActiveDirectoryServicePrincipal)",
+        "SYNAPSE_DRIVER": "driver ODBC instalado (padrão ODBC Driver 18 for SQL Server)",
+    }
+    secrets = {"SYNAPSE_PASSWORD": "secret do service principal, do cofre (só com SYNAPSE_USER)"}
+    PREFIX: ClassVar[str] = "SYNAPSE"
+    LABEL: ClassVar[str] = "SQL pool do Synapse"
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """``Engine`` do banco ``database`` pelo ambiente recebido: managed identity, ou service principal."""
+        return TSQLConfig._from_variables(cls.PREFIX, cls.LABEL, environ, database, secrets,
+                                          ignore_no_transaction_on_rollback=True)  # o servidor desfaz sozinho no erro
+
+    @classmethod
+    def from_local(cls, environ: Mapping[str, str], database: str) -> Any:
+        """O banco local (sqlite) do dev e do CI, em ``LAKE_LOCAL_ROOT``."""
+        return _local_engine(environ, database, cls.extra)
+
+
+class FabricWarehouseConfig(SynapseConfig):
+    """Tabelas do Warehouse do Microsoft Fabric."""
+
+    cloud = "fabric_warehouse"
+    variables = {
+        "FABRIC_WAREHOUSE_HOST": "endpoint SQL do Warehouse (<id>.datawarehouse.fabric.microsoft.com)",
+        "FABRIC_WAREHOUSE_USER": "client id do service principal; sem ele vale a managed identity",
+        "FABRIC_WAREHOUSE_AUTHENTICATION": "modo do Entra ID (padrão ActiveDirectoryMsi sem usuário; ActiveDirectoryServicePrincipal)",
+        "FABRIC_WAREHOUSE_DRIVER": "driver ODBC instalado (padrão ODBC Driver 18 for SQL Server)",
+    }
+    secrets = {"FABRIC_WAREHOUSE_PASSWORD": "secret do service principal, do cofre (só com FABRIC_WAREHOUSE_USER)"}
+    PREFIX = "FABRIC_WAREHOUSE"
+    LABEL = "Warehouse do Fabric"
+
+
 class LocalConfig(CloudConfig):
     """Lake em disco local, para dev e CI: ``<LAKE_LOCAL_ROOT>/<container>``."""
 
@@ -780,24 +1021,38 @@ CONFIG_BY_PROVIDER: Dict[str, type] = {
     "sql": DatabaseConfig,
     "tsql": TSQLConfig,
     "iceberg": IcebergConfig,
+    "unity": UnityCatalogConfig,
+    "snowflake_db": SnowflakeDatabaseConfig,
+    "bigquery": BigQueryConfig,
+    "redshift": RedshiftConfig,
+    "glue": GlueConfig,
+    "synapse_sql": SynapseConfig,
+    "fabric_warehouse": FabricWarehouseConfig,
 }
 
 __all__ = [
     "AWSConfig",
     "AzureConfig",
     "BaseConfig",
+    "BigQueryConfig",
     "CONFIG_BY_PROVIDER",
     "CloudConfig",
     "ConfigError",
     "DatabaseConfig",
     "DatabricksConfig",
     "EnvSource",
+    "FabricWarehouseConfig",
+    "GlueConfig",
     "GoogleConfig",
     "IcebergConfig",
     "LocalConfig",
     "MaskConfig",
     "OneLakeConfig",
+    "RedshiftConfig",
     "SnowflakeConfig",
+    "SnowflakeDatabaseConfig",
     "StorageError",
+    "SynapseConfig",
     "TSQLConfig",
+    "UnityCatalogConfig",
 ]
