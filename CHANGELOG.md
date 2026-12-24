@@ -3,6 +3,13 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/);
 versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
+## [2.1.1] - 2026-12-24
+
+### Corrigido
+- Os links da página do PyPI abrem: o `README.md` usa o endereço completo do GitHub, porque o PyPI não
+  resolve caminho relativo.
+- Os READMEs não dizem mais que a 2.1 pode não estar no PyPI.
+
 ## [2.1.0] - 2026-12-23
 
 Grafo, seleção e monitoramento do projeto, e pipeline arquivo a arquivo completo.
