@@ -342,6 +342,8 @@ detecta() { if "$@" >/dev/null 2>&1; then echo "não detectou"; return 1; fi; }
 
 SCHEMAS="$("$PYTHON" -c 'import daedaluspy, os; print(os.path.join(os.path.dirname(daedaluspy.__file__), "schemas"))' 2>/dev/null || echo "$REPO/daedaluspy/schemas")"
 VERSION="$("$DAEDALUSPY" --version | awk '{print $2}')"
+# o carimbo da base só muda quando a base muda: numa correção do pacote ele fica atrás da versão
+TEMPLATE="$("$PYTHON" -c 'from daedaluspy.lib_template import TEMPLATE_VERSION; print(TEMPLATE_VERSION)')"
 echo "daedaluspy: $(command -v "$DAEDALUSPY" || echo "$DAEDALUSPY") $VERSION"
 echo "pasta: $WORK"
 
@@ -1258,13 +1260,13 @@ verifica "E2E-24 a base do pipeline é a pasta base/ dele, com carimbo, e a lib 
     'head -1 "$0" | grep -qF "# daedaluspy-template: base/__init__.py v" && [ ! -d "$1/pipeline" ]' "$PIPE_BASE" "$LIB"
 trocar "$TEXTO" '^(# daedaluspy-template: tools/text\.py) v[0-9.]+ (.*)$' '\1 v2.0.0 \2'
 trocar "$PIPE_BASE" '^(# daedaluspy-template: base/__init__\.py) v[0-9.]+ (.*)$' '\1 v2.0.0 \2'
-INTACTO="$PROJECT" MOSTRA=$'v2.0.0 → v'"$VERSION"$'\n+++ b/tools/text.py\n+++ b/base/__init__.py' \
+INTACTO="$PROJECT" MOSTRA=$'v2.0.0 → v'"$TEMPLATE"$'\n+++ b/tools/text.py\n+++ b/base/__init__.py' \
     caso 0 "E2E-24 upgrade --dry-run com carimbo rebaixado mostra o diff e não grava" -- "$DAEDALUSPY" upgrade --dry-run
 PROTECTED="$LIB/data/raw $LIB/data/clear $LIB/data/model $LIB/service $LIB/governance/domains.py $LIB/governance/purposes.py $LIB/governance/policies.py $PROJECT/$PIPELINE/config.py $PROJECT/$PIPELINE/steps.py $PROJECT/$PIPELINE/flowbuilder.py $PROJECT/$PIPELINE/main.py $PROJECT/$PIPELINE/tests"
 INTACTO="$PROTECTED" caso 0 "E2E-24 upgrade atualiza a base e não toca entidades, steps nem governança" -- \
     "$DAEDALUSPY" upgrade
-verifica "E2E-24 o carimbo volta para a versão instalada (lib e pipeline)" -- bash -c \
-    'head -1 "$0" | grep -qF " v$2 " && head -1 "$1" | grep -qF " v$2 "' "$TEXTO" "$PIPE_BASE" "$VERSION"
+verifica "E2E-24 o carimbo volta para a versão da base instalada (lib e pipeline)" -- bash -c \
+    'head -1 "$0" | grep -qF " v$2 " && head -1 "$1" | grep -qF " v$2 "' "$TEXTO" "$PIPE_BASE" "$TEMPLATE"
 caso 0 "UPG-05 check passa depois do upgrade" -- "$DAEDALUSPY" check
 INTACTO="$PROJECT" MOSTRA="nada a fazer" caso 0 "UPG-04 upgrade de novo: nada a fazer" -- "$DAEDALUSPY" upgrade
 printf '\n# editado à mão pelo e2e\n' >>"$LIB/data/base/entity.py"
