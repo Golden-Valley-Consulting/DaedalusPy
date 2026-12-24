@@ -126,15 +126,16 @@ class EntityRef:
 # Tabular (csv, parquet, xlsx): DataFrame. JSON: lista ou dicionário, como veio. XML: BytesIO.
 # ZIP e PDF: BytesIO sem forma tabular; o step inicial pede o parser em vez de devolver bytes.
 _FIRST_STEP_BODY = {
-    "json": 'return pd.json_normalize(data.read(self.{source}))  # JSON como veio (lista ou dicionário) vira tabela',
-    "xml": 'return pd.read_xml(data.read(self.{source}), parser="etree")  # XML plano; aninhado pede parser à mão',
+    "json": 'return pl.json_normalize(data.read(self.{source}))  # JSON como veio (lista ou dicionário) vira tabela',
+    "xml": ('rows = ElementTree.parse(data.read(self.{source})).getroot()  # XML plano; aninhado pede parser à mão\n'
+            '        return pl.DataFrame([{{field.tag: field.text for field in row}} for row in rows])'),
     "zip": ('# data.read(self.{source}) é o {ext} como veio (BytesIO): extraia a tabela e devolva um DataFrame.\n'
             '        raise NotImplementedError("Escreva a leitura do {ext} da fonte \'{source}\' neste step.")'),
 }
 _FIRST_STEP_BODY["pdf"] = _FIRST_STEP_BODY["zip"]
 _FAKE_AS = {
-    "json": '{cls}.fake(rows=20, seed={seed}).to_dict(orient="records")',
-    "xml": 'BytesIO({cls}.fake(rows=20, seed={seed}).to_xml(index=False, parser="etree").encode("utf-8"))',
+    "json": '{cls}.fake(rows=20, seed={seed}).to_dicts()',
+    "xml": 'BytesIO({cls}.fake(rows=20, seed={seed}, engine="pandas").to_xml(index=False, parser="etree").encode("utf-8"))',
     "zip": "BytesIO()",
     "pdf": "BytesIO()",
 }
@@ -479,7 +480,7 @@ class PipelineGenerator:
             sources_block = indent(["# self.pedidos = Source(PedidoVenda, client=lake)  ← declare aqui cada fonte, "
                                     "um atributo por fonte"], 8)
             init_block = ""
-            execute_body = "return pd.DataFrame()  # declare as fontes em config.py e monte o alvo aqui"
+            execute_body = "return pl.DataFrame()  # declare as fontes em config.py e monte o alvo aqui"
         extensions = {name: ref.extension(self.lib_dir) or "" for name, ref in self.sources.items()}
         source_imports = sorted({ref.import_line(self.lib) for ref in self.sources.values()})
         source_imports += ["", "from ..base import PipelineData" + (", Source" if self.sources else "")]
@@ -519,6 +520,7 @@ class PipelineGenerator:
             "first_step_test_args": ", ".join(f"{n}={n}" for n in names),
             "init_block": init_block,
             "execute_body": execute_body,
+            "stdlib_imports": "from xml.etree import ElementTree\n\n" if "ElementTree" in execute_body else "",
             "imports": "\n".join(source_imports),
             "test_sources": test_sources,
             "test_data": test_data,

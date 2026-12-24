@@ -344,7 +344,7 @@ class SnowflakeStage(StorageClient):
 
     def spark_uri(self, path: str) -> str:
         raise StorageUnsupported(
-            "O Spark não lê stage do Snowflake. Use engine pandas com SnowflakeStageProvider, ou leia a tabela "
+            "O Spark não lê stage do Snowflake. Use engine=Engine.POLARS com SnowflakeStageProvider, ou leia a tabela "
             "pelo conector Spark do Snowflake fora da lib."
         )
 

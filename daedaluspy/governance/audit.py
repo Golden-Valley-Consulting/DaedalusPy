@@ -67,6 +67,7 @@ from daedaluspy.lib_template.governance.masks import (
     REDACTED,
     hidden_name_path,
     looks_masked,
+    parquet_marks,
     shown_entity_path,
 )
 from daedaluspy.lib_template.governance.types import Mask
@@ -254,7 +255,7 @@ def parquet_footer_stats(entity: Any, client: Any, path: str) -> Tuple[Any, Dict
 
     with pq.ParquetFile(open_metadata(entity, client, path)) as parquet:
         schema = parquet.schema_arrow
-        return schema, dict(schema.metadata or {}), parquet.metadata
+        return schema, parquet_marks(schema.metadata), parquet.metadata
 
 
 UNVERIFIABLE = None  # column_bounds: algum row group com valor sem min/max

@@ -17,8 +17,9 @@ from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Sequence, Tuple
 
-import pandas as pd
+import polars as pl
 
+from ...tools.frames import rows_frame
 from .storage import StorageError
 from .tables import (
     WRITTEN_AT,
@@ -28,6 +29,7 @@ from .tables import (
     TablePart,
     TableRef,
     _moment,
+    _spark_rows,
     _table_package,
     _TableStoreProvider,
     _type_kind,
@@ -195,10 +197,10 @@ class WarehouseHandler(TableHandler):
         return str(text or "").replace("\\", "/")
 
     # --- dado -------------------------------------------------------------------------
-    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pl.DataFrame:
         rows = self._run(session, f"SELECT {self._list(columns)} FROM {self._name(t)} "  # noqa: S608 - nomes do contrato
                                   f"WHERE {self._where(t, part)}")
-        return pd.DataFrame(rows, columns=list(columns))
+        return rows_frame(rows, columns)
 
     def _instant(self) -> str:
         """A última gravação, em SQL."""
@@ -219,7 +221,7 @@ class WarehouseHandler(TableHandler):
 
     def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
         with self._staged(session, t, data) as source:
-            self._swap(session, t, source, data.schema.names, self._where(t, part), mode, keys)
+            self._swap(session, t, source, t.schema.names, self._where(t, part), mode, keys)
 
     @abstractmethod
     @contextmanager
@@ -360,11 +362,7 @@ class UnityHandler(WarehouseHandler):
     def _staged(self, session: Any, t: TableRef, data: Any) -> Iterator[str]:
         view = _temporary()
         if isinstance(session, SparkCatalog):
-            from pyspark.sql.pandas.types import from_arrow_schema
-
-            rows = [tuple(row.values()) for row in data.to_pylist()]
-            schema = from_arrow_schema(data.schema, prefer_timestamp_ntz=True)
-            session.spark.createDataFrame(rows, schema).createOrReplaceTempView(view)
+            _spark_rows(session.spark, data).createOrReplaceTempView(view)
             try:
                 yield view
             finally:
@@ -742,10 +740,10 @@ class BigQueryHandler(TableHandler):
     def _where(t: TableRef, part: Any, prefix: str = "") -> str:
         return "TRUE" if part is None or t.partition is None else f"{prefix}`{t.partition}` = @part"
 
-    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pl.DataFrame:
         names = ", ".join(f"`{c}`" for c in columns)
         rows = self._query(session, t, f"SELECT {names} FROM `{self._id(t)}` WHERE {self._where(t, part)}", part)  # noqa: S608
-        return pd.DataFrame(rows, columns=list(columns))
+        return rows_frame(rows, columns)
 
     def _parts(self, session: Any, t: TableRef, stamped: bool) -> List[TablePart]:
         written = f"MAX(`{WRITTEN_AT}`)" if stamped else "NULL"

@@ -5,9 +5,9 @@ Máscara de dado pessoal aplicada em toda leitura pela lib.
 Não existe parâmetro para ler aberto. Sem a chave de HMAC a leitura falha
 (``MaskKeyMissing``) em vez de entregar o dado aberto.
 
-Falha fechado: o marcador "já mascarado" (``df.attrs["daedalus_masked"]`` e o
+Falha fechado: o marcador "já mascarado" (``frame_attrs(df)["daedalus_masked"]`` e o
 metadata ``daedalus.masked`` do Parquet) é só uma descrição, nunca prova. O
-pandas preserva o ``attrs`` quando alguém faz ``df["cpf"] = ...`` e qualquer um
+pandas preserva o marcador quando alguém faz ``df["cpf"] = ...`` e qualquer um
 com escrita no lake forja o metadata. Por isso ``apply_masks`` confere o valor:
 
 - HMAC: o token é ``h1:`` + 64 hex do HMAC-SHA256 do valor normalizado + 16 hex
@@ -65,7 +65,20 @@ from datetime import date, datetime
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import quote, quote_plus
 
+import polars as pl
+
 from ..config.secrets import SecretError
+from ..tools.frames import (
+    arrow_batches,
+    each_value,
+    frame_attrs,
+    is_frame,
+    is_pandas,
+    null_mask,
+    text,
+    to_polars,
+    with_attrs,
+)
 from ..tools.logger.redact import (
     normalized_name,
     register_secret,
@@ -81,6 +94,7 @@ MASKED_ATTR = "daedalus_masked"
 KEY_ATTR = "daedalus_mask_key"
 PARQUET_METADATA_KEY = b"daedalus.masked"
 PARQUET_KEY_ID_METADATA_KEY = b"daedalus.mask_key"
+_SPARK_SCHEMA_KEY = b"org.apache.spark.sql.parquet.row.metadata"  # onde o Spark guarda o schema, com o metadata das colunas
 PARQUET_TOKEN_FORMAT_METADATA_KEY = b"daedalus.mask_format"  # "h1": tokens com verificador (sem ele: formato anterior)
 REDACTED = "***"
 UNDECLARED_MASK = "redact"  # como a coluna fora do contrato aparece no marcador (df.attrs e metadata do Parquet)
@@ -529,58 +543,56 @@ def _warn_undeclared(contract: Any, columns: List[str]) -> None:
     warnings.warn(undeclared_message(contract, columns), UndeclaredColumns, stacklevel=3)
 
 
-def _redact_series(series: Any) -> Any:
+def _redacted(values: pl.Series) -> pl.Series:
     """``***`` em todo valor não nulo; nulo continua nulo (como o REDACT da máscara)."""
-    out = series.astype(object).copy()
-    notna = series.notna()
-    out[notna] = REDACTED
-    out[~notna] = None
-    return out
+    return pl.select(pl.when(null_mask(values)).then(None).otherwise(pl.lit(REDACTED)).alias(values.name)).to_series()
 
 
-def _redact_columns(df: Any, columns: List[str]) -> Any:
-    """Cópia com as colunas trocadas por ``***`` (por posição: vale com nome repetido)."""
+def _redact_pandas(df: Any, columns: Set[str]) -> Any:
+    """O mesmo ``***`` num DataFrame do pandas, por posição: vale com nome repetido."""
     out = df.copy()
-    wanted = set(columns)
     for position, column in enumerate(out.columns):
-        if str(column) in wanted:
-            out.isetitem(position, _redact_series(out.iloc[:, position]))
+        if str(column) in columns:
+            values = out.iloc[:, position]
+            hidden = values.astype(object).copy()
+            hidden[values.notna()] = REDACTED
+            hidden[values.isna()] = None
+            out.isetitem(position, hidden)
     return out
 
 
 def masked_columns(df: Any) -> Dict[str, str]:
     """Colunas que o marcador do DataFrame diz estarem mascaradas."""
-    attrs = getattr(df, "attrs", None) or {}
-    return dict(attrs.get(MASKED_ATTR, {}))
+    return dict(frame_attrs(df).get(MASKED_ATTR, {}))
 
 
 def masked_in_values(df: Any, contract: Any) -> Dict[str, str]:
     """Colunas pessoais em que todo valor não nulo já tem a forma da máscara (``looks_masked``)."""
     found: Dict[str, str] = {}
-    columns = getattr(df, "columns", ())
+    frame = to_polars(df)
     for column, info in personal_columns(contract).items():
-        if column not in columns:
+        if column not in frame.columns:
             continue
-        values = df[column].dropna()
-        if values.empty:
-            continue
+        values = frame[column]
+        values = values.filter(~null_mask(values))
+        if values.is_empty() or values.dtype not in (pl.String, pl.Categorical, pl.Object):
+            continue  # valor que não é texto nunca tem a forma de token, ***, nem de PARTIAL
         mask = info.effective_mask
-        texts = values.astype(str)  # valor que não é texto nunca tem a forma de token, ***, nem de PARTIAL
+        texts = text(values)
         if mask is Mask.HMAC:
-            shaped = texts.str.fullmatch(_TOKEN.pattern) | (texts == REDACTED)
+            shaped = texts.str.contains(_TOKEN.pattern) | (texts == REDACTED)
         elif mask is Mask.PARTIAL:
-            shaped = texts.map(_is_partial)
+            shaped = each_value(texts, _is_partial, pl.Boolean)
         else:
             shaped = texts == REDACTED
-        if bool(shaped.all()):
+        if shaped.all():
             found[column] = mask.value
     return found
 
 
 def mask_key_id_of(df: Any) -> Optional[str]:
     """Identificador da chave com que as colunas HMAC do DataFrame foram mascaradas."""
-    attrs = getattr(df, "attrs", None) or {}
-    value = attrs.get(KEY_ATTR)
+    value = frame_attrs(df).get(KEY_ATTR)
     return str(value) if value else None
 
 
@@ -596,9 +608,38 @@ def parquet_metadata(df: Any) -> Dict[bytes, bytes]:
     return metadata
 
 
+def spark_column_marks(mask: str, kid: Optional[str]) -> Dict[str, str]:
+    """O metadata de uma coluna mascarada no Spark: ele leva para o Parquet o mesmo que ``parquet_metadata`` grava."""
+    marks = {PARQUET_METADATA_KEY.decode(): mask}
+    if mask == Mask.HMAC.value:
+        marks[PARQUET_TOKEN_FORMAT_METADATA_KEY.decode()] = TOKEN_PREFIX.rstrip(":")
+        if kid:
+            marks[PARQUET_KEY_ID_METADATA_KEY.decode()] = kid
+    return marks
+
+
+def parquet_marks(metadata: Optional[Dict[bytes, bytes]]) -> Dict[bytes, bytes]:
+    """O metadata do Parquet com as marcas da lib; no que o Spark gravou, elas vêm no schema dele, coluna a coluna."""
+    found = dict(metadata or {})
+    if PARQUET_METADATA_KEY in found or _SPARK_SCHEMA_KEY not in found:
+        return found
+    try:
+        columns = {str(f["name"]): dict(f.get("metadata") or {}) for f in json.loads(found[_SPARK_SCHEMA_KEY])["fields"]}
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return found  # ilegível: conta como sem marca
+    key = PARQUET_METADATA_KEY.decode()
+    masked = {name: str(marks[key]) for name, marks in columns.items() if key in marks}
+    found[PARQUET_METADATA_KEY] = json.dumps(masked, sort_keys=True).encode("utf-8")
+    for extra in (PARQUET_KEY_ID_METADATA_KEY, PARQUET_TOKEN_FORMAT_METADATA_KEY):
+        values = {str(marks[extra.decode()]) for marks in columns.values() if extra.decode() in marks}
+        if len(values) == 1:
+            found[extra] = values.pop().encode("utf-8")
+    return found
+
+
 def attrs_from_parquet(metadata: Optional[Dict[bytes, bytes]]) -> Dict[str, Any]:
-    """``df.attrs`` a partir do metadata do Parquet (o inverso de ``parquet_metadata``). Metadata não é prova."""
-    metadata = metadata or {}
+    """O marcador do DataFrame a partir do metadata do Parquet (o inverso de ``parquet_metadata``). Metadata não é prova."""
+    metadata = parquet_marks(metadata)
     attrs: Dict[str, Any] = {}
     masked = metadata.get(PARQUET_METADATA_KEY)
     if masked:
@@ -613,33 +654,20 @@ def attrs_from_parquet(metadata: Optional[Dict[bytes, bytes]]) -> Dict[str, Any]
     return attrs
 
 
-def _mask_series(series: Any, info: Personal, tokens: Optional[_Tokens]) -> Tuple[Any, int, int]:
-    """A coluna mascarada valor a valor, com quantos valores mudaram e quantos tokens não conferem com a chave."""
-    mask = info.effective_mask
-    notna = series.notna()
-    cache: Dict[Any, str] = {}
-    changed = stale = 0
+def _mask_series(values: pl.Series, info: Personal, tokens: Optional[_Tokens]) -> Tuple[pl.Series, bool, bool]:
+    """A coluna mascarada, se algum valor mudou e se algum token não confere com a chave. Cada valor distinto uma vez."""
+    changed = stale = False
 
     def one(value: Any) -> str:
         nonlocal changed, stale
-        try:
-            cache_key: Any = (type(value), value)
-            hit = cache.get(cache_key)
-        except TypeError:  # valor não hashable: sem cache
-            cache_key, hit = None, None
-        if hit is not None:
-            return hit
-        result, was_stale = _mask_one(value, mask, tokens, info.category)
-        if cache_key is not None:
-            cache[cache_key] = result
-        changed += int(not (isinstance(value, str) and result == value))
-        stale += int(was_stale)
+        result, was_stale = _mask_one(value, info.effective_mask, tokens, info.category)
+        changed = changed or not (isinstance(value, str) and result == value)
+        stale = stale or was_stale
         return result
 
-    out = series.astype(object).copy()
-    out[notna] = series[notna].map(one)
-    out[~notna] = None
-    return out, changed, stale
+    if values.dtype.is_float():
+        values = values.fill_nan(None)
+    return each_value(values, one, pl.String), changed, stale
 
 
 def _warn_stale(name: str, columns: List[str], old: Optional[str], new: str) -> None:
@@ -656,20 +684,17 @@ def _warn_stale(name: str, columns: List[str], old: Optional[str], new: str) -> 
 
 
 def apply_masks(df: Any, contract: Any, mask_key: Optional[MaskKey]) -> Any:
-    """Mascara toda coluna pessoal do contrato e registra no ``df.attrs``."""
+    """Mascara toda coluna pessoal do contrato e registra no marcador. Aceita Polars ou pandas; devolve Polars."""
     personal = personal_columns(contract)
-    try:
-        import pandas as pd
-    except ImportError as exc:  # pragma: no cover - pandas é dependência da lib
-        raise MaskError("pandas é necessário para aplicar a máscara.") from exc
     name = getattr(contract, "__name__", type(contract).__name__)
-    if not isinstance(df, pd.DataFrame):
+    if not is_frame(df):
         if not personal:
             return df
         raise MaskError(
-            f"{name} tem colunas pessoais ({', '.join(personal)}) mas o dado lido não é tabular (DataFrame pandas); "
+            f"{name} tem colunas pessoais ({', '.join(personal)}) mas o dado lido não é tabular (DataFrame); "
             "a leitura foi bloqueada para não entregar dado aberto."
         )
+    df = to_polars(df)
     undeclared = undeclared_columns(df, contract)
     if not personal and not undeclared:
         return df
@@ -682,11 +707,12 @@ def apply_masks(df: Any, contract: Any, mask_key: Optional[MaskKey]) -> Any:
     if any(personal[c].effective_mask is Mask.HMAC for c in present):
         tokens = _Tokens(require_key(mask_key, f"Leitura de {name} (colunas HMAC) sem chave de máscara",
                                      f"quem leu {name} não passou mask_key"))
-    out = _redact_columns(df, undeclared) if undeclared else df.copy()
+    masked = [_redacted(df[column]) for column in undeclared]
     stale_columns: List[str] = []
     contradicted: List[str] = []
     for column in present:
-        out[column], changed, stale = _mask_series(out[column], personal[column], tokens)
+        values, changed, stale = _mask_series(df[column], personal[column], tokens)
+        masked.append(values)
         if stale and (column in claimed or previous_kid):
             stale_columns.append(column)
         elif changed and column in claimed:
@@ -696,17 +722,17 @@ def apply_masks(df: Any, contract: Any, mask_key: Optional[MaskKey]) -> Any:
             "%s: o marcador dizia mascarado, mas %s tinha valor fora da máscara; a lib mascarou agora.",
             name, ", ".join(contradicted),
         )
-    out.attrs = {k: v for k, v in df.attrs.items() if k not in (MASKED_ATTR, KEY_ATTR)}
-    out.attrs[MASKED_ATTR] = {
+    attrs = {k: v for k, v in frame_attrs(df).items() if k not in (MASKED_ATTR, KEY_ATTR)}
+    attrs[MASKED_ATTR] = {
         **{column: UNDECLARED_MASK for column in undeclared},
         **{column: personal[column].effective_mask.value for column in present},
     }
     if tokens is not None:
         current = key_id(tokens.key)
-        out.attrs[KEY_ATTR] = current
+        attrs[KEY_ATTR] = current
         if stale_columns or (previous_kid and previous_kid != current):
             _warn_stale(name, stale_columns, previous_kid, current)
-    return out
+    return with_attrs(df.with_columns(masked), attrs)
 
 
 def redact_personal(df: Any, contract: Any) -> Any:
@@ -715,35 +741,44 @@ def redact_personal(df: Any, contract: Any) -> Any:
     undeclared = undeclared_columns(df, contract, allow=LIB_COLUMNS)
     if undeclared:
         _warn_undeclared(contract, undeclared)
-    out = df.copy()
-    for column in personal:
-        if column in out.columns:
-            out[column] = REDACTED
-    return _redact_columns(out, undeclared) if undeclared else out
+    if is_pandas(df):
+        out = df.copy()
+        for column in personal:
+            if column in out.columns:
+                out[column] = REDACTED
+        return _redact_pandas(out, set(undeclared)) if undeclared else out
+    hidden = [pl.lit(REDACTED).alias(column) for column in personal if column in df.columns]
+    return df.with_columns([*hidden, *(_redacted(df[column]) for column in undeclared)])
+
+
+def require_same_contract(contract: Any, personal: Sequence[str]) -> None:
+    """No nó do Spark: as colunas pessoais do contrato têm de ser as que o driver viu; senão nada sai."""
+    if sorted(personal_columns(contract)) != sorted(personal):
+        name = getattr(contract, "__name__", type(contract).__name__)
+        raise RuntimeError(
+            f"{name}: o contrato que chegou ao nó do Spark não tem as mesmas colunas pessoais do driver. "
+            "Confira se a versão da lib instalada no cluster é a mesma do driver."
+        )
 
 
 class MaskBatches:
-    """Mascara cada lote do ``mapInPandas`` do Spark no executor, com a chave do config (a lib está no cluster)."""
+    """Mascara cada lote do ``mapInArrow`` do Spark no executor, com a chave do config (a lib está no cluster)."""
 
-    def __init__(self, contract: Any, key: Optional[MaskKey], columns: Sequence[str], lib_columns: Sequence[str] = ()):
+    def __init__(self, contract: Any, key: Optional[MaskKey], lib_columns: Sequence[str] = ()):
         self.contract = contract
         self.key = key
-        self.columns = tuple(columns)
         self.lib_columns = tuple(lib_columns)
+        self.personal = tuple(personal_columns(contract))
 
     def __call__(self, batches: Iterator[Any]) -> Iterator[Any]:
+        require_same_contract(self.contract, self.personal)
         for batch in batches:
-            order = list(batch.columns)
-            kept = {c: batch[c] for c in self.lib_columns if c in batch.columns}
+            frame = to_polars(pl.from_arrow(batch))
+            kept = [c for c in self.lib_columns if c in frame.columns]
             with warnings.catch_warnings():  # o aviso já saiu no driver
                 warnings.simplefilter("ignore", UndeclaredColumns)
-                masked = apply_masks(batch.drop(columns=list(kept)), self.contract, self.key)
-            for column, values in kept.items():
-                masked[column] = values
-            masked = masked[order]
-            for column in self.columns:
-                masked[column] = masked[column].map(lambda v: None if v is None or v != v else str(v)).astype(object)
-            yield masked
+                masked = apply_masks(frame.drop(kept), self.contract, self.key)
+            yield from arrow_batches(masked.with_columns([frame[c] for c in kept]), batch.schema)
 
     def __repr__(self) -> str:
-        return f"MaskBatches({getattr(self.contract, '__name__', self.contract)!r}, colunas={list(self.columns)})"
+        return f"MaskBatches({getattr(self.contract, '__name__', self.contract)!r})"

@@ -79,6 +79,8 @@ Os métodos dizem como a entidade grava:
 - `path_by_date()` e afins devolvem o caminho; `uri_by_date(client)` a URI completa.
 - `list_files_by_date()` lista os arquivos da partição.
 
+A leitura devolve um DataFrame do **Polars**. Para usar o pandas, chame `.to_pandas()`. A escrita aceita os dois.
+
 Na escrita, o DataFrame é conformado ao contrato (`conform`) e validado
 (`validate`); regra com severidade `error` levanta `ContractError` e nada é
 gravado. A `raw` aceita CSV, JSON, XLSX, ZIP, XML, PDF, Parquet e tabela; `clear` e `model`
@@ -95,9 +97,11 @@ as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until
 - `rules`: `not_null`, `unique`, `ge`, `le`, `between`, `accepted`, `regex`,
   `email`, `cpf` e `identifier` (documento de outro país). Cada regra aceita `severity="error"` ou `"warn"`.
 - `@check` em um método da entidade cria uma regra de tabela
-  (ex.: valor líquido não passa do bruto).
+  (ex.: valor líquido não passa do bruto). O método recebe o DataFrame do Polars e devolve as linhas que falham:
+  `return df.filter(pl.col("valor_liquido") > pl.col("valor_bruto"))`. Se a regra olha uma linha por vez, declare
+  `@check(each_row=True)`: o Spark a confere em cada nó. Regra escrita em pandas pede `@check(engine="pandas")`.
 - `primary_key`, `version`, `domain`, `freshness` e `classification` completam o contrato.
-- `Entidade.fake(rows, seed)` gera dados que respeitam tipos e regras de coluna;
+- `Entidade.fake(rows, seed)` gera um DataFrame do Polars que respeita tipos e regras de coluna (`engine="pandas"` muda);
   `Entidade.sample()` cria uma instância de exemplo; `describe()` e `schema()`
   expõem o contrato.
 

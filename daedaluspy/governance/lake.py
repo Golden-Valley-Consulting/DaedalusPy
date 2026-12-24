@@ -71,22 +71,25 @@ def path_pattern(entity: Any) -> Pattern[str]:
     extension = re.escape(entity.file_handler.extension)
     filename = re.escape(entity.filename or "")
     layout = _layout_name(entity)
+    end = r"\." + extension
+    if entity.file_handler.extension == "parquet":  # um arquivo, ou as partes que o Spark gravou
+        end = r"(?:\.parquet|/\d{8}T\d{12}Z/part-[^/]+\.parquet)"
     if is_table(entity):  # os arquivos da tabela Delta (dados e log) são todos dela
         return re.compile("^" + re.escape(entity.partition_prefix()) + "/.+$")
     if layout == "SaveByFile":
         tail = _DATE_FOLDER + r"/(?P<file>[^/]+)"
     elif layout == "SaveBySufix":
-        tail = r"(?P<sufix>[a-z0-9_]+(?:/[a-z0-9_]+)*)/" + filename + r"\." + extension
+        tail = r"(?P<sufix>[a-z0-9_]+(?:/[a-z0-9_]+)*)/" + filename + end
     elif layout == "SaveByDatetimeLegacy":
-        tail = _DATE_FOLDER + r"/\d{1,2}\.\d{1,2}" + filename + r"\." + extension
+        tail = _DATE_FOLDER + r"/\d{1,2}\.\d{1,2}" + filename + end
     elif layout == "SaveByDatetime":
-        tail = _DATE_FOLDER + r"/\d{2}\.\d{2}_" + filename + r"\." + extension
+        tail = _DATE_FOLDER + r"/\d{2}\.\d{2}_" + filename + end
     elif layout == "SaveByDate":
-        tail = _DATE_FOLDER + "/" + filename + r"\." + extension
+        tail = _DATE_FOLDER + "/" + filename + end
     else:  # entidade 1.x: data, data e hora (nome antigo) ou sufixo
         tail = (
-            r"(?:" + _DATE_FOLDER + r"/(?:\d{1,2}\.\d{1,2})?" + filename + r"\." + extension
-            + r"|(?P<sufix>[A-Za-z0-9_/]+)/" + filename + r"\." + extension + r")"
+            r"(?:" + _DATE_FOLDER + r"/(?:\d{1,2}\.\d{1,2})?" + filename + end
+            + r"|(?P<sufix>[A-Za-z0-9_/]+)/" + filename + end + r")"
         )
     return re.compile("^" + prefix + tail + "$")
 

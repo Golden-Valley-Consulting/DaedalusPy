@@ -1,9 +1,8 @@
-# daedaluspy-template: base/engines.py v2.2.0 sha256:537f045a823b374d
-"""Motores de DataFrame: pandas (padrão) e Spark (Synapse, Databricks, Fabric)."""
+# daedaluspy-template: base/engines.py v2.2.0 sha256:96e6d06421fb15c4
+"""Motores de DataFrame: Polars (padrão), pandas e Spark (Synapse, Databricks, Fabric)."""
 
 from __future__ import annotations
 
-import re
 import unicodedata
 import warnings
 from io import BytesIO
@@ -18,11 +17,12 @@ from typing import (
 )
 from urllib.parse import quote
 
-import pandas as pd
+import polars as pl
 
 from corp_data.data.base import (
     BaseEntity,
     SparkCatalog,
+    SparkWriter,
 )
 from corp_data.data.base.columns import (
     ContractError,
@@ -37,6 +37,7 @@ from corp_data.data.base.save_by import (
     SaveBySufix,
     SaveByTable,
 )
+from corp_data.data.base.spark import spark_path, spark_to_polars
 from corp_data.governance.masks import (
     MASKED_ATTR,
     REDACTED,
@@ -53,6 +54,7 @@ from corp_data.governance.masks import (
     uri_file_name,
 )
 from corp_data.governance.types import Mask
+from corp_data.tools.frames import frame_attrs, is_pandas, to_pandas, to_polars, with_attrs
 
 from .config import Engine, Window, _located, file_label
 from .errors import EngineError, PipelineError, SourceNotFound
@@ -61,51 +63,79 @@ if TYPE_CHECKING:
     from .config import SourceNamer
 
 
-class _PandasEngine:
-    name = "pandas"
+class PolarsEngine:
+    """Motor Polars: steps com ``polars.DataFrame``. É também o que a lib usa por dentro."""
 
-    @staticmethod
-    def is_frame(obj: Any) -> bool:
-        return isinstance(obj, pd.DataFrame)
+    name = "polars"
 
-    @staticmethod
-    def count(obj: Any) -> int:
+    def is_frame(self, obj: Any) -> bool:
+        return isinstance(obj, pl.DataFrame)
+
+    def count(self, obj: Any) -> int:
         return 0 if obj is None else len(obj)
 
-    @staticmethod
-    def columns(obj: Any) -> List[str]:
+    def columns(self, obj: Any) -> List[str]:
         return [] if obj is None else [str(c) for c in obj.columns]
 
-    @staticmethod
-    def empty() -> Any:
-        return pd.DataFrame()
+    def empty(self) -> Any:
+        return pl.DataFrame()
 
-    @staticmethod
-    def from_pandas(df: pd.DataFrame, entity: Optional[BaseEntity] = None) -> Any:
+    def from_polars(self, df: Any, entity: Optional[BaseEntity] = None) -> Any:
+        """O que a lib leu, no DataFrame em que o step escreve (arquivo não tabular vai como veio)."""
         return df
 
-    @staticmethod
-    def to_pandas(obj: Any) -> pd.DataFrame:
-        return obj
+    def to_polars(self, obj: Any) -> pl.DataFrame:
+        """O alvo montado pelos steps, para a lib validar e gravar."""
+        found: pl.DataFrame = obj
+        return found
 
-    @staticmethod
-    def select(obj: Any, columns: Sequence[str]) -> Any:
-        return obj[list(columns)]
+    def select(self, obj: Any, columns: Sequence[str]) -> Any:
+        return with_attrs(obj.select(columns), frame_attrs(obj))
 
-    @staticmethod
-    def read_only(obj: Any) -> Any:
-        if isinstance(obj, pd.DataFrame):
-            return obj.copy(deep=False)
+    def head(self, obj: Any, rows: int) -> pl.DataFrame:
+        return self.to_polars(obj.head(rows))
+
+    def writer(self, entity: BaseEntity, client: Any) -> Optional[SparkWriter]:
+        """Quem grava o alvo direto do motor; ``None``: o alvo vai para o Polars e a entidade grava."""
+        return None
+
+    def read_only(self, obj: Any) -> Any:
+        if isinstance(obj, pl.DataFrame):
+            return obj.clone()
         if isinstance(obj, BytesIO):  # arquivo não tabular (XML, PDF, ZIP): cada step lê do começo
             return BytesIO(obj.getvalue())
         return obj
+
+
+class PandasEngine(PolarsEngine):
+    """Motor pandas: steps com ``pandas.DataFrame``; a leitura, o contrato e a gravação seguem em Polars."""
+
+    name = "pandas"
+
+    def is_frame(self, obj: Any) -> bool:
+        return is_pandas(obj)
+
+    def empty(self) -> Any:
+        return to_pandas(pl.DataFrame())
+
+    def from_polars(self, df: Any, entity: Optional[BaseEntity] = None) -> Any:
+        return to_pandas(df) if isinstance(df, pl.DataFrame) else df
+
+    def to_polars(self, obj: Any) -> pl.DataFrame:
+        return to_polars(obj)
+
+    def select(self, obj: Any, columns: Sequence[str]) -> Any:
+        return with_attrs(obj[list(columns)], frame_attrs(obj))
+
+    def read_only(self, obj: Any) -> Any:
+        return obj.copy(deep=False) if is_pandas(obj) else super().read_only(obj)
 
 
 def engine_adapter(engine: Engine, spark_session: Any = None) -> Any:
     """O motor do pipeline. Spark usa a sessão que o config recebeu (nunca cria nem procura uma)."""
     if engine is Engine.SPARK:
         return SparkEngine(spark_session)
-    return _PandasEngine()
+    return PandasEngine() if engine is Engine.PANDAS else PolarsEngine()
 
 
 MASK_METADATA_KEY = "daedalus.masked"  # metadata da coluna Spark já mascarada: o mesmo nome do Parquet
@@ -118,33 +148,6 @@ SPARK_FORMATS = ("parquet", "csv")
 
 
 _TOTAL_ROWS = "__daedalus_linhas__"  # contagem de linhas junto com a conferência de tipo (um job só)
-
-
-_GLOB_CHARS = re.compile(r"([\[\]{}*?\\])")
-
-
-def spark_path(uri: str) -> str:
-    """O caminho para o ``spark.read`` com os caracteres de glob escapados (AUD-55)."""
-    return _GLOB_CHARS.sub(r"\\\1", str(uri))
-
-
-def _python_value(value: Any) -> Any:
-    """Valor de célula pandas → valor Python que o Spark aceita (NA vira None, numpy vira nativo)."""
-    if value is None:
-        return None
-    try:
-        if pd.isna(value):
-            return None
-    except (TypeError, ValueError):
-        pass
-    if hasattr(value, "item") and not isinstance(value, (str, bytes)):
-        try:
-            return value.item()
-        except (AttributeError, ValueError):
-            return value
-    if isinstance(value, pd.Timestamp):
-        return value.to_pydatetime()
-    return value
 
 
 class SparkEngine:
@@ -179,7 +182,7 @@ class SparkEngine:
     def session(self) -> Any:
         return self._session
 
-    # --- interface do motor (a mesma do pandas) ------------------------------------
+    # --- interface do motor (a mesma do Polars) ------------------------------------
     def is_frame(self, obj: Any) -> bool:
         return isinstance(obj, self._frame_type)
 
@@ -198,9 +201,17 @@ class SparkEngine:
     def read_only(self, obj: Any) -> Any:
         return obj  # DataFrame Spark é imutável
 
-    def from_pandas(self, df: Any, entity: Optional[BaseEntity] = None) -> Any:
-        """pandas → Spark com os tipos do contrato (colunas mascaradas viram texto e ficam marcadas)."""
-        if not isinstance(df, pd.DataFrame):
+    def writer(self, entity: BaseEntity, client: Any) -> Optional[SparkWriter]:
+        """Parquet, Delta e Unity Catalog são gravados direto dos nós; os outros alvos passam pelo driver."""
+        writer = SparkWriter(self.session)
+        return writer if writer.supports(entity, client) else None
+
+    def head(self, obj: Any, rows: int) -> pl.DataFrame:
+        return self.to_polars(obj.limit(rows))
+
+    def from_polars(self, df: Any, entity: Optional[BaseEntity] = None) -> Any:
+        """Polars → Spark com os tipos do contrato (colunas mascaradas viram texto e ficam marcadas)."""
+        if not isinstance(df, pl.DataFrame):
             return df  # arquivo não tabular (XML, PDF): o step recebe como veio
         from pyspark.sql import types as T  # noqa: N812
 
@@ -211,54 +222,36 @@ class SparkEngine:
             else {}
         )
         fields = []
-        for column in df.columns:
-            name = str(column)
+        for name, kind in df.schema.items():
             metadata = {MASK_METADATA_KEY: masked[name]} if name in masked else {}
-            if name in masked:
-                data_type: Any = T.StringType()
-            elif name in contract:
-                data_type = contract[name]
-            else:
-                data_type = self._infer(df[column])
+            data_type = T.StringType() if name in masked else contract.get(name) or self._spark_type(kind)
             fields.append(T.StructField(name, data_type, True, metadata))
-        rows = [tuple(_python_value(v) for v in row) for row in df.itertuples(index=False, name=None)]
-        return self.session.createDataFrame(rows, T.StructType(fields))
+        return self.session.createDataFrame(df.rows(), T.StructType(fields))
 
-    def _infer(self, series: pd.Series) -> Any:
-        from datetime import date, datetime
-        from decimal import Decimal
-
+    @staticmethod
+    def _spark_type(kind: Any) -> Any:
         from pyspark.sql import types as T  # noqa: N812
 
-        values = series.dropna()
-        if values.empty:
-            return T.StringType()
-        sample = _python_value(values.iloc[0])
-        if isinstance(sample, bool):
-            return T.BooleanType()
-        if isinstance(sample, int):
+        if kind.is_integer():
             return T.LongType()
-        if isinstance(sample, float):
+        if kind.is_float():
             return T.DoubleType()
-        if isinstance(sample, Decimal):
-            return T.DecimalType(38, 10)
-        if isinstance(sample, datetime):
-            return T.TimestampType()
-        if isinstance(sample, date):
-            return T.DateType()
-        return T.StringType()
+        if kind.is_decimal():
+            return T.DecimalType(kind.precision or 38, kind.scale)
+        return {pl.Boolean: T.BooleanType(), pl.Date: T.DateType(), pl.Datetime: T.TimestampType()}.get(
+            kind.base_type(), T.StringType()
+        )
 
-    def to_pandas(self, obj: Any) -> pd.DataFrame:
-        """Spark → pandas para validar e gravar o alvo; as colunas mascaradas seguem marcadas em ``attrs``."""
+    def to_polars(self, obj: Any) -> pl.DataFrame:
+        """Spark → Polars, no driver; as colunas mascaradas seguem marcadas."""
         if obj is None:
-            return pd.DataFrame()
-        frame = obj.toPandas()
+            return pl.DataFrame()
+        frame = spark_to_polars(obj)
         masked = {
             f.name: f.metadata[MASK_METADATA_KEY] for f in obj.schema.fields if MASK_METADATA_KEY in (f.metadata or {})
         }
-        if masked:
-            frame.attrs[MASKED_ATTR] = masked
-        return frame
+        found: pl.DataFrame = with_attrs(frame, {MASKED_ATTR: masked} if masked else {})
+        return found
 
     # --- leitura pela URI ------------------------------------------------------------
     def read_source(
@@ -271,17 +264,18 @@ class SparkEngine:
     ) -> Any:
         """Lê uma fonte do pipeline."""
         if source.kind == "service":
-            return self.from_pandas(source.read(date_reference, client, mask_key))
+            return self.from_polars(source.read(date_reference, client, mask_key))
         sample = source._entity_for(date_reference)
         if sample.is_table and sample.file_handler.extension != "delta" and not isinstance(client, SparkCatalog):
             # banco e Iceberg: pelo cliente do config, no driver. Delta e Unity Catalog: direto pelo Spark
-            return self.from_pandas(source.read(date_reference, client, mask_key), sample)
+            return self.from_polars(source.read(date_reference, client, mask_key), sample)
         located = self.locate(source, date_reference, client)
         if not located:
             return self.empty_frame(sample, source.columns)
         if sample.is_table:
             return self._chosen(source, self.read_delta(sample, [entity for entity, _ in located], client, mask_key))
-        uris = [sample.storage_provider.spark_uri(path, client) for _, path in located]
+        files = [file for entity, path in located for file in entity.part_paths(path, client) or [path]]
+        uris = [sample.storage_provider.spark_uri(path, client) for path in files]
         labels: Optional[Dict[Tuple[str, str], str]] = None
         if isinstance(sample.save_by, SaveByFile):
             self.source_paths.update({path: shown_entity_path(entity, path) for entity, path in located})
@@ -302,7 +296,7 @@ class SparkEngine:
         return frame
 
     def locate(self, source: Any, date_reference: Any, client: Any) -> List[Tuple[BaseEntity, str]]:
-        """Os arquivos da fonte na janela, como o ``Source.read`` do pandas: falta de arquivo é ``SourceNotFound``."""
+        """Os arquivos da fonte na janela, como o ``Source.read`` do Polars: falta de arquivo é ``SourceNotFound``."""
         sample = source._entity_for(date_reference)
         if sample.is_legacy:
             raise PipelineError(
@@ -366,7 +360,7 @@ class SparkEngine:
                 raise
             raise EngineError(
                 f"A sessão do Spark não lê Delta ({sample.name}). Fabric, Synapse e Databricks já trazem; nas outras, "
-                "suba a sessão com o pacote io.delta:delta-spark, ou use engine=Engine.PANDAS."
+                "suba a sessão com o pacote io.delta:delta-spark, ou use engine=Engine.POLARS."
             ) from None
         column = sample.save_by.partition_column
         if column is not None:
@@ -400,14 +394,14 @@ class SparkEngine:
         else:
             raise EngineError(
                 f"O engine Spark lê {', '.join(SPARK_FORMATS)}; {entity.name} grava {extension}. "
-                "Use engine=Engine.PANDAS no config desse pipeline."
+                "Use engine=Engine.POLARS no config desse pipeline."
             )
         if labels is not None:
             from itertools import chain
 
             from pyspark.sql import functions as F  # noqa: N812
 
-            # _arquivo (AUD-51): o nome fora do raw é decidido no driver (file_label, o mesmo do pandas) e
+            # _arquivo (AUD-51): o nome fora do raw é decidido no driver (file_label, o mesmo dos outros motores) e
             # casado pela pasta da data e pelo nome que o Spark mostra no _metadata (o nome da URI do Java,
             # com %XX, em NFC ou NFD) ou cru; nome que não está no mapa sai *** e nunca aberto.
             keys: Dict[str, str] = {}
@@ -484,7 +478,7 @@ class SparkEngine:
         return converted
 
     def mask(self, entity: Any, frame: Any, mask_key: Optional[MaskKey], lib_columns: Sequence[str] = ()) -> Any:
-        """Mascara as colunas pessoais com o ``apply_masks`` da lib, em cada partição (mesmo HMAC do pandas)."""
+        """Mascara as colunas pessoais com o ``apply_masks`` da lib, em cada partição (o mesmo HMAC em todo motor)."""
         personal = personal_columns(entity)
         present = [c for c in frame.columns if c in personal]
         undeclared = undeclared_columns(frame, entity, allow=tuple(lib_columns))
@@ -516,8 +510,8 @@ class SparkEngine:
             else:
                 fields.append(spark_field)
         contract = entity if isinstance(entity, type) else type(entity)
-        batches = MaskBatches(contract, key, [*present, *undeclared], [c for c in lib_columns if c in frame.columns])
-        return frame.mapInPandas(batches, T.StructType(fields))
+        batches = MaskBatches(contract, key, [c for c in lib_columns if c in frame.columns])
+        return frame.mapInArrow(batches, T.StructType(fields))
 
 
 def _spark_name_forms(name: str) -> List[str]:
@@ -545,4 +539,4 @@ def read_source(
     """Gancho do ``FlowBuilder.collect``."""
     if is_uri_engine(engine):
         return engine.read_source(source, date_reference, client, mask_key, names=names)
-    return engine.from_pandas(source.read(date_reference, client, mask_key, names=names), entity)
+    return engine.from_polars(source.read(date_reference, client, mask_key, names=names), entity)

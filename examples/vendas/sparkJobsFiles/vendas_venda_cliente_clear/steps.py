@@ -1,5 +1,5 @@
 """Steps do pipeline vendas_venda_cliente_clear: cada step faz uma coisa só, na ordem do FlowBuilder."""
-import pandas as pd
+import polars as pl
 
 from corp_data.data.clear.venda_cliente import VendaCliente
 from corp_data.data.raw.cliente import Cliente
@@ -19,28 +19,30 @@ class CriaVendaPorItem(ProcessStep):
         super().__init__(reads=[pedidos])
         self.pedidos = pedidos
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         pedidos = data.read(self.pedidos)
-        venda = pedidos[[P.ID_PEDIDO, P.ITEM, P.CLIENTE_ID, P.PRODUTO, P.QUANTIDADE, P.DESCONTO, P.STATUS, P.DATA_PEDIDO]]
-        return venda.assign(**{V.VALOR_BRUTO: pedidos[P.QUANTIDADE] * pedidos[P.PRECO_UNITARIO]})
+        return pedidos.select(
+            P.ID_PEDIDO, P.ITEM, P.CLIENTE_ID, P.PRODUTO, P.QUANTIDADE, P.DESCONTO, P.STATUS, P.DATA_PEDIDO,
+            (pl.col(P.QUANTIDADE) * pl.col(P.PRECO_UNITARIO)).alias(V.VALOR_BRUTO),
+        )
 
 
 class RemovePedidosCancelados(ProcessStep):
     """Tira os pedidos cancelados."""
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         venda = data.target
         cancelado = venda[V.STATUS] == "cancelado"
         self.add_metric("itens_cancelados", int(cancelado.sum()))  # vai para o resumo do run e para o log
-        return venda[~cancelado]
+        return venda.filter(~cancelado)
 
 
 class RemoveItensDuplicados(ProcessStep):
     """Deixa uma linha por item de pedido (o ERP reenvia itens; fica a última versão)."""
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         venda = data.target
-        unicos = venda.drop_duplicates(subset=[V.ID_PEDIDO, V.ITEM], keep="last")
+        unicos = venda.unique(subset=[V.ID_PEDIDO, V.ITEM], keep="last", maintain_order=True)
         self.add_metric("itens_duplicados", len(venda) - len(unicos))
         return unicos
 
@@ -52,11 +54,11 @@ class AdicionaCliente(ProcessStep):
         super().__init__(reads=[clientes])
         self.clientes = clientes
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
-        clientes = data.read(self.clientes)[[C.ID_CLIENTE, C.NOME, C.UF]].rename(
-            columns={C.ID_CLIENTE: V.CLIENTE_ID, C.NOME: V.NOME_CLIENTE, C.UF: V.UF}
+    def execute(self, data: PipelineData) -> pl.DataFrame:
+        clientes = data.read(self.clientes).select(
+            pl.col(C.ID_CLIENTE).alias(V.CLIENTE_ID), pl.col(C.NOME).alias(V.NOME_CLIENTE), pl.col(C.UF).alias(V.UF)
         )
-        return data.target.merge(clientes, on=V.CLIENTE_ID, how="left")
+        return data.target.join(clientes, on=V.CLIENTE_ID, how="left")
 
 
 class AdicionaRegiao(ProcessStep):
@@ -66,28 +68,28 @@ class AdicionaRegiao(ProcessStep):
         super().__init__(reads=[regioes])
         self.regioes = regioes
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
-        regioes = data.read(self.regioes)[["uf", "regiao"]].rename(columns={"uf": V.UF, "regiao": V.REGIAO})
-        return data.target.merge(regioes, on=V.UF, how="left")
+    def execute(self, data: PipelineData) -> pl.DataFrame:
+        regioes = data.read(self.regioes).select(pl.col("uf").alias(V.UF), pl.col("regiao").alias(V.REGIAO))
+        return data.target.join(regioes, on=V.UF, how="left")
 
 
 class CalculaValorLiquido(ProcessStep):
     """Valor líquido = bruto - desconto."""
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
-        venda = data.target
-        return venda.assign(**{V.VALOR_LIQUIDO: venda[V.VALOR_BRUTO] - venda[V.DESCONTO]})
+    def execute(self, data: PipelineData) -> pl.DataFrame:
+        liquido = pl.col(V.VALOR_BRUTO) - pl.col(V.DESCONTO)
+        return data.target.with_columns(liquido.alias(V.VALOR_LIQUIDO))
 
 
 class PedidoSemCliente(ProcessStep):
     """Falha se algum pedido ficou sem cliente (cadastro atrasado no ERP)."""
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         venda = data.target
-        sem_cliente = venda[venda[V.NOME_CLIENTE].isna()]
-        if not sem_cliente.empty:
+        sem_cliente = venda.filter(pl.col(V.NOME_CLIENTE).is_null())
+        if not sem_cliente.is_empty():
             raise DataCheckFailed(
-                f"{sem_cliente[V.ID_PEDIDO].nunique()} pedido(s) sem cliente no cadastro",
-                sample=sem_cliente[[V.ID_PEDIDO, V.CLIENTE_ID]],
+                f"{sem_cliente[V.ID_PEDIDO].n_unique()} pedido(s) sem cliente no cadastro",
+                sample=sem_cliente.select(V.ID_PEDIDO, V.CLIENTE_ID),
             )
         return venda

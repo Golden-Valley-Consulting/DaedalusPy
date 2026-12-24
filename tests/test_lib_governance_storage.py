@@ -1,8 +1,9 @@
 """Governança, máscaras e storage da lib gerada (``lib_template``), testados importando direto."""
 from dataclasses import dataclass, field
 
-import pandas as pd
+import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from daedaluspy.lib_template.data.base import (
     AWSStorageProvider,
@@ -35,6 +36,7 @@ from daedaluspy.lib_template.governance.masks import (
     personal_columns,
     redact_personal,
 )
+from daedaluspy.lib_template.tools.frames import frame_attrs
 from tests.lib_fixtures import MASK, MASK_KEY, Cliente, ClienteAntigo
 
 
@@ -79,31 +81,31 @@ class TestGovernanceTypes:
 
 class TestMasks:
     def test_hmac_is_deterministic(self):
-        df = pd.DataFrame({"cpf": ["1", "1", None], "nome": ["a", "b", "c"], "email": ["x@y.z"] * 3, "id_cliente": [1, 2, 3]})
+        df = pl.DataFrame({"cpf": ["1", "1", None], "nome": ["a", "b", "c"], "email": ["x@y.z"] * 3, "id_cliente": [1, 2, 3]})
         out = apply_masks(df, Cliente, MASK)
-        assert out["cpf"].iloc[0] == out["cpf"].iloc[1] == hmac_token("1", MASK_KEY.encode())
-        assert out["cpf"].iloc[2] is None
-        assert out.attrs[MASKED_ATTR] == {"cpf": "hmac", "nome": "hmac", "email": "hmac"}
-        assert df["cpf"].iloc[0] == "1"  # original intacto
+        assert out["cpf"][0] == out["cpf"][1] == hmac_token("1", MASK_KEY.encode())
+        assert out["cpf"][2] is None
+        assert frame_attrs(out)[MASKED_ATTR] == {"cpf": "hmac", "nome": "hmac", "email": "hmac"}
+        assert df["cpf"][0] == "1"  # original intacto
 
     def test_already_masked_is_not_masked_again(self):
-        df = pd.DataFrame({"cpf": ["1"], "nome": ["a"], "email": ["e@x.com"]})
+        df = pl.DataFrame({"cpf": ["1"], "nome": ["a"], "email": ["e@x.com"]})
         once = apply_masks(df, Cliente, MASK)
         twice = apply_masks(once, Cliente, MASK)
-        pd.testing.assert_frame_equal(once, twice)
-        lost_attrs = once.copy()
-        lost_attrs.attrs = {}
-        pd.testing.assert_frame_equal(apply_masks(lost_attrs, Cliente, MASK), once, check_like=True)
+        assert_frame_equal(once, twice)
+        lost_attrs = once.clone()
+        assert frame_attrs(lost_attrs) == {}
+        assert_frame_equal(apply_masks(lost_attrs, Cliente, MASK), once)
 
     def test_missing_key_fails_closed(self):
         with pytest.raises(MaskKeyMissing):
-            apply_masks(pd.DataFrame({"cpf": ["1"]}), Cliente, None)
+            apply_masks(pl.DataFrame({"cpf": ["1"]}), Cliente, None)
         with pytest.raises(MaskKeyMissing, match="curta"):
             MaskKey("curta", origin="teste")
 
     def test_key_received_by_parameter(self):
-        out = apply_masks(pd.DataFrame({"cpf": ["1"]}), Cliente, MaskKey(b"chave-do-cofre-123456", origin="cofre de teste"))
-        assert out["cpf"].iloc[0] == hmac_token("1", b"chave-do-cofre-123456")
+        out = apply_masks(pl.DataFrame({"cpf": ["1"]}), Cliente, MaskKey(b"chave-do-cofre-123456", origin="cofre de teste"))
+        assert out["cpf"][0] == hmac_token("1", b"chave-do-cofre-123456")
 
     def test_partial_and_redact(self):
         assert partial_mask("diana@empresa.com.br") == "d***@empresa.com.br"
@@ -118,16 +120,16 @@ class TestMasks:
             uf: str = "SP"
 
         assert set(personal_columns(Contato)) == {"telefone", "doenca"}
-        out = apply_masks(pd.DataFrame({"telefone": ["+55 11 3333-4444"], "doenca": ["x"], "uf": ["SP"]}), Contato, MASK)
-        assert out["telefone"].iloc[0].endswith("4444") and "*" in out["telefone"].iloc[0]
-        assert out["doenca"].iloc[0] == "***" and out["uf"].iloc[0] == "SP"
+        out = apply_masks(pl.DataFrame({"telefone": ["+55 11 3333-4444"], "doenca": ["x"], "uf": ["SP"]}), Contato, MASK)
+        assert out["telefone"][0].endswith("4444") and "*" in out["telefone"][0]
+        assert out["doenca"][0] == "***" and out["uf"][0] == "SP"
 
     def test_redact_personal_for_samples(self):
-        out = redact_personal(pd.DataFrame({"cpf": ["1"], "uf": ["SP"]}), Cliente)
-        assert out.to_dict("records") == [{"cpf": "***", "uf": "SP"}]
+        out = redact_personal(pl.DataFrame({"cpf": ["1"], "uf": ["SP"]}), Cliente)
+        assert out.to_dicts() == [{"cpf": "***", "uf": "SP"}]
 
     def test_entity_without_personal_is_untouched(self):
-        df = pd.DataFrame({"a": [1]})
+        df = pl.DataFrame({"a": [1]})
 
         class SemPessoal:
             class Columns:

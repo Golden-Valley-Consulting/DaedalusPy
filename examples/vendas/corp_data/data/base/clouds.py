@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/clouds.py v2.2.0 sha256:4a2c7f28cca4ce4e
+# daedaluspy-template: data/base/clouds.py v2.2.0 sha256:c6d877b37b7686f1
 """Um provedor de storage por nuvem: Azure, OneLake, AWS, Google, Databricks e Snowflake. O dev configura a dele."""
 
 from __future__ import annotations
@@ -345,7 +345,7 @@ class SnowflakeStage(StorageClient):
 
     def spark_uri(self, path: str) -> str:
         raise StorageUnsupported(
-            "O Spark não lê stage do Snowflake. Use engine pandas com SnowflakeStageProvider, ou leia a tabela "
+            "O Spark não lê stage do Snowflake. Use engine=Engine.POLARS com SnowflakeStageProvider, ou leia a tabela "
             "pelo conector Spark do Snowflake fora da lib."
         )
 

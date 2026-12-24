@@ -10,13 +10,21 @@ e steps nunca são tocados; os de ``SEED_FILES`` só são criados quando faltam.
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from daedaluspy._validation import write_file
 from daedaluspy.generators.plan import count_changes as _count
 from daedaluspy.generators.plan import unified_diff
 from daedaluspy.generators.released import RELEASED_DIGESTS
-from daedaluspy.generators.render import Stamp, body_of, lib_template_source, parse_stamp, pipeline_base, stamped
+from daedaluspy.generators.render import (
+    Stamp,
+    body_of,
+    lib_template_source,
+    parse_stamp,
+    pipeline_base,
+    render,
+    stamped,
+)
 from daedaluspy.lib_template import (
     MANAGED_FILES,
     OBSOLETE_FILES,
@@ -46,6 +54,15 @@ SEED_IMPORTS = (("from .base import ", "from .types import "),)
 
 # Bases legais: o enum LegalBasis (só LGPD) virou a lei LGPD, uma das que a empresa escolhe.
 _OLD_BASIS = re.compile(r"\bLegalBasis\.(?=[A-Z_]+\b)")
+
+# Até a 2.1 o DataFrame da lib e dos steps era pandas; desde esta versão o padrão é Polars. O upgrade deixa explícito
+# o pandas de quem já tinha código escrito nele.
+REQUIREMENTS = "requirements.txt"
+POLARS_SINCE = (2, 2, 0)
+_CHECK_CALL = re.compile(r"^(\s*@check\()(?!.*\bengine=)(?P<rest>.*)$", re.M)
+_TEST_CALL = re.compile(r"\bPipelineData\.for_test\((?!\s*engine=)(?P<end>\s*\))?")
+_FAKE_CALL = re.compile(r"\.fake\((?!\s*engine=)(?P<end>\s*\))?")
+_ENTITY_FOLDERS = ("data/raw", "data/clear", "data/model")
 
 # Pacotes que a base v2 espera; criados vazios quando faltam.
 _PACKAGES = ("config", "data", "governance", "data/raw", "data/clear", "data/model")
@@ -154,8 +171,25 @@ class LibraryUpgrader:
         added, removed = _count(diff)
         return UpgradeAction(relative, MIGRATE, "só o import e o nome das bases legais mudam (LegalBasis.X vira LGPD.X)", added, removed, diff)
 
+    def _entity_checks(self) -> List[UpgradeAction]:
+        """As entidades com ``@check`` escrito em pandas, de uma lib de antes do Polars."""
+        if not _before_polars(self.lib_dir / "data" / "base" / "__init__.py"):
+            return []
+        actions = []
+        for folder in _ENTITY_FOLDERS:
+            for path in sorted((self.lib_dir / folder).glob("*.py")):
+                old = path.read_text(encoding="utf-8")
+                new = keep_pandas_checks(old)
+                if new != old:
+                    relative = f"{folder}/{path.name}"
+                    diff = unified_diff(old, new, relative)
+                    actions.append(UpgradeAction(
+                        relative, MIGRATE, "o @check recebe Polars por padrão; este segue em pandas", *_count(diff), diff))
+        return actions
+
     def plan(self) -> List[UpgradeAction]:
         actions = [self._managed(relative) for relative in MANAGED_FILES]
+        actions.extend([*plan_requirements(self.lib_dir), *self._entity_checks()])
         actions.extend(self._obsolete(r) for r in OBSOLETE_FILES if (self.lib_dir / r).is_file())
         for relative in SEED_FILES:
             seed = self._seed(relative)
@@ -184,7 +218,9 @@ class LibraryUpgrader:
                 _drop_empty_package(path.parent)
                 continue
             if action.action == MIGRATE:
-                content = migrate_seed(path.read_text(encoding="utf-8"))
+                migrate = (keep_pandas_checks if action.file.startswith(_ENTITY_FOLDERS)
+                           else add_polars if action.file == REQUIREMENTS else migrate_seed)
+                content = migrate(path.read_text(encoding="utf-8"))
             elif action.file in MANAGED_FILES:
                 content = stamped(action.file)
             elif action.file in SEED_FILES:
@@ -223,23 +259,47 @@ class PipelineUpgrader:
             names += sorted(f"tests/{p.name}" for p in tests.glob("*.py"))
         return names
 
+    def _migrated(self, relative: str, text: str) -> str:
+        """O arquivo do pipeline com o import de hoje e, no de antes do Polars, com o pandas explícito."""
+        tests = relative.startswith("tests/")
+        text = migrate_pipeline_imports(text, self.lib, tests=tests)
+        if not _before_polars(self.pipeline_dir / "base" / "__init__.py"):
+            return text
+        if relative == "config.py":
+            return keep_pandas_engine(text)
+        return keep_pandas_tests(text) if tests and self._uses_pandas() else text
+
+    def _uses_pandas(self) -> bool:
+        """O motor do pipeline é o pandas (declarado, ou o padrão de antes)?"""
+        config = self.pipeline_dir / "config.py"
+        if not config.is_file():
+            return False
+        text = config.read_text(encoding="utf-8")
+        return not any(engine in text for engine in ("Engine.SPARK", "Engine.POLARS"))
+
     def plan(self) -> List[UpgradeAction]:
         actions = [plan_stamped(self.pipeline_dir, relative, pipeline_base(self.lib, relative), self.force)
                    for relative in PIPELINE_BASE_FILES]
         actions.extend(plan_obsolete(self.pipeline_dir, relative, self.force)
                        for relative in PIPELINE_OBSOLETE_FILES if (self.pipeline_dir / relative).is_file())
+        actions.extend(plan_requirements(self.pipeline_dir))
         for relative in self._code_files():
             old = (self.pipeline_dir / relative).read_text(encoding="utf-8")
-            new = migrate_pipeline_imports(old, self.lib, tests=relative.startswith("tests/"))
+            new = self._migrated(relative, old)
             if new != old:
                 diff = unified_diff(old, new, relative)
                 added, removed = _count(diff)
-                actions.append(UpgradeAction(relative, MIGRATE, "a base do pipeline saiu da lib: só o import muda",
-                                             added, removed, diff))
+                moved = migrate_pipeline_imports(old, self.lib, tests=relative.startswith("tests/")) != old
+                reason = "a base do pipeline saiu da lib: só o import muda" if moved else (
+                    "o motor padrão passou a ser o Polars; este pipeline segue em pandas")
+                actions.append(UpgradeAction(relative, MIGRATE, reason, added, removed, diff))
         return actions
 
     def apply(self, actions: List[UpgradeAction]) -> List[Path]:
         written: List[Path] = []
+        migrated = {a.file: add_polars((self.pipeline_dir / a.file).read_text(encoding="utf-8")) if a.file == REQUIREMENTS
+                    else self._migrated(a.file, (self.pipeline_dir / a.file).read_text(encoding="utf-8"))
+                    for a in actions if a.action == MIGRATE}  # antes de a base nova dizer que já é Polars
         for action in actions:
             if not action.writes:
                 continue
@@ -249,12 +309,83 @@ class PipelineUpgrader:
                 written.append(path)
                 continue
             if action.action == MIGRATE:
-                content = migrate_pipeline_imports(path.read_text(encoding="utf-8"), self.lib,
-                                                   tests=action.file.startswith("tests/"))
+                content = migrated[action.file]
             else:
                 content = pipeline_base(self.lib, action.file)
             written.append(write_file(path, content, force=True))
         return written
+
+
+def _before_polars(base_file: Path) -> bool:
+    """A base é de antes da 2.2 (ou de antes do carimbo)? É quando o código em volta dela está em pandas."""
+    if not base_file.is_file():
+        return True
+    stamp = parse_stamp(base_file.read_text(encoding="utf-8").split("\n", 1)[0])
+    return stamp is None or tuple(int(n) for n in re.findall(r"\d+", stamp.version)[:3]) < POLARS_SINCE
+
+
+def add_polars(text: str) -> str:
+    """O ``requirements.txt`` com o Polars, antes do pandas."""
+    if re.search(r"^polars\b", text, re.M):
+        return text
+    line = next(x for x in render("lib/requirements.txt.tmpl", lib="").splitlines() if x.startswith("polars"))
+    if re.search(r"^pandas\b", text, re.M):
+        return re.sub(r"^(?=pandas\b)", f"{line}\n", text, count=1, flags=re.M)
+    return f"{text.rstrip()}\n{line}\n".lstrip()
+
+
+def plan_requirements(folder: Path) -> List[UpgradeAction]:
+    """O ``requirements.txt`` da lib ou do pipeline que ainda não pede o Polars."""
+    path = folder / REQUIREMENTS
+    if not path.is_file():
+        return []
+    old = path.read_text(encoding="utf-8")
+    new = add_polars(old)
+    if new == old:
+        return []
+    diff = unified_diff(old, new, REQUIREMENTS)
+    return [UpgradeAction(REQUIREMENTS, MIGRATE, "a lib usa Polars por dentro", *_count(diff), diff)]
+
+
+def keep_pandas_checks(text: str) -> str:
+    """``@check(...)`` vira ``@check(engine="pandas", ...)``."""
+    def explicit(match: "re.Match[str]") -> str:
+        rest = match["rest"]
+        return f'{match[1]}engine="pandas"{"" if rest.startswith(")") else ", "}{rest}'
+
+    return _CHECK_CALL.sub(explicit, text)
+
+
+def keep_pandas_engine(text: str) -> str:
+    """Põe ``engine=Engine.PANDAS`` no config que não declara o motor."""
+    call = re.search(r"^(?P<indent> *)super\(\).__init__\(\n(?P<args> +)", text, re.M)
+    if call is None or re.search(r"\bengine=", text):
+        return text
+    text = f"{text[:call.start('args')]}{call['args']}engine=Engine.PANDAS,\n{text[call.start('args'):]}"
+    return _import_engine(text)
+
+
+def keep_pandas_tests(text: str) -> str:
+    """``PipelineData.for_test()`` e ``Entidade.fake()`` dizem que o step do teste é em pandas."""
+    if "PipelineData.for_test(" not in text:
+        return text
+
+    def with_argument(argument: str) -> Callable[["re.Match[str]"], str]:
+        return lambda match: f"{match[0].split('(')[0]}({argument}{')' if match['end'] else ', '}"
+
+    changed = _TEST_CALL.sub(with_argument("engine=Engine.PANDAS"), text)
+    changed = _FAKE_CALL.sub(with_argument('engine="pandas"'), changed)
+    return _import_engine(changed) if changed != text else text
+
+
+def _import_engine(text: str) -> str:
+    """Acrescenta ``Engine`` ao ``from .base import ...`` (ou ``..base``, no teste)."""
+    found = re.search(r"^from (?P<dots>\.{1,2})base import (?P<names>[^(\n]+)$", text, re.M)
+    if found is None:
+        return text
+    names = {name.strip() for name in found["names"].split(",")}
+    line = f"from {found['dots']}base import {', '.join(sorted(names | {'Engine'}))}"
+    return text[:found.start()] + line + text[found.end():]
 
 
 def migrate_pipeline_imports(text: str, lib: str, tests: bool = False) -> str:

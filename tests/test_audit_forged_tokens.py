@@ -16,7 +16,7 @@ import json
 import sys
 from datetime import date, datetime
 
-import pandas as pd
+import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -79,22 +79,22 @@ def lake(tmp_path):
     return PedidoTitular.sample().storage_provider.client()
 
 
-def _frame(**overrides) -> pd.DataFrame:
+def _frame(**overrides) -> pl.DataFrame:
     data = {
         "id": [1, 2, 3], "cpf": [CPF_ABERTO, CPF_OUTRO, None], "email": [EMAIL_ABERTO, None, "b@example.com"],
         "saude": [SAUDE_ABERTA, SAUDE_ABERTA, None], "uf": ["SP", "BA", "MG"],
     }
     data.update(overrides)
-    return pd.DataFrame(data)
+    return pl.DataFrame(data)
 
 
 FORMAT_H1 = {M.PARQUET_TOKEN_FORMAT_METADATA_KEY: b"h1"}
 MARKER = {"cpf": "hmac", "email": "partial", "saude": "redact"}
 
 
-def _forge(lake, frame: pd.DataFrame, masked=None, key_id: str = "", extra=None, **write) -> str:
+def _forge(lake, frame: pl.DataFrame, masked=None, key_id: str = "", extra=None, **write) -> str:
     """Parquet gravado sem a lib, com o marcador, a chave e o formato forjados (como no achado)."""
-    table = pa.Table.from_pandas(frame, preserve_index=False)
+    table = frame.to_arrow()
     metadata = dict(table.schema.metadata or {})
     metadata[M.PARQUET_METADATA_KEY] = json.dumps(MARKER if masked is None else masked).encode("utf-8")
     metadata[M.PARQUET_KEY_ID_METADATA_KEY] = (key_id or M.key_id(KEY.encode())).encode("utf-8")
@@ -185,10 +185,10 @@ def test_without_statistics_the_column_is_unverifiable(lake):
     assert all("não é verificável" in f.message for f in report.findings if f.code == "LAKE-11")
 
 
-@pytest.mark.parametrize("dtype, statistics", [("object", False), ("string", True)])
+@pytest.mark.parametrize("dtype, statistics", [(pl.Null, False), (pl.String, True)])
 def test_column_with_only_nulls_has_nothing_to_check(lake, dtype, statistics):
     """Tipo nulo (sem estatística possível) ou texto só com nulos (null_count = linhas): nada a conferir."""
-    empty = pd.Series([None] * 3, dtype=dtype)
+    empty = pl.Series([None] * 3, dtype=dtype)
     _forge(lake, _frame(cpf=empty, email=empty, saude=empty), write_statistics=statistics)
     assert _value_findings(_audit(lake)) == []
 
@@ -210,7 +210,7 @@ def test_legacy_tokens_keep_the_lake07_warning_only(lake):
 
 @pytest.mark.parametrize("marker", [b"{isto nao e json", b"[1, 2]"])
 def test_unreadable_marker_is_lake05_not_a_crash(lake, marker):
-    table = pa.Table.from_pandas(_frame(), preserve_index=False)
+    table = _frame().to_arrow()
     buffer = io.BytesIO()
     pq.write_table(table.replace_schema_metadata({M.PARQUET_METADATA_KEY: marker}), buffer)
     lake.write_bytes(PedidoTitular(DIA).path_by_date(), buffer.getvalue())

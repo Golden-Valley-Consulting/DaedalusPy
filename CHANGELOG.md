@@ -5,6 +5,27 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Mudou
+- **Polars é o motor padrão.** Pipeline novo nasce com `engine=Engine.POLARS`, e a lib lê, mascara, valida e grava em
+  Polars. O pandas continua como opção: `engine=Engine.PANDAS`. O Spark continua igual nos steps.
+- **O Spark grava direto dos nós** em Parquet, Delta e Unity Catalog: cada nó confere o contrato, mascara e grava a sua
+  parte, e o alvo não passa mais pelo driver. O Parquet gravado pelo Spark vira uma pasta de partes, publicada de uma
+  vez pelo `_partes.json`. Veja `docs/clouds.md`.
+- `@check` ganhou `each_row=True` (a regra olha uma linha por vez, e o Spark a confere em cada nó) e `engine="pandas"`.
+
+### Segurança
+- O contrato da entidade vai inteiro para os nós do Spark, e o nó para se as colunas pessoais não forem as que o driver viu.
+
+### Como atualizar
+Rode `daedaluspy upgrade`. O seu código em pandas continua em pandas: o `upgrade` escreve `engine=Engine.PANDAS` nos
+configs, `engine="pandas"` nos `@check` e nos testes, e põe o `polars` nos `requirements.txt`. Confira à mão:
+1. **`read_data_by_*`, `fake()` e `mask()` chamados direto** (num notebook, num serviço) devolvem Polars. Acrescente
+   `.to_pandas()` onde o resto do código espera pandas.
+2. **Regra própria (`Rule`)** recebe `polars.Series`.
+3. **Pipelines com Spark**: a identidade do cluster precisa gravar no container do alvo, e o wheel novo da lib precisa estar
+   nos nós. Quem lê o Parquet do alvo por fora da lib passa a encontrar a pasta de partes.
+4. Os `@check` da entidade gravada pelo Spark trazem o alvo ao driver até você declarar `each_row=True`.
+
 ### Adicionado
 - **Tabela no catálogo de cada plataforma.** `create-data --cloud unity` (Databricks), `snowflake_db`, `bigquery`,
   `redshift`, `glue`, `synapse_sql` e `fabric_warehouse` gravam direto numa tabela, com o mesmo contrato, a mesma
@@ -12,7 +33,7 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 - **Catálogo integrado.** A docstring da entidade, a descrição das colunas e a marca de dado pessoal vão para o catálogo no
   Unity Catalog, no Snowflake, no BigQuery, no Redshift, no Glue e em todo catálogo Iceberg.
 - `OneLakeStorageProvider(..., schema="dbo")` grava a tabela Delta em `Tables/`, que o lakehouse do Fabric registra sozinho.
-- O engine Spark lê a tabela do Unity Catalog direto, sem passar pelo driver.
+- O engine Spark lê e grava a tabela do Unity Catalog direto, sem passar pelo driver.
 - Configs `UnityCatalogConfig`, `SnowflakeDatabaseConfig`, `BigQueryConfig`, `RedshiftConfig`, `GlueConfig`,
   `SynapseConfig` e `FabricWarehouseConfig`, e os extras `[unity]`, `[bigquery]`, `[redshift]` e `[glue]` na lib gerada.
 

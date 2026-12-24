@@ -22,7 +22,7 @@ Regras que valem para todas:
   `StoragePermissionError` (diz qual papel falta), `StorageError` (container ausente, rede).
   Nenhum erro é engolido.
 - **Dado pessoal sai mascarado** em qualquer nuvem e em qualquer motor. Com Spark, o token
-  HMAC é o mesmo do pandas.
+  HMAC é o mesmo dos outros motores.
 
 ## Escolha a sua nuvem
 
@@ -254,7 +254,7 @@ lake = GoogleConfig.from_spark(spark, "corp-lake")   # gs:// (conector do Datapr
 
 ```python
 self.storage_provider = SnowflakeStageProvider(container="CORP_DB.LAKE.DATALAKE")
-lake = SnowflakeConfig.from_env(os.environ, "CORP_DB.LAKE.DATALAKE", secrets=cofre)   # motor pandas
+lake = SnowflakeConfig.from_env(os.environ, "CORP_DB.LAKE.DATALAKE", secrets=cofre)   # motor Polars ou pandas
 ```
 
 - A lib move arquivos com `PUT` e `GET`, lista com `LIST` e apaga com `REMOVE`. Carregar em
@@ -306,32 +306,57 @@ O serviço de banco gerado (`create-service X --type database`) recebe a config:
 `EnvSource.VAULT` lê os mesmos nomes do cofre recebido em `secret_provider=` (um
 `SecretProvider`, abaixo); é a fonte recomendada em produção.
 
-## Motores: pandas e Spark
+## Motores: Polars, pandas e Spark
 
-O motor é declarado no config do pipeline: `engine=Engine.PANDAS` (o padrão) ou
-`engine=Engine.SPARK`, com a `spark_session=` recebida, no `super().__init__(...)`.
+O motor é declarado no config do pipeline, no `super().__init__(...)`, e diz que DataFrame os steps recebem e devolvem:
+
+| Motor | Os steps usam | Quando |
+|---|---|---|
+| `Engine.POLARS` (padrão) | `polars.DataFrame` | O alvo cabe na memória de uma máquina |
+| `Engine.PANDAS` | `pandas.DataFrame` | Steps que já existem em pandas, ou que usam uma biblioteca que só aceita pandas |
+| `Engine.SPARK`, com `spark_session=` | `pyspark.sql.DataFrame` | O alvo não cabe numa máquina |
+
+A leitura, a máscara, o contrato e a gravação são feitos em Polars nos dois primeiros. Com `Engine.PANDAS` só os steps
+trabalham em pandas.
 
 Com Spark (`SparkEngine`, em `base/engines.py` do pipeline):
 
 - **Leitura pela URI.** Cada fonte-entidade é lida por `spark.read` na URI do provedor
   (`abfss://`, `s3a://`, `gs://`, `/Volumes/...` ou `file://`). Os formatos são `parquet`,
-  `csv` e `delta`; para outros arquivos, use o motor pandas. As colunas do contrato são convertidas para o tipo
+  `csv` e `delta`; para outros arquivos, use o motor Polars. As colunas do contrato são convertidas para o tipo
   da entidade com `try_cast`. Valor que não converte é `ContractError`, nunca nulo em silêncio,
   com a coluna, o tipo, quantas linhas falharam e o total, nunca o valor.
 - **Log do Spark.** O log do próprio Spark (log4j) registra o nome original de cada arquivo lido, e a lib
   não controla esse log. Restrinja o acesso a ele como ao raw, ou suba o nível em produção
   (`spark.sparkContext.setLogLevel("FATAL")`).
-- **Máscara nos executores.** O dado pessoal é mascarado com o mesmo `apply_masks` do
-  pandas, partição por partição (`mapInPandas`). A coluna mascarada fica marcada no schema
+- **Máscara nos executores.** O dado pessoal é mascarado com o mesmo `apply_masks` dos
+  outros motores, lote por lote (`mapInArrow`). A coluna mascarada fica marcada no schema
   (`daedalus.masked`). A chave é lida no driver, que falha sem ela, e viaja na tarefa.
   Por isso **os executores precisam do wheel da lib instalado** (veja cada plataforma).
-- **Steps** recebem e devolvem `pyspark.sql.DataFrame`. Fonte de serviço vem pelo pandas
-  e vira DataFrame do Spark.
-- **Gravação pelo contrato.** O alvo passa por `conform`, `validate`, máscara e metadata do
-  Parquet, e é gravado em um arquivo por partição pelo `write_data_by_*`. Com `from_spark`,
-  os bytes vão pelo sistema de arquivos do Spark na URI do lake. O alvo de uma partição é
-  coletado no driver. Dimensione o driver para a maior partição do alvo.
-- Snowflake não tem URI para o Spark: com `SnowflakeStageProvider`, use o motor pandas.
+- **Steps** recebem e devolvem `pyspark.sql.DataFrame`. Fonte de serviço é lida
+  no driver e vira DataFrame do Spark.
+- Snowflake não tem URI para o Spark: com `SnowflakeStageProvider`, use o motor Polars.
+
+### Gravação direta dos nós
+
+Com `Engine.SPARK`, o alvo em **Parquet, Delta ou Unity Catalog** não passa pelo driver. Cada nó confere os tipos e as
+regras, mascara e grava a sua parte. Chave repetida, `unique` e `min_rows` são contados no cluster. Com qualquer
+erro no contrato, nada é gravado.
+
+- **O Parquet vira uma pasta de partes.** Em vez de `venda_cliente.parquet`, a partição tem
+  `venda_cliente/<instante>/part-*.parquet` e um `_partes.json`, que diz quais partes valem. Ele é escrito por
+  último: gravação interrompida deixa a partição como estava. A lib, o CLI e os outros motores leem os dois formatos.
+  Quem lê o lake por fora da lib precisa ler as partes listadas no `_partes.json`.
+- **A sessão do Spark precisa de permissão de escrita no container do alvo.** Antes bastava a leitura, porque quem gravava era
+  o cliente do lake.
+- **`@check` recebe o alvo inteiro, e por isso o traz para o driver**, com o aviso `DriverCheck`. Se a regra olha uma linha por
+  vez, declare `@check(each_row=True)` e cada nó confere a sua parte. O mesmo vale para regra própria (`Rule`) numa coluna.
+- **Continuam passando pelo driver:** o arquivo a arquivo, o alvo em CSV, Iceberg ou banco SQL, e o Delta quando a sessão não
+  tem o Delta Lake. Nesses casos, dimensione o driver para a maior partição do alvo.
+- `WriteMode.APPEND` e `MERGE` num alvo Parquet leem e regravam a partição inteira, no cluster. Em tabela Delta ou do Unity
+  Catalog, só as linhas que mudam.
+- O resultado dos steps fica guardado no cluster (`persist`) entre a conferência e a gravação. O serverless não guarda, e o
+  Spark refaz a conta.
 
 ## Local e CI
 

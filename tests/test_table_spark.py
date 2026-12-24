@@ -8,11 +8,12 @@ e sozinho: o pacote entra quando a JVM sobe, e a de outro teste de Spark já ter
 import os
 import sys
 import uuid
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal as PyDecimal
 from pathlib import Path
 
-import pandas as pd
+import polars as pl
 import pytest
 
 from daedaluspy.lib_template.config.config import UnityCatalogConfig
@@ -29,7 +30,8 @@ from daedaluspy.lib_template.data.base import (
     UnityCatalogStorageProvider,
 )
 from daedaluspy.lib_template.governance import Category, Personal
-from daedaluspy.pipeline_template.base import Source, SparkEngine, Window
+from daedaluspy.pipeline_template.base import Source, SparkEngine, Target, Window, WriteMode
+from tests.frame_helpers import put
 from tests.lib_fixtures import FATURAMENTO, MASK
 from tests.table_fixtures import TableStore, make_store
 from tests.test_table_formats import CPFS, DIA, OUTRO, sales
@@ -104,26 +106,65 @@ def test_write_modes_and_types(store):
     Venda(DIA)._write(merge, Venda(DIA).path_by_date(), store.client, MASK, table_mode="merge")
     with pytest.raises(ContractError):
         Venda(DIA)._write(merge, Venda(DIA).path_by_date(), store.client, MASK, table_mode="append")
-    got = Venda(DIA).read_data_by_date(store.client, MASK).sort_values("id_cliente")
-    assert list(got.id_cliente) == [7, 8, 9] and list(got.valor) == [PyDecimal("10.50"), *[PyDecimal("99.00")] * 2]
-    assert got.iloc[0].hora == datetime(2026, 12, 18, 23, 59, 58, 123456) and got.iloc[0].data_venda == date(2026, 12, 18)
-    assert list(Venda(OUTRO).read_data_by_date(store.client, MASK).id_cliente) == [3]
+    got = Venda(DIA).read_data_by_date(store.client, MASK).sort("id_cliente")
+    assert got["id_cliente"].to_list() == [7, 8, 9] and got["valor"].to_list() == [PyDecimal("10.50"), *[PyDecimal("99.00")] * 2]
+    assert got["hora"][0] == datetime(2026, 12, 18, 23, 59, 58, 123456) and got["data_venda"][0] == date(2026, 12, 18)
+    assert Venda(OUTRO).read_data_by_date(store.client, MASK)["id_cliente"].to_list() == [3]
     assert [p.partition for p in Venda(DIA).table_partitions(store.client)] == ["2026-12-18", "2026-12-19"]
 
 
 def test_datetime_layout_schema_and_purge(store):
     Venda = store.entity("datetime", tier=DataLayerOptions.RAW)
     Venda(DIA).write_data_by_datetime(sales((1,)), store.client, MASK)
-    Venda(DIA).write_data_by_datetime(sales((1,)).assign(cpf=CPFS[2]), store.client, MASK)
+    Venda(DIA).write_data_by_datetime(put(sales((1,)), cpf=CPFS[2]), store.client, MASK)
     Venda(DIA)._purge_table(store.client)
     assert CPFS[0].encode() not in store.raw_bytes()
     novo = store.entity("datetime", tier=DataLayerOptions.RAW, extra=True)
-    novo(OUTRO).write_data_by_datetime(sales((2,)).assign(canal="loja"), store.client, MASK)
-    assert list(novo(OUTRO).read_data_by_datetime(store.client, MASK).canal) == ["loja"]
+    novo(OUTRO).write_data_by_datetime(put(sales((2,)), canal="loja"), store.client, MASK)
+    assert novo(OUTRO).read_data_by_datetime(store.client, MASK)["canal"].to_list() == ["loja"]
     with pytest.raises(TableSchemaError):
         Venda(DIA).write_data_by_datetime(sales((1,)), store.client, MASK)
     novo(DIA)._delete_table_part(novo(DIA).path_by_datetime(), store.client)
     assert len(novo(DIA).table_partitions(store.client)) == 1
+
+
+@pytest.mark.parametrize("name", ["delta-spark", "delta-local", "unity-spark"])
+def test_nodes_write_the_table(spark, lake, name, tmp_path, monkeypatch):
+    """O alvo no Spark vai direto para a tabela: cada nó confere e mascara a sua parte, e o driver não recebe as linhas."""
+    store = unity_store(name, spark, tmp_path) if name == "unity-spark" else delta_store(spark, lake)
+    client = lake if name == "delta-local" else store.client  # com o cliente do lake, o Spark grava pela sessão dele
+    Venda = replace(store, client=None, raw_bytes=bytes).entity()  # vai para os nós, onde a sessão não entra
+    engine = SparkEngine(spark)
+
+    def write(day, frame, mode=WriteMode.OVERWRITE_PARTITION):
+        data = engine.from_polars(frame, Venda(DIA)).repartition(2)
+        writer = engine.writer(Venda(DIA), client)
+        assert writer is not None
+        with monkeypatch.context() as patch:
+            patch.setattr(type(data), "toArrow", None)
+            patch.setattr(type(data), "toPandas", None)
+            Target(Venda, client=client, mode=mode).write(data, day.date(), client, MASK, spark=writer)
+
+    def saved(day):
+        return Venda(day).read_data_by_date(client, MASK).sort("id_cliente")
+
+    write(DIA, sales((1, 2)))
+    write(OUTRO, sales((3,)))
+    write(DIA, sales((7, 8)))
+    write(DIA, sales((8, 9), value="99.00"), WriteMode.MERGE)
+    write(DIA, sales((10,)), WriteMode.APPEND)
+    got = saved(DIA)
+    assert got["id_cliente"].to_list() == [7, 8, 9, 10] and got["valor"].to_list() == [
+        PyDecimal("10.50"), PyDecimal("99.00"), PyDecimal("99.00"), PyDecimal("10.50")]
+    assert got["hora"][0] == datetime(2026, 12, 18, 23, 59, 58, 123456) and got["data_venda"][0] == date(2026, 12, 18)
+    assert saved(OUTRO)["id_cliente"].to_list() == [3]
+    assert not any(value.encode() in store.raw_bytes() for value in CPFS)
+    with pytest.raises(ContractError, match="já"):
+        write(DIA, sales((10, 11)), WriteMode.APPEND)
+    with pytest.raises(ContractError, match="duplicada"):
+        write(DIA, pl.concat([sales((5,)), sales((5,))]))
+    assert saved(DIA)["id_cliente"].to_list() == [7, 8, 9, 10]  # nada mudou
+    assert [p.partition for p in Venda(DIA).table_partitions(client)] == ["2026-12-18", "2026-12-19"]
 
 
 def test_spark_and_delta_rs_read_each_other(spark, lake):
@@ -161,7 +202,7 @@ def test_unity_catalog(spark, name, tmp_path):
     """A tabela nasce no catálogo com as descrições, e o engine Spark a lê sem passar pelo driver."""
     store = unity_store(name, spark, tmp_path)
     Venda = store.entity(columns=Descrita)
-    frame = pd.DataFrame({"id_cliente": [1, 2], "cpf": CPFS[:2], "hora": [datetime(2026, 12, 18, 9)] * 2})
+    frame = pl.DataFrame({"id_cliente": [1, 2], "cpf": CPFS[:2], "hora": [datetime(2026, 12, 18, 9)] * 2})
     Venda(DIA).write_data_by_date(frame, store.client, MASK)
     table = f"spark_catalog.{store.schema}.venda_cliente"
     notes = {f.name: f.metadata.get("comment") for f in spark.table(table).schema.fields}

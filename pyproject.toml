@@ -27,7 +27,8 @@ classifiers = [
 keywords = ["code-generation", "data-engineering", "python", "cli"]
 dependencies = [
     "build>=1.0.0",  # Usado por `daedaluspy build-wheel`
-    "pandas>=1.5",  # Base da lib gerada (create-data calcula o caminho com ela; check e run importam a lib)
+    "polars>=1.30",  # Base da lib gerada (create-data calcula o caminho com ela; check e run importam a lib)
+    "pandas>=1.5",  # Engine.PANDAS, Excel e as tabelas que o CLI mostra
     "pyarrow>=14.0.1",  # Parquet da camada clear e model
 ]
 

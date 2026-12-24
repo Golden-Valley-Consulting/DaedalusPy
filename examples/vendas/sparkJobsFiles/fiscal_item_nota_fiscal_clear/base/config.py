@@ -1,4 +1,4 @@
-# daedaluspy-template: base/config.py v2.2.0 sha256:28d5a68b2fbdfb32
+# daedaluspy-template: base/config.py v2.2.0 sha256:fd256c62cec122dd
 """
 O que o config.py do pipeline declara: ``PipelineConfig``, ``Engine``, ``Source``, ``Target``, ``Window`` e
 ``WriteMode``.
@@ -29,13 +29,14 @@ from typing import (
     cast,
 )
 
-import pandas as pd
+import polars as pl
 
 from corp_data.config.config import ConfigError
 from corp_data.data.base import (
     BaseEntity,
     DataLayerOptions,
     LocalContainer,
+    SparkWriter,
     StorageError,
     StorageNotFound,
 )
@@ -43,6 +44,8 @@ from corp_data.data.base.columns import (
     ContractError,
     declared_identifiers,
 )
+from corp_data.data.base.entity import key_texts
+from corp_data.data.base.handlers import ParquetParts
 from corp_data.data.base.save_by import (
     SaveByDatetime,
     SaveByDatetimeLegacy,
@@ -57,6 +60,14 @@ from corp_data.governance.masks import (
     apply_masks,
     hide_source_names,
     shown_entity_path,
+)
+from corp_data.tools.frames import (
+    concat_frames,
+    frame_attrs,
+    is_frame,
+    series_of,
+    to_polars,
+    with_attrs,
 )
 from corp_data.tools.logger.core import Logger
 from corp_data.tools.logger.redact import (
@@ -99,6 +110,9 @@ def utc_timestamp(moment: Optional[datetime] = None) -> str:
 
 
 class Engine(Enum):
+    """Em que biblioteca os steps escrevem: ``POLARS`` (padrão), ``PANDAS`` ou ``SPARK``."""
+
+    POLARS = "polars"
     PANDAS = "pandas"
     SPARK = "spark"
 
@@ -212,7 +226,7 @@ def is_source_file(entity: Any) -> bool:
 
 
 def file_label(entity: BaseEntity, path: str, names: Optional[SourceNamer]) -> str:
-    """O valor de ``_arquivo`` de um arquivo de entidade ``SaveByFile`` lido inteiro, igual no pandas e no Spark."""
+    """O valor de ``_arquivo`` de um arquivo de entidade ``SaveByFile`` lido inteiro, igual em todo motor."""
     name = str(path).rsplit("/", 1)[-1]
     if is_source_file(entity):
         if names is None:
@@ -237,10 +251,8 @@ def _read_file_with_name(
         raise  # Source._read_or_missing: "dado não encontrado em <caminho sem o nome>", sem o texto do SDK
     except Exception as exc:
         raise_read_failure(exc, entity, path, label)
-    if isinstance(df, pd.DataFrame):
-        attrs = dict(df.attrs)
-        df = df.assign(_arquivo=label)
-        df.attrs = attrs
+    if isinstance(df, pl.DataFrame):
+        df = with_attrs(df.with_columns(pl.lit(label).alias("_arquivo")), frame_attrs(df))
     return df
 
 
@@ -324,9 +336,9 @@ def _call_with_date(func: Callable[..., Any], date_reference: date) -> Any:
     return func()
 
 
-def _records_to_frame(result: Any) -> pd.DataFrame:
-    if isinstance(result, pd.DataFrame):
-        return result
+def _records_to_frame(result: Any) -> pl.DataFrame:
+    if is_frame(result):
+        return to_polars(result)
     if is_dataclass(result) and not isinstance(result, type):
         result = [result]
     if isinstance(result, dict):
@@ -335,7 +347,8 @@ def _records_to_frame(result: Any) -> pd.DataFrame:
         rows = [asdict(item) if is_dataclass(item) and not isinstance(item, type) else item for item in result]
         if any(not isinstance(row, dict) for row in rows):
             raise PipelineError("O serviço deve devolver DataFrame, dataclasses ou dicionários.")
-        return pd.DataFrame(rows)
+        names = list(dict.fromkeys(name for row in rows for name in row))
+        return pl.DataFrame([series_of(name, [row.get(name) for row in rows]) for name in names])
     expected = "esperado DataFrame, dataclasses ou dicionários."
     raise PipelineError(f"O serviço devolveu {type(result).__name__}; {expected}")
 
@@ -502,23 +515,22 @@ class Source(_EntityAtDate):
         return info
 
     # --- leitura -------------------------------------------------------------
-    def _select(self, df: pd.DataFrame) -> pd.DataFrame:
+    def _select(self, df: pl.DataFrame) -> pl.DataFrame:
         if not self.columns:
             return df
         missing = [c for c in self.columns if c not in df.columns]
         if missing:
             raise PipelineError(f"Fonte {self.label}: colunas pedidas não existem no dado: {', '.join(missing)}.")
-        out = df[list(self.columns)]
-        out.attrs = dict(df.attrs)
-        return out
+        return with_attrs(df.select(self.columns), frame_attrs(df))  # type: ignore[no-any-return]
 
-    def _empty(self) -> pd.DataFrame:
+    def _empty(self) -> pl.DataFrame:
         names = list(self.columns) or (self.entity.column_names() if self.entity is not None else [])
-        return pd.DataFrame({name: pd.Series(dtype=object) for name in names})
+        types = self.entity.sample().schema() if self.entity is not None else {}
+        return pl.DataFrame(schema={name: types.get(name, pl.String) for name in names})
 
     def read(
         self, date_reference: date, client: Any, mask_key: Optional[MaskKey], names: Optional[SourceNamer] = None
-    ) -> pd.DataFrame:
+    ) -> pl.DataFrame:
         """Lê a fonte para a data do run pela entidade ou pelo serviço da lib, com a chave da máscara."""
         if self.kind == "service":
             if self.service_method is None:
@@ -530,14 +542,11 @@ class Source(_EntityAtDate):
         frames = self._read_entity(date_reference, client, mask_key, names)
         if not frames:
             return self._empty()
-        frame = frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
-        if len(frames) > 1:
-            frame.attrs = dict(frames[0].attrs)
-        return self._select(frame)
+        return self._select(concat_frames(frames))
 
     def _read_entity(
         self, date_reference: date, client: Any, mask_key: Optional[MaskKey], names: Optional[SourceNamer] = None
-    ) -> List[pd.DataFrame]:
+    ) -> List[pl.DataFrame]:
         sample = self.entity_for(date_reference)
         if sample.is_legacy:
             raise PipelineError(f"{self.label} não declara save_by; declare o layout para usar no pipeline.")
@@ -575,7 +584,7 @@ class Source(_EntityAtDate):
 
     def _read_or_missing(
         self, attempts: List[Tuple[str, Callable[[], Any]]], sample: BaseEntity, client: Any
-    ) -> List[pd.DataFrame]:
+    ) -> List[pl.DataFrame]:
         """Cada tentativa é (caminho para mostrar, leitura): o arquivo de origem do raw vem sem o nome (AUD-45)."""
         frames, missing = [], []
         for shown, reader in attempts:
@@ -639,7 +648,8 @@ class Source(_EntityAtDate):
             rf"^(\d{{1,2}})\.(\d{{1,2}}){name}\.{ext}$" if legacy else rf"^(\d{{2}})\.(\d{{2}})_{name}\.{ext}$"
         )
         attempts: List[Tuple[str, Callable[[], Any]]] = []
-        for path in entity.storage_provider.list_paths(folder, client):
+        paths = {ParquetParts.owner(path) for path in entity.storage_provider.list_paths(folder, client)}
+        for path in sorted(paths):  # a partição que o Spark gravou em partes conta uma vez
             match = pattern.match(path.rsplit("/", 1)[-1])
             if match:
                 moment = datetime.combine(day, datetime.min.time()).replace(
@@ -677,13 +687,18 @@ class Target(_EntityAtDate):
 
     def write(
         self,
-        df: pd.DataFrame,
+        df: Any,
         date_reference: DateLike,
         client: Any,
         mask_key: Optional[MaskKey],
         file_name: Optional[str] = None,
+        spark: Optional[SparkWriter] = None,
     ) -> Tuple[BaseEntity, str]:
-        """Grava pelo ``write_data_by_*`` do ``save_by`` da entidade, com a chave da máscara que o config recebeu."""
+        """
+        Grava pelo ``write_data_by_*`` do ``save_by`` da entidade, com a chave da máscara que o config recebeu.
+
+        Com ``spark``, ``df`` é um DataFrame do Spark e cada nó grava a sua parte.
+        """
         entity = self.entity_for(date_reference)
         if entity.is_legacy:
             raise PipelineError(f"{self.entity.__name__} não declara save_by; declare o layout para usar como alvo.")
@@ -692,34 +707,33 @@ class Target(_EntityAtDate):
             if file_name is None:
                 raise PipelineError(f"{self.entity.__name__} grava por arquivo: o alvo precisa do nome do arquivo.")
             path = entity.path_by_file(file_name)
-            writer: Callable[[pd.DataFrame], str] = lambda data: entity.write_data_by_file(  # noqa: E731
+            writer: Callable[[pl.DataFrame], str] = lambda data: entity.write_data_by_file(  # noqa: E731
                 data, file_name, client, mask_key
             )
         else:
             suffix = layout.method_suffix
             path = getattr(entity, f"path_by_{suffix}")()
             writer = lambda data: getattr(entity, f"write_data_by_{suffix}")(data, client, mask_key)  # noqa: E731
+        if self.mode is WriteMode.MERGE and not entity.primary_key:
+            if entity.is_table or entity.path_exists(path, client):
+                raise PipelineError(f"WriteMode.MERGE pede primary_key em {entity.name}.")
+        if spark is not None:
+            table_mode = "overwrite" if self.mode is WriteMode.OVERWRITE_PARTITION else self.mode.value
+            return entity, spark.write(entity, df, path, client, mask_key, table_mode)
         if self.mode in (WriteMode.APPEND, WriteMode.MERGE):
             if entity.is_table:  # a tabela troca ou acrescenta as linhas numa transação, sem reler a parte
-                if self.mode is WriteMode.MERGE and not entity.primary_key:
-                    raise PipelineError(f"WriteMode.MERGE pede primary_key em {entity.name}.")
                 return entity, entity._write(df, path, client, mask_key, table_mode=self.mode.value)
             # o arquivo atual é lido sem máscara só dentro da gravação; daqui volta só o caminho
             return entity, entity._write_combined(df, path, client, partial(self._combine, entity), writer)
         return entity, writer(df)
 
-    def _combine(self, entity: BaseEntity, existing: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
-        attrs = dict(new.attrs)
+    def _combine(self, entity: BaseEntity, existing: pl.DataFrame, new: pl.DataFrame) -> pl.DataFrame:
         if self.mode is WriteMode.MERGE:
             keys = [str(k) for k in entity.primary_key]
-            if not keys:
-                raise PipelineError(f"WriteMode.MERGE pede primary_key em {entity.name}.")
-            incoming = new[keys].astype(str).apply(tuple, axis=1)
-            current = existing[keys].astype(str).apply(tuple, axis=1)
-            existing = existing[~current.isin(set(incoming))]
-        combined = pd.concat([existing, new], ignore_index=True)
-        combined.attrs = attrs
-        return combined
+            position = "__daedalus_posicao__"
+            current = key_texts(existing, keys).with_row_index(position)
+            existing = existing[current.join(key_texts(new, keys), on=keys, how="anti")[position].sort()]
+        return with_attrs(concat_frames([existing, new]), frame_attrs(new))  # type: ignore[no-any-return]
 
 
 def _checked_name(label: str, name: Any) -> str:
@@ -744,7 +758,7 @@ class PipelineConfig:
         success_message: str,
         error_message: str,
         tags: Sequence[str] = (),
-        engine: Engine = Engine.PANDAS,
+        engine: Engine = Engine.POLARS,
         mask_key: Optional[MaskKey] = None,
         spark_session: Any = None,
     ) -> None:
@@ -791,7 +805,7 @@ class PipelineConfig:
         if not isinstance(self.tags, tuple) or any(not isinstance(t, str) for t in self.tags):
             raise PipelineConfigError(f"{label}: tags deve ser uma tupla de textos.")
         if not isinstance(self.engine, Engine):
-            raise PipelineConfigError(f"{label}: engine deve ser Engine.PANDAS ou Engine.SPARK.")
+            raise PipelineConfigError(f"{label}: engine deve ser Engine.POLARS, Engine.PANDAS ou Engine.SPARK.")
         if self.logger is None:
             raise PipelineConfigError(
                 f"{label}: logger=None. Onde: {label}.__init__. Como corrigir: receba o logger no __init__ e passe "

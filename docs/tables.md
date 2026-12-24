@@ -231,8 +231,8 @@ O jeito mais seguro é deixar a lib criar a tabela no banco de desenvolvimento e
 [arquivo a arquivo](file_by_file.md) precisa de uma fonte ou de um alvo no lake.
 
 **Spark.** Lê e grava Delta quando a sessão tem o Delta Lake, que o Databricks, o Synapse e o Fabric já
-trazem. Com `UnityCatalogConfig.from_spark`, ele lê a tabela do Unity Catalog direto. As outras tabelas são lidas
-no driver e viram DataFrame do Spark.
+trazem, e cada nó grava a sua parte. Com `UnityCatalogConfig.from_spark`, ele lê e grava a tabela do Unity Catalog direto.
+As outras tabelas são lidas e gravadas pelo driver. Veja [Gravação direta dos nós](clouds.md#gravação-direta-dos-nós).
 
 ## Limites
 
@@ -246,7 +246,7 @@ no driver e viram DataFrame do Spark.
   do item. A lib avisa a cada vez.
 - O Synapse guarda texto de até 4.000 caracteres por coluna e o Fabric de até 8.000 bytes. Texto maior é recusado, nunca
   cortado.
-- A carga passa pela máquina que roda o step. No Redshift, no Synapse e no Fabric ela vai por `INSERT`, em lotes: serve para
+- A carga passa pela máquina que roda o step, menos em Delta e no Unity Catalog com Spark. No Redshift, no Synapse e no Fabric ela vai por `INSERT`, em lotes: serve para
   milhares de linhas, não para dezenas de milhões.
 - Duas gravações ao mesmo tempo na mesma parte: o Redshift faz a segunda esperar, e o Delta, o Iceberg e o BigQuery podem
   recusar uma delas. No Snowflake, no Synapse e no Fabric, não rode o mesmo dia duas vezes em paralelo.

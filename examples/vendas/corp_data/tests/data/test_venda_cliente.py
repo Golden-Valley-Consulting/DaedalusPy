@@ -12,5 +12,5 @@ def test_caminho_date():
 def test_fake_respeita_o_contrato():
     # fake() respeita tipos e regras de coluna; o @check liquido_nao_passa_bruto pede o líquido coerente.
     df = VendaCliente.fake(rows=20, seed=1)
-    df["valor_liquido"] = df["valor_bruto"] - df["desconto"]
+    df = df.with_columns(valor_liquido=df["valor_bruto"] - df["desconto"])
     VendaCliente(date_reference=datetime(2026, 12, 18)).validate(df).raise_for_errors()

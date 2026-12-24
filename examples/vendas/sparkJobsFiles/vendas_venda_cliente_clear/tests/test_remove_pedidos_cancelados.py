@@ -7,7 +7,7 @@ from ..steps import RemovePedidosCancelados
 
 def test_remove_pedidos_cancelados():
     venda = VendaCliente.fake(rows=20, seed=1)
-    venda.loc[:4, "status"] = "cancelado"
+    venda[list(range(5)), "status"] = "cancelado"
     data = PipelineData.for_test(target=venda)
     result = RemovePedidosCancelados().run(data)
     assert result.success

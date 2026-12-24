@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from daedaluspy.project.discovery import purge_modules
+from tests.frame_helpers import put
 from tests.governance_helpers import govern_model, govern_shop
 
 MASK_KEY = "chave-de-teste-com-mais-de-16"
@@ -56,13 +57,13 @@ def shop(temp_workspace, cli_runner):
     assert "        # Faça uma coisa só e devolva o alvo atualizado.\n        return data.target" in steps.read_text(encoding="utf-8")
     steps.write_text(steps.read_text(encoding="utf-8").replace(
         "        # Faça uma coisa só e devolva o alvo atualizado.\n        return data.target",
-        '        clientes = data.read(self.clientes).rename(columns={"id_cliente": "cliente_id", "nome": "nome_cliente"})\n'
-        '        return data.target.merge(clientes, on="cliente_id", how="left")',
+        '        clientes = data.read(self.clientes).rename({"id_cliente": "cliente_id", "nome": "nome_cliente"})\n'
+        '        return data.target.join(clientes, on="cliente_id", how="left")',
     ), encoding="utf-8")
     test = pipeline / "tests" / "test_adiciona_cliente.py"
     assert "target=Vendas.fake(rows=20, seed=1))" in test.read_text(encoding="utf-8")
     test.write_text(test.read_text(encoding="utf-8").replace(
-        "target=Vendas.fake(rows=20, seed=1))", "target=Vendas.fake(rows=20, seed=1).assign(cliente_id=1))"
+        "target=Vendas.fake(rows=20, seed=1))", "target=Vendas.fake(rows=20, seed=1).with_columns(cliente_id=1))"
     ), encoding="utf-8")
     return temp_workspace
 
@@ -133,7 +134,7 @@ def _seed_lake(root: Path, rows: int = 6):
         client, mask_key = local_lake("shop")
         day = datetime(2026, 12, 18)
         pedidos = Pedido.fake(rows=rows, seed=1)
-        pedidos["cliente_id"] = (pedidos.index % 3) + 1
+        pedidos = put(pedidos, cliente_id=[n % 3 + 1 for n in range(rows)])
         Pedido(day).write_data_by_date(pedidos, client, mask_key)
         Cliente(day).write_data_by_date(Cliente.fake(rows=3, seed=2), client, mask_key)
     finally:
@@ -162,6 +163,6 @@ def shop_model(shop, cli_runner):
                     "--sources", "vendas=Vendas:clear", "--output", "jobs"]))
     steps = shop / "jobs" / "loja_receita_model" / "steps.py"
     steps.write_text(steps.read_text(encoding="utf-8").replace(
-        '        return data.read(self.vendas)', '        return data.read(self.vendas)[["id_pedido", "valor"]]'), encoding="utf-8")
+        '        return data.read(self.vendas)', '        return data.read(self.vendas).select("id_pedido", "valor")'), encoding="utf-8")
     govern_model(shop / "shop", "receita")
     return shop

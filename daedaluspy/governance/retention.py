@@ -41,6 +41,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from daedaluspy.governance.lake import Partition, control_path, is_table, list_partitions, stores_files
 from daedaluspy.governance.project import LibGovernance
+from daedaluspy.lib_template.data.base.handlers import ParquetParts
 from daedaluspy.lib_template.governance.masks import (
     MASKED_ATTR,
     REDACTED,
@@ -48,6 +49,7 @@ from daedaluspy.lib_template.governance.masks import (
     attrs_from_parquet,
     shown_entity_path,
 )
+from daedaluspy.lib_template.tools.frames import is_frame, to_pandas
 from daedaluspy.lib_template.tools.logger.redact import scrub_text, shown_path
 from daedaluspy.lib_template.tools.text import plural
 
@@ -245,7 +247,8 @@ def _read_frame(entity: Any, raw: bytes) -> Any:
         import pandas as pd
 
         return pd.read_csv(BytesIO(raw), dtype=str, keep_default_na=False, na_values=[""])
-    return handler.read_data(BytesIO(raw), dtypes=None)
+    frame = handler.read_data(BytesIO(raw), dtypes=None)
+    return to_pandas(frame) if is_frame(frame) else frame
 
 
 def _csv_header(raw: bytes) -> List[str]:
@@ -293,7 +296,10 @@ def _serialize(entity: Any, frame: Any, header: Optional[List[str]] = None) -> b
     extension = entity.file_handler.extension
     try:
         schema = entity._arrow_schema(frame) if extension == "parquet" else None
-        entity.file_handler.write_data(frame, buffer, schema=schema)
+        if _is_csv(entity):  # texto como veio, com o cabeçalho original (o nome repetido também)
+            frame.to_csv(buffer, index=False)
+        else:
+            entity.file_handler.write_data(frame, buffer, schema=schema)
     except (TypeError, ValueError) as exc:  # ArrowTypeError, ArrowInvalid: nunca grava pela metade nem finge
         raise RetentionError(
             f"a partição reescrita não pôde ser gravada em {extension} ({type(exc).__name__}): uma coluna ficou com "
@@ -312,7 +318,7 @@ def _serialize(entity: Any, frame: Any, header: Optional[List[str]] = None) -> b
 def _load(entity: Any, client: Any, path: str) -> Tuple[Any, bytes]:
     """A partição sem máscara e os bytes do arquivo (vazio na tabela, que não tem arquivo para regravar)."""
     if is_table(entity):
-        return entity._load(path, client), b""
+        return to_pandas(entity._load(path, client)), b""
     raw = entity.storage_provider.get_data_buffer(path, client).getvalue()
     return _read_frame(entity, raw), raw
 
@@ -329,6 +335,10 @@ def delete_path(entity: Any, client: Any, path: str) -> None:
     """Apaga um arquivo (``StorageProvider.delete``) ou a parte de uma tabela."""
     if is_table(entity):
         entity._delete_table_part(path, client)
+        return
+    parts = ParquetParts(entity.storage_provider, client, ParquetParts.owner(path))
+    if parts.path != path:  # uma parte que o Spark gravou: sai também da lista de partes
+        parts.delete(path)
         return
     entity.storage_provider.delete(path, client)
 

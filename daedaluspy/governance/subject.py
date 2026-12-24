@@ -31,11 +31,12 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-import pandas as pd
+import polars as pl
 
 from daedaluspy.governance.lake import list_partitions
 from daedaluspy.governance.project import LibGovernance
 from daedaluspy.lib_template.governance.masks import EMAIL_PATTERN, cpf_digits_valid, shown_entity_path
+from daedaluspy.lib_template.tools.frames import to_pandas
 
 CPF = "cpf"
 EMAIL = "email"
@@ -92,11 +93,11 @@ def identifier_type(identifier: str) -> Optional[str]:
 
 def declared_kinds(entities: Sequence[Any], identifier: str) -> Set[str]:
     """Os tipos de ``rules.identifier`` das entidades em que este identificador vale."""
-    text = pd.Series([str(identifier).strip()])
+    text = pl.Series([str(identifier).strip()])
     return {
         str(rule.params[0])
         for entity in entities for column in entity.columns() for rule in getattr(column, "rules", ()) or ()
-        if getattr(rule, "kind", None) == IDENTIFIER and not bool(rule.failing(text).iloc[0])
+        if getattr(rule, "kind", None) == IDENTIFIER and not bool(rule.failing(text)[0])
     }
 
 
@@ -267,7 +268,7 @@ class SubjectSearch:
         for partition in partitions:
             shown = shown_entity_path(entity, partition.path)  # arquivo de origem: o nome sai como token
             try:
-                frame = entity._read(partition.path, client, self.mask_key)  # leitura pela lib: sempre mascarada
+                frame = to_pandas(entity._read(partition.path, client, self.mask_key))  # leitura pela lib: sempre mascarada
             except Exception as exc:  # partição ilegível: busca incompleta, nunca "não encontrado"
                 report.incomplete.append((shown, f"não consegui ler ({type(exc).__name__})"))
                 continue

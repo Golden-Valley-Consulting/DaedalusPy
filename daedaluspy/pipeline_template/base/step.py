@@ -24,7 +24,7 @@ from typing import (
     Union,
 )
 
-import pandas as pd
+import polars as pl
 
 from daedaluspy.lib_template.data.base.columns import (
     ContractError,
@@ -34,6 +34,7 @@ from daedaluspy.lib_template.governance.masks import (
     redact_personal,
     sample_shown_columns,
 )
+from daedaluspy.lib_template.tools.frames import is_frame, is_pandas, to_polars
 from daedaluspy.lib_template.tools.logger.redact import (
     Identifier,
     scrub_text,
@@ -225,7 +226,7 @@ class ProcessStep(ABC):
         try:
             output = self.execute(data.for_step(self))
             if not engine.is_frame(output):
-                raise _return_error(self, output)
+                raise _return_error(self, output, engine.name)
         except Exception as exc:
             result = StepResult(
                 step=self.name,
@@ -277,9 +278,16 @@ def _code_location(exc: BaseException, step: Optional[type]) -> str:
     return f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
 
 
-def _return_error(step: ProcessStep, output: Any) -> StepReturnError:
+def _return_error(step: ProcessStep, output: Any, engine: str) -> StepReturnError:
     """O ``execute`` sem ``return`` (ou com outro objeto): a mensagem é da lib e aponta o step, não a base."""
-    hint = " (faltou o return?)" if output is None else ""
+    hint = ""
+    if output is None:
+        hint = " (faltou o return?)"
+    elif isinstance(output, pl.LazyFrame):
+        hint = " (faltou o .collect()?)"
+    if is_frame(output):  # o DataFrame é de outra biblioteca
+        other = "PANDAS" if is_pandas(output) else "POLARS"
+        hint = f" do {other.lower()}, e o motor do config é {engine} (use engine=Engine.{other} ou mude o step)"
     execute = inspect.unwrap(type(step).execute)
     try:
         file, line = inspect.getsourcefile(execute), inspect.getsourcelines(execute)[1]
@@ -305,7 +313,7 @@ def _step_hint(exc: BaseException, step: ProcessStep, data: PipelineData) -> str
             '\n  dica: a coluna é Decimal e a conta usa float; escreva o número como Decimal("0.9"), não 0.9 '
             "(from decimal import Decimal)"
         )
-    if not isinstance(exc, KeyError) or isinstance(exc, PipelineError):
+    if not isinstance(exc, (KeyError, pl.exceptions.ColumnNotFoundError)) or isinstance(exc, PipelineError):
         return ""
     lines = []
     entities = (data.contract, *data.source_entities, *(s.entity for s in step.sources))
@@ -348,12 +356,13 @@ def _describe_error(
     if isinstance(exc, DataCheckFailed):
         text = exc.message
         sample = exc.sample
-        if isinstance(sample, pd.DataFrame) and not sample.empty:
+        if is_frame(sample) and len(sample):
+            sample = to_polars(sample)
             shown: Set[str] = set()  # sem contrato, nenhum valor sai
             if contract is not None:
                 sample = redact_personal(sample, contract)  # avisa a coluna fora do contrato
                 shown = sample_shown_columns(contract)
-            row = sample.head(1).iloc[0]
+            row = sample.row(0, named=True)
             text += "\n  amostra: " + " ".join(f"{k}={v if k in shown else REDACTED}" for k, v in row.items())
         return scrub_text(text, identifiers)
     # A mensagem da exceção vai para o run_results.json, o terminal e o controle no lake:
