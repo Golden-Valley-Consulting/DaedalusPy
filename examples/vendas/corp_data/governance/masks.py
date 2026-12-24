@@ -1,4 +1,4 @@
-# daedaluspy-template: governance/masks.py v2.2.0 sha256:2c4abdebc79a8101
+# daedaluspy-template: governance/masks.py v2.2.0 sha256:3b5f19ee0c6e5704
 """
 Máscara de dado pessoal aplicada em toda leitura pela lib.
 
@@ -210,7 +210,7 @@ def _checked(raw: Any, where: str) -> bytes:
         )
     if len(set(key.strip())) < MIN_KEY_SYMBOLS:
         raise _missing(
-            f"Chave de máscara fraca (com poucos caracteres diferentes): quem a adivinha desfaz os tokens", where,
+            "Chave de máscara fraca (com poucos caracteres diferentes): quem a adivinha desfaz os tokens", where,
             f"gere uma chave aleatória com pelo menos {MIN_KEY_LENGTH} caracteres (ex.: 32 bytes em base64)",
         )
     register_secret(key)  # a chave some de qualquer log ou mensagem de erro limpa pela lib
