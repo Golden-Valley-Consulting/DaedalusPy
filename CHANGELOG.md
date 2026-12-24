@@ -52,6 +52,10 @@ configs, `engine="pandas"` nos `@check` e nos testes, e põe o `polars` nos `req
 - OneLake aceita workspace e lakehouse por GUID. Managed identity com client id funciona no SQL Server, no Synapse e no Fabric.
 
 ### Adicionado
+- **Linhagem no padrão OpenLineage.** Cada run avisa o início e o fim a um catálogo (DataHub, OpenMetadata, Marquez), com
+  as fontes, o alvo, as colunas, a marca de dado pessoal, os donos e as linhas. No CLI, defina `OPENLINEAGE_URL` e
+  `OPENLINEAGE_NAMESPACE`; no notebook, passe `lineage=Lineage(...)` ao config. Sem isso, nada é enviado. Catálogo fora do
+  ar vira aviso e não derruba o run. Veja `docs/lineage.md`.
 - **`daedaluspy audit cloud`**: confere a nuvem inteira contra o código (containers, tabelas, catálogo e cada valor pessoal)
   e diz, por entidade, se está conforme. `--publish` guarda o resultado no container. Veja `docs/governance.md`.
 - **Tabela no catálogo de cada plataforma.** `create-data --cloud unity` (Databricks), `snowflake_db`, `bigquery`,

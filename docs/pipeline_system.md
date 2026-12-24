@@ -46,7 +46,14 @@ fonte é um objeto num atributo do config.
 class VendaClienteConfig(PipelineConfig):
     """Monta VendaCliente (clear) a partir dos pedidos, dos clientes e das regiões do ERP."""
 
-    def __init__(self, lake: Any, meuerp: MeuerpService, mask_key: Optional[MaskKey], logger: Logger) -> None:
+    def __init__(
+        self,
+        lake: Any,
+        meuerp: MeuerpService,
+        mask_key: Optional[MaskKey],
+        logger: Logger,
+        lineage: Optional[Lineage] = None,
+    ) -> None:
         super().__init__(
             name="vendas_venda_cliente_clear",
             tags=("vendas", "clear"),
@@ -55,6 +62,7 @@ class VendaClienteConfig(PipelineConfig):
             success_message="Success: Processamento de VendaCliente no vendas.",
             error_message="Error: Processamento de VendaCliente no vendas.",
             mask_key=mask_key,
+            lineage=lineage,
         )
         self.pedidos = Source(PedidoVenda, client=lake)
         self.clientes = Source(Cliente, client=lake)
@@ -78,6 +86,8 @@ class VendaClienteConfig(PipelineConfig):
 - `logger` é o `Logger` da lib (`tools/logger/`): no fim de cada run ele recebe o resultado,
   com `success_message` ou `error_message` e o `invocation_id` do run como `correlation_id`.
   Log que não chega ao destino é `LogNotDelivered` (saída 1).
+- `lineage` é opcional: com o `Lineage` da lib, cada run avisa o início e o fim a um catálogo, no
+  padrão OpenLineage. Veja [Linhagem](lineage.md).
 - O config é validado no `__init__`: nome fora de `<sistema>_<dado>_<camada>`, fonte sem
   entidade, alvo ausente ou modo inválido levantam `PipelineConfigError` na hora.
 

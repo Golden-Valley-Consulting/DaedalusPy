@@ -3,6 +3,7 @@ from typing import Any, Optional
 
 ${entity_imports}
 from ${lib}.governance.masks import MaskKey
+from ${lib}.tools.lineage import Lineage
 from ${lib}.tools.logger import Logger
 
 from .base import ${pipeline_imports}
@@ -11,12 +12,19 @@ from .base import ${pipeline_imports}
 class ${prefix}Config(PipelineConfig):
     """${description}"""
 
-    def __init__(self, ${client_params}, mask_key: Optional[MaskKey], logger: Logger) -> None:
+    def __init__(
+        self,
+        ${client_params},
+        mask_key: Optional[MaskKey],
+        logger: Logger,
+        lineage: Optional[Lineage] = None,
+    ) -> None:
         """
         Args:
 ${client_docs}
             mask_key: chave da máscara do dado pessoal: MaskConfig(env_source=EnvSource...).mask_key().
             logger: Logger da lib com os destinos do run (storage em todo run, e-mail só em erro).
+            lineage: Lineage da lib com o catálogo que recebe a linhagem do run (OpenLineage); sem ele, nada é enviado.
         """
         super().__init__(
             name="${name}",
@@ -26,6 +34,7 @@ ${client_docs}
             success_message="Success: Processamento de ${target_class} no ${system}.",
             error_message="Error: Processamento de ${target_class} no ${system}.",
             mask_key=mask_key,
+            lineage=lineage,
         )
 ${sources_block}
         self.target = Target(${target_class}, client=${target_client}, mode=WriteMode.${target_mode})

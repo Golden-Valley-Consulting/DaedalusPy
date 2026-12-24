@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/warehouses.py v2.2.0 sha256:3e7c60e92e496be9
+# daedaluspy-template: data/base/warehouses.py v2.2.0 sha256:af2d083cc4aa72ff
 """
 Tabelas registradas no catálogo de cada plataforma: Databricks (Unity Catalog), Snowflake, BigQuery, Redshift,
 Glue (Iceberg), Synapse e Fabric. O dev declara o provedor na entidade; o resto é igual às outras tabelas.
@@ -21,7 +21,7 @@ from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Sequ
 import polars as pl
 
 from ...tools.frames import rows_frame
-from .storage import StorageError
+from .storage import DatasetAddress, StorageError
 from .tables import (
     WRITTEN_AT,
     CatalogWarning,
@@ -895,6 +895,16 @@ class WarehouseProvider(_TableStoreProvider):
             super()._check_native_client(client)
         self._check_container_name(name)
 
+    def _address(self, path: str, client: Any) -> DatasetAddress:
+        if _is_local(client):
+            return DatasetAddress("file", f"{client.url.database}/{path}")
+        fold = self.warehouse()._fold if issubclass(self.warehouse, WarehouseHandler) else str
+        return DatasetAddress(self._namespace(client), fold(path))
+
+    def _namespace(self, client: Any) -> str:
+        """O servidor da plataforma, no padrão de nomes do OpenLineage."""
+        return self.provider_name
+
     def _client_container(self, client: Any) -> Optional[str]:
         """O banco (ou catálogo, ou projeto) do cliente; ``None`` quando ele não é desta plataforma."""
         if getattr(getattr(client, "dialect", None), "name", None) != self.dialect:
@@ -926,6 +936,11 @@ class UnityCatalogStorageProvider(WarehouseProvider):
             return None
         return str(client.url.query.get("catalog") or "")
 
+    def _namespace(self, client: Any) -> str:
+        by_spark = isinstance(client, SparkCatalog)
+        host = client.spark.conf.get("spark.databricks.workspaceUrl", None) if by_spark else client.url.host
+        return f"unitycatalog://{host}" if host else "unitycatalog"
+
     def _check_access_native(self, client: Any) -> None:
         if isinstance(client, SparkCatalog):
             client.spark.sql("SELECT 1").collect()
@@ -956,6 +971,9 @@ class SnowflakeStorageProvider(WarehouseProvider):
         if not hasattr(client, "cursor") or not hasattr(client, "database"):
             return None
         return str(client.database or "")
+
+    def _namespace(self, client: Any) -> str:
+        return f"snowflake://{client.account}"
 
     def _check_access_native(self, client: Any) -> None:
         cursor = client.cursor()
@@ -1007,6 +1025,12 @@ class RedshiftStorageProvider(WarehouseProvider):
     def __init__(self, database: str, schema: str, table: Optional[str] = None):
         super().__init__(database, schema, table)
 
+    def _namespace(self, client: Any) -> str:
+        host = str(client.url.host)
+        labels = host.split(".")  # <cluster>.<id>.<região>.redshift.amazonaws.com
+        place = f"{labels[0]}.{labels[2]}" if ".redshift" in host and len(labels) > 4 else host
+        return f"redshift://{place}:{client.url.port or 5439}"
+
     def _permission_hint(self) -> str:
         return (f"Dê ao usuário USAGE no schema {self.schema}, SELECT, INSERT e DELETE nas tabelas, TEMP no banco e CREATE no "
                 "schema para a lib criar a tabela. Se o schema não existe, crie-o antes, ou dê CREATE no banco.")
@@ -1023,6 +1047,19 @@ class GlueStorageProvider(IcebergStorageProvider):
 
     def __init__(self, bucket: str, database: str, table: Optional[str] = None):
         super().__init__(bucket, database, table)
+
+    def _address(self, path: str, client: Any) -> DatasetAddress:
+        api = getattr(client, "glue", None)
+        if api is None:  # o catálogo local do dev e do CI
+            return super()._address(path, client)
+        region = api.meta.region_name
+        account = client.properties.get("glue.id")
+        if not account:  # o catálogo é o da conta do job
+            import boto3
+
+            account = boto3.client("sts", region_name=region).get_caller_identity()["Account"]
+        _, database, table = path.split(".")
+        return DatasetAddress(f"arn:aws:glue:{region}:{account}", f"table/{database}/{table}")
 
     def _permission_hint(self) -> str:
         return (f"Dê ao papel do job glue:GetDatabase, glue:GetTable, glue:CreateTable e glue:UpdateTable no banco {self.schema} do "
@@ -1042,6 +1079,13 @@ class SynapseStorageProvider(WarehouseProvider):
     def __init__(self, database: str, schema: str, table: Optional[str] = None):
         super().__init__(database, schema, table)
 
+    def _address(self, path: str, client: Any) -> DatasetAddress:
+        found = super()._address(path, client)
+        return found if _is_local(client) else DatasetAddress(found.namespace, path.split(".", 1)[1])  # <schema>.<tabela>
+
+    def _namespace(self, client: Any) -> str:
+        return f"sqlserver://{client.url.host}:{client.url.port or 1433}"
+
     def _permission_hint(self) -> str:
         return (f"Dê à identidade SELECT, INSERT e DELETE no schema {self.schema}, e CREATE TABLE no banco e ALTER no schema para a "
                 "lib criar a tabela.")
@@ -1056,3 +1100,11 @@ class FabricWarehouseStorageProvider(SynapseStorageProvider):
 
     def __init__(self, warehouse: str, schema: str, table: Optional[str] = None):
         super().__init__(warehouse, schema, table)
+
+    def _address(self, path: str, client: Any) -> DatasetAddress:
+        return WarehouseProvider._address(self, path, client)
+
+    def _namespace(self, client: Any) -> str:
+        host = re.sub(r"\.z[0-9a-z]{2}\.", ".", str(client.url.host).lower())
+        port = client.url.port or 1433
+        return f"fabric-warehouse://{host}" + ("" if port == 1433 else f":{port}")

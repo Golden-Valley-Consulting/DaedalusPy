@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.2.0 sha256:2e1f6ff6b6b4c8e4
+# daedaluspy-template: data/base/entity.py v2.2.0 sha256:5ee55ae3cba70252
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -120,7 +120,7 @@ from .save_by import (
     _require_snake_case,
     _snake_name,
 )
-from .storage import LocalStorageProvider, StorageNotFound, StorageProvider, StorageUnsupported
+from .storage import DatasetAddress, LocalStorageProvider, StorageNotFound, StorageProvider, StorageUnsupported
 from .tables import (
     ICEBERG_PROVIDERS,
     LIB_TABLE_COLUMNS,
@@ -706,6 +706,10 @@ class BaseEntity:
         if self.is_table:
             return self._path(SaveByTable())
         return f"{self.data_layer.value}/{self.path_prefix}"
+
+    def address(self, storage_client: Any) -> DatasetAddress:
+        """Onde a entidade mora, sem a partição, com o nome que os catálogos usam (OpenLineage)."""
+        return self.storage_provider.address(self.partition_prefix(), storage_client)
 
     def last_partition(self, storage_client: Any = None) -> Optional["Partition"]:
         """Partição mais recente (pela data do layout ou, por sufixo, a última gravada) e quando foi gravada."""

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ${lib}.governance.masks import MaskKey
+from ${lib}.tools.lineage import Lineage
 from ${lib}.tools.logger import Logger
 
 from .base import MissingDateReference, RunResult
@@ -22,6 +23,7 @@ ${main_client_params}
     mask_key: MaskKey | None,
     logger: Logger,
     run_results_dir: str | Path | None = None,${file_param}
+    lineage: Lineage | None = None,
 ) -> RunResult:
     """
     Roda o pipeline para a data que o agendador passa (parâmetro do pipeline no Synapse ou
@@ -39,13 +41,14 @@ ${main_client_docs}
         mask_key: chave da máscara do dado pessoal: MaskConfig(env_source=EnvSource...).mask_key().
         logger: Logger da lib com os destinos do run (storage em todo run, e-mail só em erro).
         run_results_dir: pasta do run_results.json; sem ela, o resultado só volta no RunResult.${file_doc}
+        lineage: Lineage da lib com o catálogo que recebe a linhagem do run (OpenLineage); sem ele, nada é enviado.
     """
     if date_reference is None:
         raise MissingDateReference(
             ${main_example}
             "Nada foi executado."
         )
-    config = ${prefix}Config(${client_args}, mask_key=mask_key, logger=logger)
+    config = ${prefix}Config(${client_args}, mask_key=mask_key, logger=logger, lineage=lineage)
     return ${prefix}Flow(config, run_results_dir=run_results_dir).run(date_reference${file_arg})
 
 

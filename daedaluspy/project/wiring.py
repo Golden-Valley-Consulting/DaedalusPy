@@ -10,7 +10,7 @@ quem chama quando roda localmente, então ele também é quem monta:
 - para rodar (``run``, ``build``, ``backfill``), cada parâmetro recebe o cliente que as
   fontes e o alvo dele usam: o do storage da entidade (``open_client``, a configuração da
   própria lib) ou a instância do serviço da lib. O parâmetro que vira ``logger``,
-  ``mask_key`` ou ``spark_session`` do config recebe o que o ``Runtime`` monta do ambiente
+  ``mask_key``, ``spark_session`` ou ``lineage`` do config recebe o que o ``Runtime`` monta do ambiente
   (logger no lake do alvo, chave da máscara, sessão do Spark).
 
 O mesmo objeto ``Unconnected`` em mais de uma fonte diz que elas usam o mesmo parâmetro.
@@ -71,11 +71,11 @@ def parameter_uses(config: Any) -> Dict[str, List[Any]]:
     return uses
 
 
-RUNTIME_ATTRIBUTES = ("logger", "mask_key", "spark_session")
+RUNTIME_ATTRIBUTES = ("logger", "mask_key", "spark_session", "lineage")
 
 
 def parameter_roles(config: Any) -> Dict[str, str]:
-    """Parâmetro do config → o atributo do ``PipelineConfig`` que ele virou (logger, mask_key, spark_session)."""
+    """Parâmetro do config → o atributo do ``PipelineConfig`` que ele virou (logger, mask_key, spark_session, lineage)."""
     roles: Dict[str, str] = {}
     for attribute in RUNTIME_ATTRIBUTES:
         value = getattr(config, attribute, None)
@@ -104,6 +104,7 @@ def connected_config(config_class: type, open_storage: Callable[[Any], Any], run
     target = declared.target
     clients: Dict[str, Any] = {}
     wants_logger: List[str] = []
+    lineage = runtime.lineage(lib_of(target.entity))
     for name in init_parameters(config_class):
         role = roles.get(name)
         if role == "logger":
@@ -111,6 +112,9 @@ def connected_config(config_class: type, open_storage: Callable[[Any], Any], run
             continue
         if role == "mask_key":
             clients[name] = runtime.mask_key(lib_of(target.entity))
+            continue
+        if role == "lineage":
+            clients[name] = lineage
             continue
         if role == "spark_session":
             clients[name] = runtime.spark_session()
@@ -144,7 +148,13 @@ def connected_config(config_class: type, open_storage: Callable[[Any], Any], run
             logger = runtime.logger(declared.name, home.entity, lake if lake is not None else open_storage(home.entity))
         for name in wants_logger:
             clients[name] = logger
-    return config_class(**clients)
+    config = config_class(**clients)
+    if lineage is not None:  # vale também para o config de antes da 2.2, que não tem o parâmetro
+        if not hasattr(config, "lineage"):
+            raise DaedalusError(f"a base do pipeline {declared.name} é anterior à linhagem.", code="LIB_OUTDATED",
+                                fix="daedaluspy upgrade", not_done="Nada foi lido nem gravado.")
+        config.lineage = lineage
+    return config
 
 
 __all__ = [
