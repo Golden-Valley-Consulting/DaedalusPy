@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "daedaluspy"
-version = "2.1.0"
+version = "2.1.1"
 description = "Code generation toolkit for data engineering with wheel distribution support"
 readme = "README.md"
 requires-python = ">=3.10"

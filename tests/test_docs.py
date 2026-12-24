@@ -25,6 +25,7 @@ PAGES = sorted([*(ROOT / "docs").glob("*.md"), *(ROOT / name for name in READMES
 _FENCE = re.compile(r"^```(\w*)\n(.*?)^```", re.MULTILINE | re.DOTALL)
 _END = ("&&", "|", ">", ";", "&")
 _LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+_REPO_LINK = re.compile(r"^https://github\.com/Golden-Valley-Consulting/DaedalusPy/(?:blob|tree)/main/")
 _DOC_TEST = re.compile(r"(?:<!-- doc-test: (?P<kind>arquivo|diff|saída|exemplo) (?P<arg>.+?) -->\n)?"
                        r"^```(?P<lang>\w*)\n(?P<body>.*?)^```", re.MULTILINE | re.DOTALL)
 
@@ -63,13 +64,21 @@ def _commands(path):
 def test_links_and_anchors_exist(page):
     broken = []
     for link in _LINK.findall(_FENCE.sub("", page.read_text(encoding="utf-8"))):
-        if re.match(r"^[a-z]+:", link):
+        path = _REPO_LINK.sub("", link)
+        if re.match(r"^[a-z]+:", path):
             continue
-        target, _, anchor = link.partition("#")
-        file = (page.parent / target).resolve() if target else page
+        target, _, anchor = path.partition("#")
+        base = page.parent if path == link else ROOT  # o endereço completo parte da raiz do repositório
+        file = (base / target).resolve() if target else page
         if not file.exists() or (anchor and anchor not in _anchors(file)):
             broken.append(link)
     assert not broken
+
+
+def test_pypi_page_has_no_relative_link():
+    """O README.md é a página do PyPI, que não resolve caminho relativo."""
+    links = _LINK.findall(_FENCE.sub("", (ROOT / "README.md").read_text(encoding="utf-8")))
+    assert links and not [link for link in links if not link.startswith(("https://", "#"))]
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.relative_to(ROOT).as_posix())

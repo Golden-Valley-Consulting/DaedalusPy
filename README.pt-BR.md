@@ -33,8 +33,8 @@ daedaluspy --version
 
 Python 3.10 ou superior.
 
-Este guia vale para a versão 2.1. Se o `daedaluspy --version` mostrar um número menor, a 2.1 ainda
-não está no PyPI: instale pelo código, como mostra o [CONTRIBUTING.md](CONTRIBUTING.md).
+Este guia vale para a versão 2.1. Se o `daedaluspy --version` mostrar um número menor, rode
+`pip install -U daedaluspy`.
 
 ## Início rápido
 

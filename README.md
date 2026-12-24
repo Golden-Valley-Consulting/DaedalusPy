@@ -1,6 +1,6 @@
 # DaedalusPy
 
-**English** | [Português](README.pt-BR.md)
+**English** | [Português](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/README.pt-BR.md)
 
 DaedalusPy is a code generation toolkit for data engineering. It scaffolds
 **corporate data libraries** (typed entities with data contracts, governance,
@@ -22,7 +22,7 @@ default, plus `PARTIAL` and `REDACT`). There is no option to read it in the clea
 and reading an HMAC column fails when the key (`DATA_MASK_KEY`) is missing.
 The company declares the laws it follows: LGPD, GDPR, CCPA or any other.
 
-> Status: beta (2.1). See the [CHANGELOG](CHANGELOG.md).
+> Status: beta (2.1). See the [CHANGELOG](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/CHANGELOG.md).
 
 ## Installation
 
@@ -33,8 +33,8 @@ daedaluspy --version
 
 Python 3.10 or newer.
 
-This guide covers version 2.1. If `daedaluspy --version` shows an older number, 2.1 is not on
-PyPI yet: install from source, as described in [CONTRIBUTING.md](CONTRIBUTING.md).
+This guide covers version 2.1. If `daedaluspy --version` shows an older number, run
+`pip install -U daedaluspy`.
 
 ## Quick start
 
@@ -72,8 +72,8 @@ daedaluspy docs generate                                             # catalog a
 daedaluspy build-wheel corp_data                                     # package the library
 ```
 
-The [tutorial](docs/getting_started.md) (in Portuguese) goes through each step, including the business
-rule. A complete example, with 7 steps and masked personal data, lives in [`examples/vendas/`](examples/vendas/).
+The [tutorial](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/getting_started.md) (in Portuguese) goes through each step, including the business
+rule. A complete example, with 7 steps and masked personal data, lives in [`examples/vendas/`](https://github.com/Golden-Valley-Consulting/DaedalusPy/tree/main/examples/vendas).
 
 ## Commands
 
@@ -84,7 +84,7 @@ rule. A complete example, with 7 steps and masked personal data, lives in [`exam
 | `seed`, `run`, `show`, `path` | `doctor`, `upgrade` | `retention` |
 | `test` | `create-service`, `build-wheel`, `install-library` | `audit lake` |
 
-`daedaluspy --help` lists them in the same groups, and the [CLI reference](docs/cli.md) has every option.
+`daedaluspy --help` lists them in the same groups, and the [CLI reference](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/cli.md) has every option.
 Every command accepts `--json`. Exit codes: `0` ok, `1` failure, `2` usage, `3` contract or policy
 violated, `4` stale data.
 
@@ -128,20 +128,20 @@ Stamped files are updated by `daedaluspy upgrade`. Everything else is yours and 
 
 ## Documentation
 
-The guides are in Portuguese. Start at the [documentation index](docs/README.md):
+The guides are in Portuguese. Start at the [documentation index](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/README.md):
 
-- [Tutorial](docs/getting_started.md), [concepts](docs/concepts.md) and [troubleshooting](docs/troubleshooting.md)
-- [Entities and services](docs/entities_and_services.md), [pipelines](docs/pipeline_system.md) and [tests](docs/tests.md)
-- [Delta, Iceberg, SQL and T-SQL tables](docs/tables.md)
-- [Personal data](docs/personal_data.md), [privacy laws](docs/privacy_laws.md) and [governance](docs/governance.md)
-- [Clouds](docs/clouds.md), [wheels](docs/wheel_distribution.md) and [upgrading](docs/upgrade.md)
-- [CLI reference](docs/cli.md)
+- [Tutorial](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/getting_started.md), [concepts](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/concepts.md) and [troubleshooting](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/troubleshooting.md)
+- [Entities and services](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/entities_and_services.md), [pipelines](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/pipeline_system.md) and [tests](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/tests.md)
+- [Delta, Iceberg, SQL and T-SQL tables](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/tables.md)
+- [Personal data](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/personal_data.md), [privacy laws](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/privacy_laws.md) and [governance](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/governance.md)
+- [Clouds](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/clouds.md), [wheels](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/wheel_distribution.md) and [upgrading](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/upgrade.md)
+- [CLI reference](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/cli.md)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
-To report a vulnerability, follow the [security policy](SECURITY.md); do not open a public issue.
+See [CONTRIBUTING.md](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/CONTRIBUTING.md) and the [Code of Conduct](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/CODE_OF_CONDUCT.md).
+To report a vulnerability, follow the [security policy](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/SECURITY.md); do not open a public issue.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/LICENSE)
