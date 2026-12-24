@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/__init__.py v2.2.0 sha256:a809001da5e9bd2b
+# daedaluspy-template: data/base/__init__.py v2.2.0 sha256:e3ffbd7843c453da
 """
 Base das entidades da biblioteca, um arquivo por tema.
 
@@ -71,6 +71,7 @@ from .handlers import (
 from .save_by import SaveBy, SaveByDate, SaveByDatetime, SaveByDatetimeLegacy, SaveByFile, SaveBySufix, SaveByTable
 from .spark import DriverCheck, SparkWriter
 from .storage import (
+    DatasetAddress,
     LocalContainer,
     LocalStorageProvider,
     ObjectInfo,
@@ -126,6 +127,7 @@ __all__ = [
     "DataLayerOptions",
     "DatabricksStorageProvider",
     "DatabricksVolume",
+    "DatasetAddress",
     "Decimal",
     "DeltaHandler",
     "Domain",

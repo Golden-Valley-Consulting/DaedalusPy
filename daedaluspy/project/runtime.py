@@ -9,6 +9,8 @@ o CLI monta o que o notebook ou o job montaria e passa para o config:
   o config recebe ``None`` e a leitura de coluna pessoal HMAC falha fechado;
 - o logger do run: ``StorageDestination`` em ``logs/<pipeline>/``, no lake do alvo (ou da primeira fonte que
   tem lake, quando o alvo é banco ou catálogo Iceberg);
+- a linhagem (``lineage``), quando ``OPENLINEAGE_URL`` está definida, com os nomes de variável do padrão
+  OpenLineage. O token (``OPENLINEAGE_API_KEY``) vem do cofre, ou do ambiente em dev e CI;
 - a sessão do Spark, quando o config pede uma (``spark_session``).
 
 As classes vêm da própria lib do usuário (``<lib>.config.secrets``, ``<lib>.governance.masks``,
@@ -20,11 +22,13 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Mapping, Optional
 
+from daedaluspy._validation import DaedalusError
 from daedaluspy.project.discovery import importable
 
 SECRETS_PROVIDER_ENV = "SECRETS_PROVIDER"
 MASK_KEY_SECRET = "DATA_MASK_KEY"  # noqa: S105 - o nome do segredo no cofre, não o valor
 LOG_PREFIX = "logs"
+LINEAGE_TOKEN = "OPENLINEAGE_API_KEY"  # noqa: S105 - o nome do segredo, não o valor
 
 
 def lib_of(entity_class: Any) -> str:
@@ -84,6 +88,48 @@ class Runtime:
         destination = logging_module.StorageDestination(provider, client, prefix=f"{LOG_PREFIX}/{pipeline}",
                                                          filename=pipeline)
         return logging_module.Logger([destination])
+
+    def lineage(self, lib: str) -> Any:
+        """O ``Lineage`` da lib para o catálogo de ``OPENLINEAGE_URL``; sem ela, ``None`` e nada é enviado."""
+        url = self._variable("OPENLINEAGE_URL")
+        if not url or self._variable("OPENLINEAGE_DISABLED").lower() == "true":
+            return None
+        namespace = self._variable("OPENLINEAGE_NAMESPACE")
+        if not namespace:
+            raise DaedalusError("OPENLINEAGE_URL sem OPENLINEAGE_NAMESPACE.", code="LINEAGE_CONFIG",
+                                fix="defina OPENLINEAGE_NAMESPACE com o nome deste ambiente no catálogo (ex.: corp_data_prod)",
+                                not_done="Nada foi lido nem gravado.")
+        try:
+            module = self.module(lib, "tools.lineage")
+        except ModuleNotFoundError as exc:
+            if exc.name != f"{lib}.tools.lineage":
+                raise
+            raise DaedalusError(f"a lib {lib} não tem tools/lineage.py.", code="LIB_OUTDATED", fix="daedaluspy upgrade",
+                                not_done="Nada foi lido nem gravado.") from None
+        dev = self.module(lib, "config.secrets").is_dev_environment(self.environ)
+        endpoint = self._variable("OPENLINEAGE_ENDPOINT") or "api/v1/lineage"
+        try:
+            destination = module.LineageEndpoint(f"{url.rstrip('/')}/{endpoint.lstrip('/')}",
+                                                 token=self._lineage_token(lib, dev), allow_http=dev)
+        except ValueError as exc:
+            raise DaedalusError(str(exc), code="LINEAGE_CONFIG", fix="confira OPENLINEAGE_URL e OPENLINEAGE_ENDPOINT",
+                                not_done="Nada foi lido nem gravado.") from None
+        return module.Lineage(namespace, [destination])
+
+    def _variable(self, name: str) -> str:
+        return (self.environ.get(name) or "").strip()
+
+    def _lineage_token(self, lib: str, dev: bool) -> Optional[str]:
+        """O token do catálogo, ou ``None`` quando não há um (o Marquez aberto não pede)."""
+        provider = self.secrets(lib)
+        if provider is not None:
+            return provider.get_optional(LINEAGE_TOKEN)  # type: ignore[no-any-return]
+        token = self._variable(LINEAGE_TOKEN)
+        if token and not dev:
+            raise DaedalusError(f"{LINEAGE_TOKEN} no ambiente só vale em dev e CI.", code="LINEAGE_CONFIG",
+                                fix=f"guarde {LINEAGE_TOKEN} no cofre e defina SECRETS_PROVIDER",
+                                not_done="Nada foi lido nem gravado.")
+        return token or None
 
     def spark_session(self) -> Any:
         """A sessão do Spark ativa (ou uma nova, local): o config Spark recebe a sessão pronta."""

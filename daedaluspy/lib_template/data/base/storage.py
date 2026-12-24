@@ -17,7 +17,7 @@ from email.utils import parsedate_to_datetime
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple, TypeVar, Union
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 T = TypeVar("T")
 
@@ -71,6 +71,14 @@ class ObjectInfo:
             "path": self.path, "size": self.size, "etag": self.etag,
             "last_modified": self.last_modified.astimezone(timezone.utc).isoformat(),
         }
+
+
+@dataclass(frozen=True)
+class DatasetAddress:
+    """O endereço de uma entidade para os catálogos, sem a partição, no padrão de nomes do OpenLineage."""
+
+    namespace: str  # onde mora: abfss://<container>@<conta>.dfs.core.windows.net, s3://<bucket>, postgres://<host>:5432
+    name: str  # o nome lá dentro: clear/vendas/venda_cliente, ou <banco>.<schema>.<tabela>
 
 
 _SECRET_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
@@ -635,6 +643,17 @@ class StorageProvider:
         if isinstance(storage_client, StorageClient):
             return storage_client.url(path)
         return self._url_native(storage_client, self._key(path))
+
+    def address(self, path: str, storage_client: Any) -> DatasetAddress:
+        """O endereço do ``path`` para os catálogos, tirado do cliente recebido."""
+        by_spark = isinstance(storage_client, SparkFileSystem)
+        parts = urlsplit(self.spark_uri(path, storage_client) if by_spark else self.url(path, storage_client))
+        if parts.scheme == "file":
+            return DatasetAddress("file", unquote(parts.path))
+        if not parts.netloc:  # volume do Databricks e stage do Snowflake: o endereço não tem servidor
+            return DatasetAddress(f"{self.provider_name}://{self.container}", path)
+        scheme = "s3" if parts.scheme in ("s3a", "s3n") else parts.scheme
+        return DatasetAddress(f"{scheme}://{parts.netloc}", unquote(parts.path).lstrip("/"))
 
     def spark_uri(self, path: str, storage_client: Any) -> str:
         """Endereço que o Spark lê e grava (abfss://, s3a://, gs://, /Volumes/..., file://)."""

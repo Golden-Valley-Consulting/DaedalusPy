@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/tables.py v2.2.0 sha256:8ca5dce7e7dcc2aa
+# daedaluspy-template: data/base/tables.py v2.2.0 sha256:c40242cf685d873b
 """
 Tabelas: Delta, Iceberg e bancos SQL (PostgreSQL e outros, SQL Server), com o handler e o provedor de cada
 uma.
@@ -42,6 +42,7 @@ from .save_by import (
     SaveBy,
 )
 from .storage import (
+    DatasetAddress,
     SparkFileSystem,
     StorageClient,
     StorageClientError,
@@ -80,6 +81,13 @@ class _TableStoreProvider(StorageProvider):
     def url(self, path: str, storage_client: Any) -> str:
         self.validate_client(storage_client)
         return path
+
+    def address(self, path: str, storage_client: Any) -> DatasetAddress:
+        self.validate_client(storage_client)
+        return self._address(path, storage_client)
+
+    def _address(self, path: str, client: Any) -> DatasetAddress:
+        return DatasetAddress(f"{self.provider_name}://{self.container}", path)
 
     def table_handler(self, client: Any) -> Optional["TableHandler"]:
         """O handler próprio da plataforma; ``None`` usa o do ``file_handler`` da entidade."""
@@ -129,6 +137,15 @@ class SQLStorageProvider(_TableStoreProvider):
                 "bancos são SQLStorageProvider."
             )
         self._check_container_name(client.url.database)
+
+    def _address(self, path: str, client: Any) -> DatasetAddress:
+        url, dialect = client.url, str(client.dialect.name)
+        if dialect == "sqlite":
+            return DatasetAddress("file", f"{url.database}/{path}")
+        scheme, port = {"postgresql": ("postgres", 5432), "mssql": ("mssql", 1433), "mysql": ("mysql", 3306),
+                        "oracle": ("oracle", 1521)}.get(dialect, (dialect, None))
+        port = url.port or port
+        return DatasetAddress(f"{scheme}://{url.host}" + (f":{port}" if port else ""), path)
 
     def _check_access_native(self, client: Any) -> None:
         import sqlalchemy as sa
