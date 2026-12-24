@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -393,6 +394,13 @@ def _type_matches(declared: Any, arrow_type: Any) -> bool:
 _KNOWN_EXTENSIONS = frozenset({"csv", "json", "parquet", "xlsx", "zip", "xml", "pdf", "txt", "gz"})
 
 
+# O trecho sorteado de um nome que a lib ou o motor escreve: a hora e o fim do log (``_HHMMSS_<8 hex>.json``), um uuid ou
+# um hash. Os dígitos dele caem na forma de telefone ou de CPF por acaso (em 1 de cada 18 logs), e não são de ninguém.
+_RANDOM_IN_NAME = re.compile(
+    r"_\d{6}_[0-9a-f]{8}(?=\.json$)"
+    r"|(?<![0-9A-Za-z])(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{32}|[0-9a-f]{64})(?![0-9A-Za-z])")
+
+
 def _hidden(path: str) -> str:
     """
     O caminho com o nome do arquivo trocado por ``***.<extensão>`` (órfão, LAKE-12 e LAKE-13): ninguém
@@ -655,7 +663,7 @@ class LakeAudit:
             entity_of = owned.get(path)
             if path.split("/", 1)[0] == "raw":
                 continue
-            if personal_in_name(path.rsplit("/", 1)[-1]):
+            if personal_in_name(_RANDOM_IN_NAME.sub("#", path.rsplit("/", 1)[-1])):
                 report.findings.append(LakeFinding(
                     "LAKE-12", ERROR, "objeto fora do raw com dado pessoal no nome do arquivo (forma de CPF, "
                     "e-mail ou telefone)", path=_hidden(path), lib=entity_of[0] if entity_of else lib,

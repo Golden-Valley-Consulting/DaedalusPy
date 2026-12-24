@@ -37,6 +37,7 @@ configs, `engine="pandas"` nos `@check` e nos testes, e põe o `polars` nos `req
 4. Os `@check` da entidade gravada pelo Spark trazem o alvo ao driver até você declarar `each_row=True`.
 
 ### Corrigido
+- O `audit lake` não dá mais `LAKE-12` num log da própria lib cujo nome sorteado lembra um telefone.
 - `upgrade` põe o `engine` no fim da chamada e confere cada arquivo antes de gravar: com argumento por posição, o código
   ficava inválido. Também ajusta `Rule`, imports em várias linhas e testes de Spark, avisa a linha do que não ajusta e põe
   os extras novos no `setup.py`.

@@ -203,3 +203,20 @@ class TestGenerators:
         for command in (["create-pipeline", "v", "Ped", "--tier", "clear"], ["create-lib", "shop", "--force"]):
             result = cli_runner(command)
             assert not result["success"] and "daedaluspy upgrade" in result["stderr"]
+
+
+@pytest.mark.parametrize("name, personal", [
+    ("app_logs_184024_98765432.json", False),  # hora e sorteio do log: 14 dígitos que lembram um telefone
+    ("app_logs_113456_78901abc.json", False),
+    ("part-00000-11987654-3210-4abc-8def-0123456789ab-c000.snappy.parquet", False),
+    ("nfe_52998224725_184024_98765432.json", True),  # o que vem antes do sorteio continua conferido
+    ("nfe_529.982.247-25.json", True),
+    ("maria@example.com.json", True),
+])
+def test_random_part_of_a_log_name_is_not_personal_data(name, personal):
+    """A auditoria dava LAKE-12 (erro) em 1 de cada 18 logs da própria lib, conforme a hora e o uuid."""
+    from daedaluspy.governance.audit import AuditReport, LakeAudit
+
+    report = AuditReport()
+    LakeAudit._names(report, "corp_data", [f"logs/vendas/2026/12/2026.12.24/{name}"], {})
+    assert [f.code for f in report.findings] == (["LAKE-12"] if personal else [])
