@@ -1,4 +1,4 @@
-# daedaluspy-template: governance/__init__.py v2.1.0 sha256:becc96b96f89aa71
+# daedaluspy-template: governance/__init__.py v2.2.0 sha256:becc96b96f89aa71
 """
 Governança como código: domínios, leis de privacidade, finalidades e máscaras da biblioteca.
 

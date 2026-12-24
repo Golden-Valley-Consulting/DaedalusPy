@@ -50,7 +50,7 @@ Antes, leia [Segredos](#segredos) e [Instalar a lib no cluster](#instalar-a-lib-
 | Databricks Volumes | `DatabricksStorageProvider(container="main.lake.datalake")` | `DatabricksConfig.from_env` / `from_spark` | `/Volumes/main/lake/datalake/…` | `[databricks]` |
 | Snowflake (stage interno) | `SnowflakeStageProvider(container="CORP_DB.LAKE.DATALAKE")` | `SnowflakeConfig.from_env` | `@CORP_DB.LAKE.DATALAKE/…` | `[snowflake]` |
 
-Para gravar em banco (SQL, T-SQL) ou em catálogo Iceberg, veja [Tabelas](tables.md#conectar-em-produção).
+Para gravar em tabela (Unity Catalog, Snowflake, BigQuery, Redshift, Glue, Synapse, Fabric, Iceberg ou banco SQL), veja [Tabelas](tables.md#conectar-em-produção).
 
 Todos ficam em `data/base/clouds.py` e têm a mesma interface, com os nomes da 1.x e o cliente
 sempre por último: `validate_client(storage_client)`, `get_data_buffer(path, storage_client)`

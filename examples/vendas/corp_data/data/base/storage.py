@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/storage.py v2.1.0 sha256:9fb8a86b058f6863
+# daedaluspy-template: data/base/storage.py v2.2.0 sha256:88574551ebe2917d
 """
 Storage: o contrato do provedor (``StorageProvider``), o cliente, os erros, o disco local e o Spark. As nuvens
 ficam em ``clouds.py``.
@@ -657,6 +657,14 @@ class StorageProvider:
             )
         return self._native("abrir", storage_client, path,
                             lambda: self._table_location_native(storage_client, self._key(path)))
+
+    def table_path(self, path: str, name: str) -> str:
+        """Onde mora a tabela Delta ``name``: o ``path`` do lake, ou a pasta que o catálogo da plataforma registra."""
+        return path
+
+    def table_client(self, storage_client: Any) -> Any:
+        """O cliente que enxerga ``table_path`` (o mesmo do lake, salvo quando a tabela mora fora da raiz dele)."""
+        return storage_client
 
     def _table_location_native(self, client: Any, key: str) -> Tuple[str, Dict[str, str]]:
         raise StorageUnsupported(f"{type(self).__name__} não guarda tabela Delta.")

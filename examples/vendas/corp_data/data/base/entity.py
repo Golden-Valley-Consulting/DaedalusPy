@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.1.0 sha256:db75106303a0561d
+# daedaluspy-template: data/base/entity.py v2.2.0 sha256:3aca813b6fcf5292
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -100,6 +100,7 @@ from .save_by import (
 )
 from .storage import LocalStorageProvider, StorageProvider, StorageUnsupported
 from .tables import (
+    ICEBERG_PROVIDERS,
     LIB_TABLE_COLUMNS,
     WRITTEN_AT,
     DeltaHandler,
@@ -111,6 +112,15 @@ from .tables import (
     TableRef,
     TableSchemaError,
     TSQLStorageProvider,
+)
+from .warehouses import (
+    BigQueryStorageProvider,
+    FabricWarehouseStorageProvider,
+    GlueStorageProvider,
+    RedshiftStorageProvider,
+    SnowflakeStorageProvider,
+    SynapseStorageProvider,
+    UnityCatalogStorageProvider,
 )
 
 if TYPE_CHECKING:
@@ -140,6 +150,13 @@ PROVIDERS: Dict[str, type] = {
     "sql": SQLStorageProvider,
     "tsql": TSQLStorageProvider,
     "iceberg": IcebergStorageProvider,
+    "unity": UnityCatalogStorageProvider,
+    "snowflake_db": SnowflakeStorageProvider,
+    "bigquery": BigQueryStorageProvider,
+    "redshift": RedshiftStorageProvider,
+    "glue": GlueStorageProvider,
+    "synapse_sql": SynapseStorageProvider,
+    "fabric_warehouse": FabricWarehouseStorageProvider,
 }
 
 
@@ -149,6 +166,9 @@ class DataLayerOptions(Enum):
     RAW = "raw"
     CLEAR = "clear"
     MODEL = "model"
+
+
+CATALOG_NOTE_SIZE = 900  # o BigQuery aceita 1.024 caracteres na descrição da coluna; o resto é a marca de dado pessoal
 
 
 PERSONAL_CHECKS_ATTR = "daedalus_personal_checks"
@@ -319,7 +339,7 @@ class BaseEntity:
         handler = self.file_handler
         if not isinstance(handler, TableHandler):
             if not provider.stores_files:
-                expected = "iceberg" if provider.provider_name == "iceberg" else "sql"
+                expected = "iceberg" if provider.provider_name in ICEBERG_PROVIDERS else "sql"
                 raise EntityDeclarationError(
                     f"{name}: {type(provider).__name__} guarda tabela, não arquivo {handler.extension}. Use "
                     f"HandlerFactory.get_file_handler(\"{expected}\")."
@@ -328,8 +348,11 @@ class BaseEntity:
                 raise EntityDeclarationError(f"{name}: SaveByTable vale só para tabela (delta, iceberg ou sql).")
             return
         if not handler.accepts(provider):
-            expected = {"iceberg": "IcebergStorageProvider", "sql": "SQLStorageProvider ou TSQLStorageProvider"}.get(
-                handler.extension, "um provedor de lake (Azure, OneLake, AWS, Google...)")
+            expected = {
+                "iceberg": "IcebergStorageProvider ou GlueStorageProvider",
+                "sql": "o provedor do banco ou da plataforma (SQLStorageProvider, TSQLStorageProvider, "
+                       "UnityCatalogStorageProvider, SnowflakeStorageProvider...)",
+            }.get(handler.extension, "um provedor de lake (Azure, OneLake, AWS, Google...)")
             raise EntityDeclarationError(
                 f"{name}: tabela {handler.extension} pede {expected}; recebeu {type(provider).__name__}.")
         if isinstance(self.save_by, SaveByFile):
@@ -724,9 +747,21 @@ class BaseEntity:
             kind = pa.timestamp("us") if isinstance(value, datetime) else pa.date32() if isinstance(value, date) else pa.string()
             fields.append(pa.field(partition, kind))
         fields.append(pa.field(WRITTEN_AT, pa.timestamp("us", tz="UTC")))
-        return handler, TableRef(name=self.partition_prefix(), provider=self.storage_provider, client=storage_client,
-                                 schema=pa.schema(fields), contract=tuple(self.column_names()), personal=personal,
-                                 partition=partition)
+        table = TableRef(name=self.partition_prefix(), provider=self.storage_provider, client=storage_client,
+                         schema=pa.schema(fields), contract=tuple(self.column_names()), personal=personal,
+                         partition=partition, about=inspect.cleandoc(type(self).__doc__ or "").split("\n", 1)[0],
+                         notes=self._catalog_notes())
+        return handler.for_client(self.storage_provider, storage_client), table
+
+    def _catalog_notes(self) -> Dict[str, str]:
+        """O que o catálogo da plataforma mostra de cada coluna: a descrição e a marca de dado pessoal."""
+        notes = {}
+        for column in self.columns():
+            text = " ".join((column.description or column.definition or "").split())[:CATALOG_NOTE_SIZE]
+            mark = f"[dado pessoal: {column.personal.category.value}]" if column.personal is not None else ""
+            if text or mark:
+                notes[str(column)] = f"{text} {mark}".strip()
+        return notes
 
     def _table_part(self, path: str) -> Any:
         """O valor da coluna de partição de um caminho ``<tabela>/<coluna>=<valor>`` (``None``: a tabela inteira)."""

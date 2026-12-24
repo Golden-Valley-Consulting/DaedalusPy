@@ -5,7 +5,7 @@ não depende do pacote `daedaluspy`.
 
 | Pasta | O que guarda |
 |---|---|
-| `data/base/` | Base das entidades, um arquivo por tema: `storage.py`, `clouds.py` (todas as nuvens), `tables.py` (Delta, Iceberg, SQL e T-SQL), `handlers.py`, `entity.py`, `columns.py`, `save_by.py` (gerados; `daedaluspy upgrade` atualiza) |
+| `data/base/` | Base das entidades, um arquivo por tema: `storage.py`, `clouds.py` (todas as nuvens), `tables.py` (Delta, Iceberg, SQL e T-SQL), `warehouses.py` (Unity Catalog, Snowflake, BigQuery, Redshift, Glue, Synapse e Fabric), `handlers.py`, `entity.py`, `columns.py`, `save_by.py` (gerados; `daedaluspy upgrade` atualiza) |
 | `data/raw`, `data/clear`, `data/model` | Entidades por camada (`daedaluspy create-data`) |
 | `governance/` | Domínios, finalidades, agente de tratamento e políticas da empresa (`domains.py`, `purposes.py`, `organization.py`, `policies.py`); tipos e máscara (`types.py`, `masks.py`, gerados). O glossário mora na coluna da entidade |
 | `tools/logger/` | Logger sem traceback, sem segredo e sem dado pessoal (gerado) |
@@ -13,7 +13,8 @@ não depende do pacote `daedaluspy`.
 | `service/` | Serviços de integração (`daedaluspy create-service`) |
 
 Cada destino tem o seu extra: `pip install "${lib}[azure]"`, `[aws]`, `[gcp]`, `[databricks]`,
-`[snowflake]`, `[delta]`, `[iceberg]`, `[sql]` (PostgreSQL e outros) ou `[tsql]` (SQL Server e Azure SQL).
+`[snowflake]`, `[delta]`, `[iceberg]`, `[sql]` (PostgreSQL e outros), `[tsql]` (SQL Server, Azure SQL, Synapse e
+Fabric), `[unity]`, `[bigquery]`, `[redshift]` ou `[glue]`.
 
 Variáveis de ambiente usadas em dev: `LAKE_LOCAL_ROOT` (lake em disco) e `DATA_MASK_KEY`
 (chave do HMAC que mascara dado pessoal em toda leitura). Ninguém lê a chave pelo nome: o

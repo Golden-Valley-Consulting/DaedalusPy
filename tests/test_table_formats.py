@@ -1,4 +1,5 @@
 """Entidade gravada em tabela: o mesmo contrato em Delta, Iceberg, SQL e T-SQL (com servidor real quando há)."""
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from decimal import Decimal as PyDecimal
@@ -13,6 +14,7 @@ from daedaluspy.lib_template.config.config import ConfigError, DatabaseConfig, I
 from daedaluspy.lib_template.data.base import (
     AzureStorageProvider,
     BaseEntity,
+    CatalogWarning,
     Column,
     ContractError,
     DatabricksStorageProvider,
@@ -174,15 +176,17 @@ class TestPrivacy:
         venda = store.entity(tier=DataLayerOptions.RAW)(DIA)
         venda.write_data_by_date(sales((1, 2)), store.client, MASK)
         aberto = CPFS[0].encode()
-        assert store.name in ("postgres", "mssql") or aberto in store.raw_bytes()  # raw guarda o dado como veio
+        assert not store.raw_bytes() or aberto in store.raw_bytes()  # raw guarda o dado como veio
         venda.write_data_by_date(sales((1, 2)).assign(cpf=CPFS[2]), store.client, MASK)
-        venda._purge_table(store.client)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", CatalogWarning)  # o que a plataforma guarda e a lib não apaga
+            venda._purge_table(store.client)
         assert store.extension == "sql" or aberto not in store.raw_bytes()
         assert len(venda.read_data_by_date(store.client, MASK)) == 2
 
     def test_errors_never_show_values(self, store, monkeypatch):
         venda = store.entity()(DIA)
-        handler = type(venda.file_handler)
+        handler = type(venda._table(store.client)[0])  # o do formato, ou o da plataforma
 
         def broken(*args, **kwargs):
             raise RuntimeError(f"Key (cpf)=({CPFS[0]}) already exists")

@@ -1,4 +1,4 @@
-# daedaluspy-template: base/engines.py v2.1.0 sha256:47413b4a1b31ba8b
+# daedaluspy-template: base/engines.py v2.2.0 sha256:537f045a823b374d
 """Motores de DataFrame: pandas (padrão) e Spark (Synapse, Databricks, Fabric)."""
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import pandas as pd
 
 from corp_data.data.base import (
     BaseEntity,
+    SparkCatalog,
 )
 from corp_data.data.base.columns import (
     ContractError,
@@ -272,7 +273,8 @@ class SparkEngine:
         if source.kind == "service":
             return self.from_pandas(source.read(date_reference, client, mask_key))
         sample = source._entity_for(date_reference)
-        if sample.is_table and sample.file_handler.extension != "delta":  # banco e Iceberg: pelo cliente do config
+        if sample.is_table and sample.file_handler.extension != "delta" and not isinstance(client, SparkCatalog):
+            # banco e Iceberg: pelo cliente do config, no driver. Delta e Unity Catalog: direto pelo Spark
             return self.from_pandas(source.read(date_reference, client, mask_key), sample)
         located = self.locate(source, date_reference, client)
         if not located:
@@ -350,12 +352,15 @@ class SparkEngine:
     def read_delta(
         self, sample: BaseEntity, entities: Sequence[BaseEntity], client: Any, mask_key: Optional[MaskKey]
     ) -> Any:
-        """Lê as partes de uma tabela Delta pelo Spark, só com as colunas do contrato e com o dado pessoal mascarado."""
+        """Lê as partes de uma tabela Delta (lake ou Unity Catalog) pelo Spark: as colunas do contrato, com máscara."""
         from pyspark.sql import functions as F  # noqa: N812
 
-        uri = spark_path(sample.storage_provider.spark_uri(sample.partition_prefix(), client))
         try:
-            frame = self.session.read.format("delta").load(uri)
+            if isinstance(client, SparkCatalog):
+                frame = client.frame(sample)
+            else:
+                uri = spark_path(sample.storage_provider.spark_uri(sample.partition_prefix(), client))
+                frame = self.session.read.format("delta").load(uri)
         except Exception as exc:
             if "DATA_SOURCE_NOT_FOUND" not in str(exc) and "ClassNotFound" not in str(exc):
                 raise
