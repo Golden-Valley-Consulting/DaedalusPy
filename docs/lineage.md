@@ -103,5 +103,6 @@ Erro de configuração (URL inválida, namespace ausente, token por `http`) para
 - A linhagem é entre tabelas. A de coluna ainda não existe.
 - O OpenMetadata só liga tabelas que ele já conhece ou sabe criar, e pede o mapa de namespaces na configuração dele.
 - Duas entidades na mesma pasta do lake aparecem como um nó só.
-- Os eventos foram conferidos com as classes do cliente oficial do OpenLineage e com um servidor HTTP de teste, não com
-  um DataHub, OpenMetadata ou Marquez de verdade.
+- No Marquez, os donos e a etiqueta `dado_pessoal` aparecem só no JSON de facets, no fim da tela da tabela.
+- Os eventos foram conferidos com as classes do cliente oficial do OpenLineage e num Marquez 0.51.1 de verdade. Num
+  DataHub ou OpenMetadata, ainda não.
