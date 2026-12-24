@@ -1,8 +1,9 @@
 """Steps do pipeline fiscal_item_nota_fiscal_clear: cada step faz uma coisa só, na ordem do FlowBuilder."""
+from datetime import date
 from decimal import Decimal
 from xml.etree import ElementTree
 
-import pandas as pd
+import polars as pl
 from defusedxml import ElementTree as SafeElementTree  # XML de fora: sem entidade externa nem bomba de expansão
 
 from .base import DataCheckFailed, PipelineData, ProcessStep, Source
@@ -27,7 +28,7 @@ def _cabecalho(nota: ElementTree.Element) -> dict:
         "chave_nfe": (nota.get("Id") or "").removeprefix("NFe"),
         "cnpj_emitente": _texto(nota, "nfe:emit/nfe:CNPJ"),
         "cpf_destinatario": _texto(nota, "nfe:dest/nfe:CPF"),
-        "data_emissao": pd.Timestamp(emissao[:10]).date() if emissao else None,
+        "data_emissao": date.fromisoformat(emissao[:10]) if emissao else None,
     }
 
 
@@ -50,24 +51,24 @@ class CriaItensDaNota(ProcessStep):
         super().__init__(reads=[notas])
         self.notas = notas
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         raiz = SafeElementTree.parse(data.read(self.notas)).getroot()  # XML quebrado falha aqui (ParseError)
         nota = raiz.find(".//nfe:infNFe", NFE)
         if nota is None:
             raise DataCheckFailed("o XML não tem infNFe: não é uma NF-e")
         cabecalho = _cabecalho(nota)
         itens = [{**cabecalho, **_item(det)} for det in nota.findall("nfe:det", NFE)]
-        return pd.DataFrame(itens, columns=COLUNAS)
+        return pl.DataFrame(itens, infer_schema_length=None).select(COLUNAS)
 
 
 class ConfereTotalDoItem(ProcessStep):
     """Para a nota cujo item não fecha: valor_total precisa ser quantidade × valor_unitário."""
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         itens = data.target
         esperado = itens["quantidade"] * itens["valor_unitario"]
         diferenca = (itens["valor_total"] - esperado).abs()
-        errados = itens.loc[diferenca > TOLERANCIA, "numero_item"].tolist()
+        errados = itens.filter(diferenca > TOLERANCIA)["numero_item"].to_list()
         if errados:
             raise DataCheckFailed(f"itens {errados}: valor_total diferente de quantidade × valor_unitario")
         return itens

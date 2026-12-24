@@ -102,6 +102,7 @@ from ..data.base import (
     SparkFileSystem,
     StorageError,
 )
+from ..data.base.clouds import onelake_item, require_plain_workspace
 from ..tools.logger.redact import register_secret
 from .secrets import SecretConfigError, SecretError, SecretProvider
 
@@ -393,7 +394,8 @@ class OneLakeConfig(CloudConfig):
         """Lake pelo Spark do Fabric (``abfss://<workspace>@onelake.dfs.fabric.microsoft.com/...``)."""
         name = _container(workspace, "workspace")
         item = _container(lakehouse, "lakehouse")
-        return SparkFileSystem(_spark_session(spark), f"abfss://{name}@{cls.DFS_HOST}/{item}.Lakehouse/Files")
+        return SparkFileSystem(_spark_session(spark), f"abfss://{require_plain_workspace(name)}@{cls.DFS_HOST}/"
+                                                      f"{onelake_item(name, item)}/Files")
 
 
 @dataclass
@@ -504,7 +506,7 @@ class SnowflakeConfig(CloudConfig):
         "SNOWFLAKE_ROLE": "papel com READ/WRITE no stage",
         "SNOWFLAKE_WAREHOUSE": "warehouse (opcional para PUT/GET)",
         "SNOWFLAKE_AUTHENTICATOR": "WORKLOAD_IDENTITY (sem segredo) ou SNOWFLAKE_JWT (padrão)",
-        "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": "AWS, AZURE, GCP ou OIDC (com WORKLOAD_IDENTITY)",
+        "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": "AWS, AZURE ou GCP (com WORKLOAD_IDENTITY)",
     }
     secrets = {
         "SNOWFLAKE_PRIVATE_KEY": "chave privada PEM do usuário de serviço, do cofre (SNOWFLAKE_JWT)",
@@ -528,8 +530,8 @@ class SnowflakeConfig(CloudConfig):
         authenticator = (_get(environ, "SNOWFLAKE_AUTHENTICATOR") or "SNOWFLAKE_JWT").upper()
         if authenticator == "WORKLOAD_IDENTITY":
             provider = _get(environ, "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER")
-            if provider not in ("AWS", "AZURE", "GCP", "OIDC"):
-                raise ConfigError("SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER deve ser AWS, AZURE, GCP ou OIDC.")
+            if provider not in ("AWS", "AZURE", "GCP"):
+                raise ConfigError("SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER deve ser AWS, AZURE ou GCP.")
             params.update(authenticator="WORKLOAD_IDENTITY", workload_identity_provider=provider)
         elif authenticator == "SNOWFLAKE_JWT":
             user = _get(environ, "SNOWFLAKE_USER")
@@ -673,7 +675,7 @@ class TSQLConfig(BaseConfig, CloudConfig):
     variables = {
         "MSSQL_HOST": "servidor (<servidor>.database.windows.net no Azure SQL)",
         "MSSQL_PORT": "porta (padrão 1433)",
-        "MSSQL_USER": "usuário, ou client id do service principal; sem ele vale a managed identity",
+        "MSSQL_USER": "usuário, ou client id do service principal, ou da managed identity com ActiveDirectoryMsi; sem ele vale a do sistema",
         "MSSQL_AUTHENTICATION": "modo do Entra ID (padrão ActiveDirectoryMsi sem usuário; ActiveDirectoryServicePrincipal)",
         "MSSQL_DRIVER": "driver ODBC instalado (padrão ODBC Driver 18 for SQL Server)",
         "MSSQL_TRUST_SERVER_CERTIFICATE": "yes aceita certificado próprio (só dev)",
@@ -707,7 +709,8 @@ class TSQLConfig(BaseConfig, CloudConfig):
         if not host:
             raise ConfigError(f"{label} não configurado: defina {prefix}_HOST (e {prefix}_USER, se não usar managed identity).")
         user, authentication = _get(environ, f"{prefix}_USER"), _get(environ, f"{prefix}_AUTHENTICATION")
-        password = _vault(secrets, f"{prefix}_PASSWORD").get_secret(f"{prefix}_PASSWORD") if user else None
+        managed = (authentication or "").lower() in ("activedirectorymsi", "activedirectorymanagedidentity")
+        password = _vault(secrets, f"{prefix}_PASSWORD").get_secret(f"{prefix}_PASSWORD") if user and not managed else None
         query = {"driver": _get(environ, f"{prefix}_DRIVER") or "ODBC Driver 18 for SQL Server"}
         if authentication or not user:
             query["Authentication"] = authentication or "ActiveDirectoryMsi"
@@ -955,7 +958,7 @@ class SynapseConfig(CloudConfig):
     packages = ("sqlalchemy", "pyodbc")
     variables = {
         "SYNAPSE_HOST": "endpoint do SQL pool dedicado (<workspace>.sql.azuresynapse.net)",
-        "SYNAPSE_USER": "client id do service principal; sem ele vale a managed identity",
+        "SYNAPSE_USER": "client id do service principal, ou da managed identity com ActiveDirectoryMsi; sem ele vale a do sistema",
         "SYNAPSE_AUTHENTICATION": "modo do Entra ID (padrão ActiveDirectoryMsi sem usuário; ActiveDirectoryServicePrincipal)",
         "SYNAPSE_DRIVER": "driver ODBC instalado (padrão ODBC Driver 18 for SQL Server)",
     }
@@ -981,7 +984,7 @@ class FabricWarehouseConfig(SynapseConfig):
     cloud = "fabric_warehouse"
     variables = {
         "FABRIC_WAREHOUSE_HOST": "endpoint SQL do Warehouse (<id>.datawarehouse.fabric.microsoft.com)",
-        "FABRIC_WAREHOUSE_USER": "client id do service principal; sem ele vale a managed identity",
+        "FABRIC_WAREHOUSE_USER": "client id do service principal, ou da managed identity com ActiveDirectoryMsi; sem ele vale a do sistema",
         "FABRIC_WAREHOUSE_AUTHENTICATION": "modo do Entra ID (padrão ActiveDirectoryMsi sem usuário; ActiveDirectoryServicePrincipal)",
         "FABRIC_WAREHOUSE_DRIVER": "driver ODBC instalado (padrão ODBC Driver 18 for SQL Server)",
     }

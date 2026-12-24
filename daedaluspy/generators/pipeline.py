@@ -10,7 +10,7 @@ arquivo por tema, com carimbo) e os testes dos steps. Entidades, máscara e logg
 não depende do pacote ``daedaluspy`` em produção, e nada nele lê variável de ambiente.
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
@@ -26,7 +26,7 @@ from daedaluspy._validation import (
     validate_identifier,
 )
 from daedaluspy.generators.entity import PROVIDERS, TABLE_STORES
-from daedaluspy.generators.render import indent, pipeline_base, render, write_all
+from daedaluspy.generators.render import indent, pipeline_base, render, require_current_base, write_all
 from daedaluspy.lib_template import PIPELINE_BASE_FILES
 from daedaluspy.lib_template.config.config import CONFIG_BY_PROVIDER
 
@@ -56,6 +56,7 @@ _LAKE_KINDS = {
 }
 # provider que só guarda tabela → a nuvem dele; o parâmetro do config é o do ``_CLIENTS``
 _TABLE_PROVIDERS = {PROVIDERS[store]: store for store in TABLE_STORES}
+_LAKE_PROVIDERS = {provider: store for store, provider in PROVIDERS.items() if store not in TABLE_STORES}
 # parâmetro do config e do main → (o que ele é, na docstring)
 _CLIENTS = {
     "lake": "cliente do storage das entidades",
@@ -79,9 +80,16 @@ class EntityRef:
     class_name: str
     module: str
     tier: str
+    alias: Optional[str] = None  # o nome no pipeline, quando outra entidade dele tem a mesma classe em outra camada
+
+    @property
+    def local_name(self) -> str:
+        """O nome da classe no código do pipeline."""
+        return self.alias or self.class_name
 
     def import_line(self, lib: str) -> str:
-        return f"from {lib}.data.{self.tier}.{self.module} import {self.class_name}"
+        renamed = f" as {self.alias}" if self.alias else ""
+        return f"from {lib}.data.{self.tier}.{self.module} import {self.class_name}{renamed}"
 
     def file(self, lib_dir: Path) -> Path:
         return lib_dir / "data" / self.tier / f"{self.module}.py"
@@ -114,6 +122,17 @@ class EntityRef:
         match = re.search(pattern, self.file(lib_dir).read_text(encoding="utf-8"))
         return match["place"] if match else None
 
+    def lake_store(self, lib_dir: Optional[Path]) -> "Optional[_Client]":
+        """A nuvem e o container da entidade que grava no lake (lê o código, sem importar)."""
+        if lib_dir is None or not self.exists_in(lib_dir):
+            return None
+        match = _LAKE_PROVIDER_RE.search(self.file(lib_dir).read_text(encoding="utf-8"))
+        if match is None:
+            return None
+        names = dict(_KEYWORD_RE.findall(match["args"]))
+        place = names.get("container") or "/".join(names[k] for k in ("workspace", "lakehouse") if k in names)
+        return _Client(_LAKE_PROVIDERS[match["provider"]], place or None)
+
     def extension(self, lib_dir: Optional[Path]) -> Optional[str]:
         """Extensão do ``HandlerFactory.get_file_handler(...)`` da entidade (lê o código, sem importar)."""
         if lib_dir is None or not self.exists_in(lib_dir):
@@ -126,15 +145,16 @@ class EntityRef:
 # Tabular (csv, parquet, xlsx): DataFrame. JSON: lista ou dicionário, como veio. XML: BytesIO.
 # ZIP e PDF: BytesIO sem forma tabular; o step inicial pede o parser em vez de devolver bytes.
 _FIRST_STEP_BODY = {
-    "json": 'return pd.json_normalize(data.read(self.{source}))  # JSON como veio (lista ou dicionário) vira tabela',
-    "xml": 'return pd.read_xml(data.read(self.{source}), parser="etree")  # XML plano; aninhado pede parser à mão',
+    "json": 'return pl.json_normalize(data.read(self.{source}))  # JSON como veio (lista ou dicionário) vira tabela',
+    "xml": ('rows = ElementTree.parse(data.read(self.{source})).getroot()  # XML plano; aninhado pede parser à mão\n'
+            '        return pl.DataFrame([{{field.tag: field.text for field in row}} for row in rows])'),
     "zip": ('# data.read(self.{source}) é o {ext} como veio (BytesIO): extraia a tabela e devolva um DataFrame.\n'
             '        raise NotImplementedError("Escreva a leitura do {ext} da fonte \'{source}\' neste step.")'),
 }
 _FIRST_STEP_BODY["pdf"] = _FIRST_STEP_BODY["zip"]
 _FAKE_AS = {
-    "json": '{cls}.fake(rows=20, seed={seed}).to_dict(orient="records")',
-    "xml": 'BytesIO({cls}.fake(rows=20, seed={seed}).to_xml(index=False, parser="etree").encode("utf-8"))',
+    "json": '{cls}.fake(rows=20, seed={seed}).to_dicts()',
+    "xml": 'BytesIO({cls}.fake(rows=20, seed={seed}, engine="pandas").to_xml(index=False, parser="etree").encode("utf-8"))',
     "zip": "BytesIO()",
     "pdf": "BytesIO()",
 }
@@ -142,6 +162,9 @@ _HANDLER_RE = re.compile(r"get_file_handler\(\s*[\"'](?P<ext>\w+)[\"']")
 
 
 _TABLE_PROVIDER_RE = re.compile(r"storage_provider = (?P<provider>" + "|".join(_TABLE_PROVIDERS) + r")\(")
+_LAKE_PROVIDER_RE = re.compile(
+    r"storage_provider = (?P<provider>" + "|".join(_LAKE_PROVIDERS) + r")\((?P<args>[^)]*)\)")
+_KEYWORD_RE = re.compile(r"(\w+)=[\"']([^\"']+)[\"']")
 _CLASS_RE = re.compile(r"^class (?P<cls>[A-Za-z_][A-Za-z0-9_]*)\(", re.MULTILINE)
 
 
@@ -215,15 +238,15 @@ def _lake_snippet(client: _Client, name: str, lib: str) -> "tuple[str, str]":
                 f"{name} = {CONNECTIONS[cloud]}.from_env(os.environ, {place}{vault})")
     if cloud == "local":
         return (f"from {lib}.data.base import LocalContainer",
-                'lake = LocalContainer(root="/caminho/do/lake", container_name="datalake")')
+                f'{name} = LocalContainer(root="/caminho/do/lake", container_name="{client.place or "datalake"}")')
     config = CONNECTIONS[cloud]
     if cloud == "azure":
         return (f"from {lib}.config.config import AzureConfig, EnvSource, MaskConfig",
                 "azure = AzureConfig(env_source=EnvSource.SPARK, spark_session=spark)  # AZURE_APP_* do Spark\n"
-                'lake = azure.container_client(account_url="https://<conta>.blob.core.windows.net", '
-                'container="datalake")')
+                f'{name} = azure.container_client(account_url="https://<conta>.blob.core.windows.net", '
+                f'container="{client.place or "datalake"}")')
     return (f"from {lib}.config.config import {config}",
-            f"lake = ...  # cliente do lake: veja {config} em {lib}/config/config.py")
+            f"{name} = ...  # cliente do lake: veja {config} em {lib}/config/config.py")
 
 
 # nuvem → (classe do cofre, como o notebook monta o cofre) no README do pipeline
@@ -247,7 +270,7 @@ _LOG_DESTINATIONS = {
 }
 
 
-def _runtime_snippet(cloud: str, lib: str, name: str, imported: bool = False) -> "tuple[str, str]":
+def _runtime_snippet(cloud: str, lib: str, name: str, imported: bool = False, lake: str = "lake") -> "tuple[str, str]":
     """
     Como o notebook monta a chave da máscara e o logger do run, no README do pipeline: (imports, montagem).
     A chave vem do ``MaskConfig`` da lib, no padrão das outras configs: o engenheiro escolhe só a fonte
@@ -265,6 +288,7 @@ def _runtime_snippet(cloud: str, lib: str, name: str, imported: bool = False) ->
     else:
         log_class, log_build = _LOG_DESTINATIONS.get(
             cloud, ("StorageDestination", f'StorageDestination(<Entidade>().storage_provider, lake, prefix="logs/{name}")'))
+    log_line = re.sub(r"\blake,", f"{lake},", log_build.format(name=name))
     imports = [
         *config_import,
         f"from {lib}.config.secrets import {vault_class}",
@@ -275,7 +299,7 @@ def _runtime_snippet(cloud: str, lib: str, name: str, imported: bool = False) ->
         "mask_key = MaskConfig(env_source=EnvSource.SPARK, spark_session=spark).mask_key()",
         f"{vault_build}  # o segredo do e-mail de alerta",
         "logger = Logger([",
-        f"    {log_build.format(name=name)},  # todo run: o resumo do run em JSON",
+        f"    {log_line},  # todo run: o resumo do run em JSON",
         '    EmailDestination(tenant_id="<tenant>", client_id="<app>", sender_email="<remetente>",',
         '                     recipient_email="<time de dados>", secrets=cofre),  # só em erro',
         "])",
@@ -319,7 +343,7 @@ class PipelineGenerator:
         target_module = to_snake_case(validate_identifier(entity_target or target_class, "Módulo da entidade alvo"))
         self.target = EntityRef(target_class, target_module, tier)
         self.prefix = to_pascal_case(to_snake_case(dataname))
-        self.sources = parse_sources(sources, tier)
+        self.sources = self._named(parse_sources(sources, tier))
         self.lib = validate_identifier(lib_name, "Nome da biblioteca")
         self.lib_dir = Path(lib_dir) if lib_dir else None
         self.output_path = Path(output_path).resolve()
@@ -327,6 +351,14 @@ class PipelineGenerator:
         self.cloud = cloud
         self.force = force
         self._check_sources()
+
+    def _named(self, sources: Dict[str, EntityRef]) -> Dict[str, EntityRef]:
+        """As fontes; a que tem a mesma classe do alvo (ou de outra fonte) em outra camada ganha o nome com a camada."""
+        same = [ref for ref in {self.target, *sources.values()}]
+        def named(ref: EntityRef) -> EntityRef:
+            clashes = any(other.class_name == ref.class_name and other.tier != ref.tier for other in same)
+            return replace(ref, alias=f"{ref.class_name}{ref.tier.capitalize()}") if clashes else ref
+        return {name: named(ref) for name, ref in sources.items()}
 
     def _check_sources(self) -> None:
         """
@@ -386,33 +418,42 @@ class PipelineGenerator:
         return store or self.cloud
 
     def _client_of(self, ref: EntityRef) -> _Client:
-        return _Client(self._store_of(ref), ref.table_place(self.lib_dir))
+        found = ref.lake_store(self.lib_dir)
+        if found is not None:
+            return found
+        client = _Client(self._store_of(ref), ref.table_place(self.lib_dir))
+        if client.kind != "lake" or ref.exists_in(self.lib_dir):
+            return client
+        lakes = [other.lake_store(self.lib_dir) for other in self.sources.values()]
+        return next((lake for lake in lakes if lake is not None and lake.store == client.store), client)  # o alvo ainda não existe
 
     def _client(self, ref: EntityRef) -> str:
         """O parâmetro do config que é o cliente da entidade: ``lake``, ``banco``, ``catalogo`` ou ``banco_<nome>``."""
         wanted = self._client_of(ref)
-        if wanted.kind == "lake":
-            return "lake"
         return next(name for name, client in self._clients().items() if client == wanted)
 
     def _clients(self) -> Dict[str, _Client]:
         """
         Parâmetro do config → o cliente dele, na ordem lake, banco, catalogo (só os que o pipeline usa).
-        Cada conexão é de um banco só: com dois bancos, cada um tem o parâmetro dele (``banco_erp``, ``banco_dw``).
+        Cada conexão é de um banco ou container só: com dois, cada um tem o parâmetro dele (``banco_erp``, ``lake_bronze``).
         """
         used = list(dict.fromkeys(self._client_of(ref) for ref in [*self.sources.values(), self.target]))
         found: Dict[str, _Client] = {}
         for kind in _CLIENTS:
             same = [client for client in used if client.kind == kind]
-            if kind == "lake" and same:
-                found[kind] = same[-1]
-            elif len(same) == 1:
+            if len(same) == 1:
                 found[kind] = same[0]
             else:
                 for client in same:
                     name = f"{kind}_{_identifier(client.place or 'alvo')}"
                     found[name if name not in found else f"{name}_{client.store}"] = client
         return found
+
+    def _log_lake(self, clients: Dict[str, _Client]) -> str:
+        """O parâmetro do lake que guarda o log do run: o do alvo, ou o primeiro."""
+        target = self._client(self.target)
+        lakes = [name for name, client in clients.items() if client.kind == "lake"]
+        return target if target in lakes else next(iter(lakes), "lake")
 
     def _client_values(self) -> Dict[str, str]:
         """Os trechos dos templates que falam dos clientes que o config e o main recebem."""
@@ -423,7 +464,8 @@ class PipelineGenerator:
                 for name, client in clients.items()]
         snippets = [_lake_snippet(client, name, self.lib) for name, client in clients.items()]
         home = next(iter(clients.values())).store
-        runtime = _runtime_snippet(home, self.lib, self.name, imported=home == "azure")
+        runtime = _runtime_snippet(home, self.lib, self.name, imported=any(client.store == "azure" for client in clients.values()),
+                                   lake=self._log_lake(clients))
         call = ", ".join(f"{name}=..." for name in clients)
         cofre = [line for line in runtime[1].split("\n") if line.startswith("cofre = ")]
         needs_vault = any(client.store in _CLIENT_OF and client.store not in _NO_SECRET for client in clients.values())  # o cofre vem antes da conexão
@@ -460,7 +502,7 @@ class PipelineGenerator:
                 if name in by_file:  # o nome de origem não sai do raw: a lib dá o nome <filename>_<timestamp>
                     lines.append("# fora do raw, cada arquivo se chama <filename>_<timestamp UTC>; o nome de origem "
                                  "fica no raw")
-                lines.append(f"self.{name} = {call}({ref.class_name}, client={self._client(ref)})")
+                lines.append(f"self.{name} = {call}({ref.local_name}, client={self._client(ref)})")
             sources_block = indent(lines, 8)
             names = list(self.sources)
             init_block = "\n".join([
@@ -479,19 +521,19 @@ class PipelineGenerator:
             sources_block = indent(["# self.pedidos = Source(PedidoVenda, client=lake)  ← declare aqui cada fonte, "
                                     "um atributo por fonte"], 8)
             init_block = ""
-            execute_body = "return pd.DataFrame()  # declare as fontes em config.py e monte o alvo aqui"
+            execute_body = "return pl.DataFrame()  # declare as fontes em config.py e monte o alvo aqui"
         extensions = {name: ref.extension(self.lib_dir) or "" for name, ref in self.sources.items()}
         source_imports = sorted({ref.import_line(self.lib) for ref in self.sources.values()})
         source_imports += ["", "from ..base import PipelineData" + (", Source" if self.sources else "")]
         if any(_FAKE_AS.get(e, "").startswith("BytesIO") for e in extensions.values()):
             source_imports = ["from io import BytesIO", "", *source_imports]  # biblioteca padrão antes da lib
         test_sources = "".join(
-            f"    {name} = {'Source.each_file' if name == each_file else 'Source'}({ref.class_name})\n"
+            f"    {name} = {'Source.each_file' if name == each_file else 'Source'}({ref.local_name})\n"
             for name, ref in self.sources.items()
         )
         adds = [  # cada fonte no formato que o read_data_by_* devolve
             f"        .add({name}, "
-            + _FAKE_AS.get(extensions[name], "{cls}.fake(rows=20, seed={seed})").format(cls=ref.class_name, seed=seed)
+            + _FAKE_AS.get(extensions[name], "{cls}.fake(rows=20, seed={seed})").format(cls=ref.local_name, seed=seed)
             + ")"
             for seed, (name, ref) in enumerate(self.sources.items(), start=1)
         ]
@@ -519,6 +561,7 @@ class PipelineGenerator:
             "first_step_test_args": ", ".join(f"{n}={n}" for n in names),
             "init_block": init_block,
             "execute_body": execute_body,
+            "stdlib_imports": "from xml.etree import ElementTree\n\n" if "ElementTree" in execute_body else "",
             "imports": "\n".join(source_imports),
             "test_sources": test_sources,
             "test_data": test_data,
@@ -556,5 +599,7 @@ class PipelineGenerator:
 
     def generate(self) -> Path:
         """Escreve o pipeline; confere todos os arquivos antes de escrever o primeiro."""
+        if self.lib_dir is not None:
+            require_current_base(self.lib_dir, "create-pipeline")
         write_all(self.files(), force=self.force)
         return self.project_dir

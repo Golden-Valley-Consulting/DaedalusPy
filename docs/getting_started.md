@@ -66,14 +66,13 @@ Em `vendas_venda_cliente_clear/steps.py`, escreva a regra no step `CalculaValorT
 
 <!-- doc-test: diff vendas_venda_cliente_clear/steps.py -->
 ```diff
-     def execute(self, data: PipelineData) -> pd.DataFrame:
+     def execute(self, data: PipelineData) -> pl.DataFrame:
 -        # Faça uma coisa só e devolva o alvo atualizado.
 -        return data.target
-+        venda = data.target
-+        return venda.assign(valor_total=venda["valor"] + venda["frete"])
++        return data.target.with_columns(valor_total=pl.col("valor") + pl.col("frete"))
 ```
 
-O `data.target` é o alvo montado até ali, um DataFrame do pandas. O step sempre devolve o
+O `data.target` é o alvo montado até ali, um DataFrame do Polars. O step sempre devolve o
 alvo atualizado.
 
 Confira o projeto. O `check` não lê dado nem pede credencial:
@@ -127,18 +126,18 @@ O `create-step` criou um teste que usa as colunas do alvo. A sua regra lê `valo
 ```python
 from decimal import Decimal
 
-import pandas as pd
+import polars as pl
 
 from ..base import PipelineData
 from ..steps import CalculaValorTotal
 
 
 def test_calcula_valor_total():
-    pedidos = pd.DataFrame({"valor": [Decimal("100.50")], "frete": [Decimal("10.50")]})
+    pedidos = pl.DataFrame({"valor": [Decimal("100.50")], "frete": [Decimal("10.50")]})
 
     saida = CalculaValorTotal().execute(PipelineData.for_test(target=pedidos))
 
-    assert saida["valor_total"].tolist() == [Decimal("111.00")]
+    assert saida["valor_total"].to_list() == [Decimal("111.00")]
 ```
 
 ```bash

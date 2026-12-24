@@ -22,7 +22,7 @@ vendas_venda_cliente_clear/
   base/            # base carimbada, um arquivo por tema (o upgrade atualiza):
     errors.py      #   erros do pipeline
     config.py      #   PipelineConfig, Source, Target, Window
-    engines.py     #   pandas e Spark
+    engines.py     #   Polars, pandas e Spark
     data.py        #   PipelineData
     step.py        #   ProcessStep, StepResult
     cli.py         #   argumentos do main
@@ -50,7 +50,7 @@ class VendaClienteConfig(PipelineConfig):
         super().__init__(
             name="vendas_venda_cliente_clear",
             tags=("vendas", "clear"),
-            engine=Engine.PANDAS,
+            engine=Engine.POLARS,
             logger=logger,
             success_message="Success: Processamento de VendaCliente no vendas.",
             error_message="Error: Processamento de VendaCliente no vendas.",
@@ -81,6 +81,9 @@ class VendaClienteConfig(PipelineConfig):
 - O config é validado no `__init__`: nome fora de `<sistema>_<dado>_<camada>`, fonte sem
   entidade, alvo ausente ou modo inválido levantam `PipelineConfigError` na hora.
 
+- `engine` diz em que DataFrame os steps trabalham: `Engine.POLARS` (padrão), `Engine.PANDAS` ou `Engine.SPARK`.
+  Veja [Motores](clouds.md#motores-polars-pandas-e-spark).
+
 Dado pessoal chega aos steps **já mascarado**: a leitura passa pela entidade, que aplica as
 máscaras do contrato com a chave que o config recebeu. Não existe opção de leitura em claro;
 sem a chave, ler uma coluna com HMAC falha com `MaskKeyMissing`.
@@ -91,11 +94,11 @@ sem a chave, ler uma coluna com HMAC falha com `MaskKeyMissing`.
 class RemovePedidosCancelados(ProcessStep):
     """Tira os pedidos cancelados."""
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         venda = data.target
         cancelado = venda[V.STATUS] == "cancelado"
         self.add_metric("itens_cancelados", int(cancelado.sum()))  # vai para o resumo do run e para o log
-        return venda[~cancelado]
+        return venda.filter(~cancelado)
 
 
 class AdicionaCliente(ProcessStep):
@@ -105,9 +108,9 @@ class AdicionaCliente(ProcessStep):
         super().__init__(reads=[clientes])
         self.clientes = clientes
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
-        clientes = data.read(self.clientes)[[C.ID_CLIENTE, C.NOME, C.UF]]
-        return data.target.merge(clientes, left_on=V.CLIENTE_ID, right_on=C.ID_CLIENTE, how="left")
+    def execute(self, data: PipelineData) -> pl.DataFrame:
+        clientes = data.read(self.clientes).select(C.ID_CLIENTE, C.NOME, C.UF)
+        return data.target.join(clientes, left_on=V.CLIENTE_ID, right_on=C.ID_CLIENTE, how="left")
 ```
 
 - Existe um tipo só de step: `ProcessStep`. O step recebe no `__init__` as fontes que lê

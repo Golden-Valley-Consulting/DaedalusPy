@@ -1,12 +1,15 @@
-# daedaluspy-template: base/engines.py v2.2.0 sha256:537f045a823b374d
-"""Motores de DataFrame: pandas (padrão) e Spark (Synapse, Databricks, Fabric)."""
+# daedaluspy-template: base/engines.py v2.2.0 sha256:be2b89323be13220
+"""Motores de DataFrame: Polars (padrão), pandas e Spark (Synapse, Databricks, Fabric)."""
 
 from __future__ import annotations
 
-import re
+import json
 import unicodedata
 import warnings
+from concurrent.futures import ThreadPoolExecutor
+from functools import reduce
 from io import BytesIO
+from itertools import chain
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -18,11 +21,12 @@ from typing import (
 )
 from urllib.parse import quote
 
-import pandas as pd
+import polars as pl
 
 from corp_data.data.base import (
     BaseEntity,
     SparkCatalog,
+    SparkWriter,
 )
 from corp_data.data.base.columns import (
     ContractError,
@@ -37,6 +41,7 @@ from corp_data.data.base.save_by import (
     SaveBySufix,
     SaveByTable,
 )
+from corp_data.data.base.spark import ReadBatches, spark_path, spark_to_polars
 from corp_data.governance.masks import (
     MASKED_ATTR,
     REDACTED,
@@ -53,6 +58,7 @@ from corp_data.governance.masks import (
     uri_file_name,
 )
 from corp_data.governance.types import Mask
+from corp_data.tools.frames import frame_attrs, is_pandas, to_pandas, to_polars, with_attrs
 
 from .config import Engine, Window, _located, file_label
 from .errors import EngineError, PipelineError, SourceNotFound
@@ -61,51 +67,79 @@ if TYPE_CHECKING:
     from .config import SourceNamer
 
 
-class _PandasEngine:
-    name = "pandas"
+class PolarsEngine:
+    """Motor Polars: steps com ``polars.DataFrame``. É também o que a lib usa por dentro."""
 
-    @staticmethod
-    def is_frame(obj: Any) -> bool:
-        return isinstance(obj, pd.DataFrame)
+    name = "polars"
 
-    @staticmethod
-    def count(obj: Any) -> int:
+    def is_frame(self, obj: Any) -> bool:
+        return isinstance(obj, pl.DataFrame)
+
+    def count(self, obj: Any) -> int:
         return 0 if obj is None else len(obj)
 
-    @staticmethod
-    def columns(obj: Any) -> List[str]:
+    def columns(self, obj: Any) -> List[str]:
         return [] if obj is None else [str(c) for c in obj.columns]
 
-    @staticmethod
-    def empty() -> Any:
-        return pd.DataFrame()
+    def empty(self) -> Any:
+        return pl.DataFrame()
 
-    @staticmethod
-    def from_pandas(df: pd.DataFrame, entity: Optional[BaseEntity] = None) -> Any:
+    def from_polars(self, df: Any, entity: Optional[BaseEntity] = None) -> Any:
+        """O que a lib leu, no DataFrame em que o step escreve (arquivo não tabular vai como veio)."""
         return df
 
-    @staticmethod
-    def to_pandas(obj: Any) -> pd.DataFrame:
-        return obj
+    def to_polars(self, obj: Any) -> pl.DataFrame:
+        """O alvo montado pelos steps, para a lib validar e gravar."""
+        found: pl.DataFrame = obj
+        return found
 
-    @staticmethod
-    def select(obj: Any, columns: Sequence[str]) -> Any:
-        return obj[list(columns)]
+    def select(self, obj: Any, columns: Sequence[str]) -> Any:
+        return with_attrs(obj.select(columns), frame_attrs(obj))
 
-    @staticmethod
-    def read_only(obj: Any) -> Any:
-        if isinstance(obj, pd.DataFrame):
-            return obj.copy(deep=False)
+    def head(self, obj: Any, rows: int) -> pl.DataFrame:
+        return self.to_polars(obj.head(rows))
+
+    def writer(self, entity: BaseEntity, client: Any) -> Optional[SparkWriter]:
+        """Quem grava o alvo direto do motor; ``None``: o alvo vai para o Polars e a entidade grava."""
+        return None
+
+    def read_only(self, obj: Any) -> Any:
+        if isinstance(obj, pl.DataFrame):
+            return obj.clone()
         if isinstance(obj, BytesIO):  # arquivo não tabular (XML, PDF, ZIP): cada step lê do começo
             return BytesIO(obj.getvalue())
         return obj
+
+
+class PandasEngine(PolarsEngine):
+    """Motor pandas: steps com ``pandas.DataFrame``; a leitura, o contrato e a gravação seguem em Polars."""
+
+    name = "pandas"
+
+    def is_frame(self, obj: Any) -> bool:
+        return is_pandas(obj)
+
+    def empty(self) -> Any:
+        return to_pandas(pl.DataFrame())
+
+    def from_polars(self, df: Any, entity: Optional[BaseEntity] = None) -> Any:
+        return to_pandas(df) if isinstance(df, pl.DataFrame) else df
+
+    def to_polars(self, obj: Any) -> pl.DataFrame:
+        return to_polars(obj)
+
+    def select(self, obj: Any, columns: Sequence[str]) -> Any:
+        return with_attrs(obj[list(columns)], frame_attrs(obj))
+
+    def read_only(self, obj: Any) -> Any:
+        return obj.copy(deep=False) if is_pandas(obj) else super().read_only(obj)
 
 
 def engine_adapter(engine: Engine, spark_session: Any = None) -> Any:
     """O motor do pipeline. Spark usa a sessão que o config recebeu (nunca cria nem procura uma)."""
     if engine is Engine.SPARK:
         return SparkEngine(spark_session)
-    return _PandasEngine()
+    return PandasEngine() if engine is Engine.PANDAS else PolarsEngine()
 
 
 MASK_METADATA_KEY = "daedalus.masked"  # metadata da coluna Spark já mascarada: o mesmo nome do Parquet
@@ -117,34 +151,6 @@ FILE_COLUMN = "_arquivo"
 SPARK_FORMATS = ("parquet", "csv")
 
 
-_TOTAL_ROWS = "__daedalus_linhas__"  # contagem de linhas junto com a conferência de tipo (um job só)
-
-
-_GLOB_CHARS = re.compile(r"([\[\]{}*?\\])")
-
-
-def spark_path(uri: str) -> str:
-    """O caminho para o ``spark.read`` com os caracteres de glob escapados (AUD-55)."""
-    return _GLOB_CHARS.sub(r"\\\1", str(uri))
-
-
-def _python_value(value: Any) -> Any:
-    """Valor de célula pandas → valor Python que o Spark aceita (NA vira None, numpy vira nativo)."""
-    if value is None:
-        return None
-    try:
-        if pd.isna(value):
-            return None
-    except (TypeError, ValueError):
-        pass
-    if hasattr(value, "item") and not isinstance(value, (str, bytes)):
-        try:
-            return value.item()
-        except (AttributeError, ValueError):
-            return value
-    if isinstance(value, pd.Timestamp):
-        return value.to_pydatetime()
-    return value
 
 
 class SparkEngine:
@@ -179,7 +185,7 @@ class SparkEngine:
     def session(self) -> Any:
         return self._session
 
-    # --- interface do motor (a mesma do pandas) ------------------------------------
+    # --- interface do motor (a mesma do Polars) ------------------------------------
     def is_frame(self, obj: Any) -> bool:
         return isinstance(obj, self._frame_type)
 
@@ -198,10 +204,19 @@ class SparkEngine:
     def read_only(self, obj: Any) -> Any:
         return obj  # DataFrame Spark é imutável
 
-    def from_pandas(self, df: Any, entity: Optional[BaseEntity] = None) -> Any:
-        """pandas → Spark com os tipos do contrato (colunas mascaradas viram texto e ficam marcadas)."""
-        if not isinstance(df, pd.DataFrame):
+    def writer(self, entity: BaseEntity, client: Any) -> Optional[SparkWriter]:
+        """Parquet, Delta e Unity Catalog são gravados direto dos nós; os outros alvos passam pelo driver."""
+        writer = SparkWriter(self.session)
+        return writer if writer.supports(entity, client) else None
+
+    def head(self, obj: Any, rows: int) -> pl.DataFrame:
+        return self.to_polars(obj.limit(rows))
+
+    def from_polars(self, df: Any, entity: Optional[BaseEntity] = None) -> Any:
+        """Polars → Spark com os tipos do contrato (colunas mascaradas viram texto e ficam marcadas)."""
+        if not isinstance(df, pl.DataFrame):
             return df  # arquivo não tabular (XML, PDF): o step recebe como veio
+        from pyspark.sql import functions as F  # noqa: N812
         from pyspark.sql import types as T  # noqa: N812
 
         masked = masked_columns(df)
@@ -210,55 +225,43 @@ class SparkEngine:
             if entity is not None and entity.is_typed()
             else {}
         )
-        fields = []
-        for column in df.columns:
-            name = str(column)
+        fields, moments = [], {}
+        for name, kind in df.schema.items():
             metadata = {MASK_METADATA_KEY: masked[name]} if name in masked else {}
-            if name in masked:
-                data_type: Any = T.StringType()
-            elif name in contract:
-                data_type = contract[name]
-            else:
-                data_type = self._infer(df[column])
+            data_type = T.StringType() if name in masked else contract.get(name) or self._spark_type(kind)
+            if isinstance(data_type, T.TimestampType):
+                # entra sem fuso e o Spark a põe no fuso da sessão; direto, ela seria lida no fuso desta máquina
+                data_type, moments[name] = T.TimestampNTZType(), metadata
             fields.append(T.StructField(name, data_type, True, metadata))
-        rows = [tuple(_python_value(v) for v in row) for row in df.itertuples(index=False, name=None)]
-        return self.session.createDataFrame(rows, T.StructType(fields))
+        frame = self.session.createDataFrame(df.rows(), T.StructType(fields))
+        for name, metadata in moments.items():
+            frame = frame.withColumn(name, F.col(f"`{name}`").cast("timestamp").alias(name, metadata=metadata))
+        return frame
 
-    def _infer(self, series: pd.Series) -> Any:
-        from datetime import date, datetime
-        from decimal import Decimal
-
+    @staticmethod
+    def _spark_type(kind: Any) -> Any:
         from pyspark.sql import types as T  # noqa: N812
 
-        values = series.dropna()
-        if values.empty:
-            return T.StringType()
-        sample = _python_value(values.iloc[0])
-        if isinstance(sample, bool):
-            return T.BooleanType()
-        if isinstance(sample, int):
+        if kind.is_integer():
             return T.LongType()
-        if isinstance(sample, float):
+        if kind.is_float():
             return T.DoubleType()
-        if isinstance(sample, Decimal):
-            return T.DecimalType(38, 10)
-        if isinstance(sample, datetime):
-            return T.TimestampType()
-        if isinstance(sample, date):
-            return T.DateType()
-        return T.StringType()
+        if kind.is_decimal():
+            return T.DecimalType(kind.precision or 38, kind.scale)
+        return {pl.Boolean: T.BooleanType(), pl.Date: T.DateType(), pl.Datetime: T.TimestampType()}.get(
+            kind.base_type(), T.StringType()
+        )
 
-    def to_pandas(self, obj: Any) -> pd.DataFrame:
-        """Spark → pandas para validar e gravar o alvo; as colunas mascaradas seguem marcadas em ``attrs``."""
+    def to_polars(self, obj: Any) -> pl.DataFrame:
+        """Spark → Polars, no driver; as colunas mascaradas seguem marcadas."""
         if obj is None:
-            return pd.DataFrame()
-        frame = obj.toPandas()
+            return pl.DataFrame()
+        frame = spark_to_polars(obj)
         masked = {
             f.name: f.metadata[MASK_METADATA_KEY] for f in obj.schema.fields if MASK_METADATA_KEY in (f.metadata or {})
         }
-        if masked:
-            frame.attrs[MASKED_ATTR] = masked
-        return frame
+        found: pl.DataFrame = with_attrs(frame, {MASKED_ATTR: masked} if masked else {})
+        return found
 
     # --- leitura pela URI ------------------------------------------------------------
     def read_source(
@@ -271,17 +274,18 @@ class SparkEngine:
     ) -> Any:
         """Lê uma fonte do pipeline."""
         if source.kind == "service":
-            return self.from_pandas(source.read(date_reference, client, mask_key))
+            return self.from_polars(source.read(date_reference, client, mask_key))
         sample = source._entity_for(date_reference)
         if sample.is_table and sample.file_handler.extension != "delta" and not isinstance(client, SparkCatalog):
             # banco e Iceberg: pelo cliente do config, no driver. Delta e Unity Catalog: direto pelo Spark
-            return self.from_pandas(source.read(date_reference, client, mask_key), sample)
+            return self.from_polars(source.read(date_reference, client, mask_key), sample)
         located = self.locate(source, date_reference, client)
         if not located:
             return self.empty_frame(sample, source.columns)
         if sample.is_table:
             return self._chosen(source, self.read_delta(sample, [entity for entity, _ in located], client, mask_key))
-        uris = [sample.storage_provider.spark_uri(path, client) for _, path in located]
+        files = [file for entity, path in located for file in entity.part_paths(path, client) or [path]]
+        uris = [sample.storage_provider.spark_uri(path, client) for path in files]
         labels: Optional[Dict[Tuple[str, str], str]] = None
         if isinstance(sample.save_by, SaveByFile):
             self.source_paths.update({path: shown_entity_path(entity, path) for entity, path in located})
@@ -302,7 +306,7 @@ class SparkEngine:
         return frame
 
     def locate(self, source: Any, date_reference: Any, client: Any) -> List[Tuple[BaseEntity, str]]:
-        """Os arquivos da fonte na janela, como o ``Source.read`` do pandas: falta de arquivo é ``SourceNotFound``."""
+        """Os arquivos da fonte na janela, como o ``Source.read`` do Polars: falta de arquivo é ``SourceNotFound``."""
         sample = source._entity_for(date_reference)
         if sample.is_legacy:
             raise PipelineError(
@@ -324,7 +328,7 @@ class SparkEngine:
                 if isinstance(layout, SaveByFile):
                     candidates.extend((entity, entity.path_by_file(name)) for name in entity.list_files_by_date(client))
                 elif isinstance(layout, SaveByDatetime):
-                    candidates.extend((entity, path) for path, _ in source._datetime_attempts(entity, day, client))
+                    candidates.extend(source._datetime_parts(entity, day, client))
                 else:
                     candidates.append((entity, entity.path_by_date()))
         if isinstance(layout, SaveByFile):
@@ -357,7 +361,7 @@ class SparkEngine:
 
         try:
             if isinstance(client, SparkCatalog):
-                frame = client.frame(sample)
+                frame = client._open_frame(sample)
             else:
                 uri = spark_path(sample.storage_provider.spark_uri(sample.partition_prefix(), client))
                 frame = self.session.read.format("delta").load(uri)
@@ -366,7 +370,7 @@ class SparkEngine:
                 raise
             raise EngineError(
                 f"A sessão do Spark não lê Delta ({sample.name}). Fabric, Synapse e Databricks já trazem; nas outras, "
-                "suba a sessão com o pacote io.delta:delta-spark, ou use engine=Engine.PANDAS."
+                "suba a sessão com o pacote io.delta:delta-spark, ou use engine=Engine.POLARS."
             ) from None
         column = sample.save_by.partition_column
         if column is not None:
@@ -386,43 +390,93 @@ class SparkEngine:
     ) -> Any:
         """Lê os arquivos da entidade, converte para o contrato e mascara o dado pessoal."""
         extension = entity.file_handler.extension
-        reader = self.session.read
         paths = [spark_path(uri) for uri in uris]
         if extension == "parquet":
-            frame = reader.parquet(*paths)
+            groups = [self._in_utc(frame) for frame in self._parquet(paths)]
         elif extension == "csv":
-            options = {"header": True, "inferSchema": False, "quote": '"', "escape": '"', "encoding": "UTF-8"}
-            # AUD-55: o multiLine infere o cabeçalho pelo binaryFiles, que lê o caminho já resolvido de novo
-            # como glob ("[ ]" e "{ }" no nome dão PATH_NOT_FOUND). O cabeçalho vem da leitura por linha (que
-            # não refaz o glob) e vai como schema para a leitura multiLine, que então não infere nada.
-            header = self.session.read.options(**options).option("multiLine", False).csv(paths).schema
-            frame = reader.options(**options).option("multiLine", True).schema(header).csv(paths)
+            groups = self._csv(paths)
         else:
             raise EngineError(
                 f"O engine Spark lê {', '.join(SPARK_FORMATS)}; {entity.name} grava {extension}. "
-                "Use engine=Engine.PANDAS no config desse pipeline."
+                "Use engine=Engine.POLARS no config desse pipeline."
             )
-        if labels is not None:
-            from itertools import chain
-
-            from pyspark.sql import functions as F  # noqa: N812
-
-            # _arquivo (AUD-51): o nome fora do raw é decidido no driver (file_label, o mesmo do pandas) e
-            # casado pela pasta da data e pelo nome que o Spark mostra no _metadata (o nome da URI do Java,
-            # com %XX, em NFC ou NFD) ou cru; nome que não está no mapa sai *** e nunca aberto.
-            keys: Dict[str, str] = {}
-            for (folder, name), label in labels.items():
-                for form in _spark_name_forms(name):
-                    keys[f"{folder}/{form}"] = label
-            mapping = F.create_map(*[F.lit(value) for value in chain.from_iterable(keys.items())])
-            where = F.concat(
-                F.regexp_extract(F.col("_metadata.file_path"), r"([^/]+)/[^/]+$", 1),
-                F.lit("/"),
-                F.col("_metadata.file_name"),
-            )
-            frame = frame.withColumn(FILE_COLUMN, F.coalesce(F.element_at(mapping, where), F.lit(REDACTED)))
-        frame = self.conform(entity, frame)
+        # cada grupo no tipo do contrato antes da união: assim ela casa pelo nome, e nunca pela posição
+        frames = []
+        for frame in groups:
+            entity.require_header(frame.drop(ReadBatches.EXCESS).columns)
+            if labels is not None:
+                frame = frame.withColumn(FILE_COLUMN, self._file_names(labels))
+            frames.append(self._convert(entity, frame, csv=extension == "csv"))
+        frame = reduce(lambda one, other: one.unionByName(other, allowMissingColumns=True), frames)
         return self.mask(entity, frame, mask_key, lib_columns=(FILE_COLUMN,) if labels is not None else ())
+
+    def _parquet(self, paths: Sequence[str]) -> List[Any]:
+        """Os arquivos juntos, com as colunas de todos; se os tipos não batem entre eles, um por vez."""
+        try:
+            return [self.session.read.option("mergeSchema", len(paths) > 1).parquet(*paths)]
+        except Exception as exc:
+            if len(paths) == 1 or "MERGE" not in str(exc).upper():
+                raise
+            return self._by_schema(paths, lambda path: self.session.read.parquet(path).schema,
+                                   lambda schema, same: self.session.read.parquet(*same))
+
+    def _in_utc(self, frame: Any) -> Any:
+        """Data e hora gravada com fuso (por outro sistema) vira o horário UTC, como nos outros motores."""
+        from pyspark.sql import functions as F  # noqa: N812
+        from pyspark.sql import types as T  # noqa: N812
+
+        zone = self.session.conf.get("spark.sql.session.timeZone")
+        zoned = [f.name for f in frame.schema.fields if isinstance(f.dataType, T.TimestampType)]
+        for name in zoned:
+            frame = frame.withColumn(name, F.to_utc_timestamp(f"`{name}`", zone))
+        return frame
+
+    def _csv(self, paths: Sequence[str]) -> List[Any]:
+        """Um DataFrame por cabeçalho diferente: no Spark, o cabeçalho de um arquivo valeria para todos."""
+        from pyspark.sql import types as T  # noqa: N812
+
+        options = {"header": True, "inferSchema": False, "quote": '"', "escape": '"', "encoding": "UTF-8"}
+
+        def header(path: str) -> Any:
+            # AUD-55: o multiLine infere o cabeçalho pelo binaryFiles, que lê o caminho já resolvido de novo como glob
+            # ("[ ]" e "{ }" no nome dão PATH_NOT_FOUND). O cabeçalho vem da leitura por linha, que não refaz o glob.
+            return self.session.read.options(**options).option("multiLine", False).csv(path).schema
+
+        def read(schema: Any, same: Sequence[str]) -> Any:
+            wider = T.StructType([*schema.fields, T.StructField(ReadBatches.EXCESS, T.StringType())])
+            return self.session.read.options(**options).option("multiLine", True).schema(wider).csv(list(same))
+
+        return self._by_schema(paths, header, read)
+
+    @staticmethod
+    def _by_schema(paths: Sequence[str], schema_of: Any, read: Any) -> List[Any]:
+        """``read(schema, arquivos)`` para cada grupo de arquivos com o mesmo schema."""
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            schemas = list(pool.map(schema_of, paths))
+        groups: Dict[str, Tuple[Any, List[str]]] = {}
+        for path, schema in zip(paths, schemas, strict=True):
+            groups.setdefault(schema.json(), (schema, []))[1].append(path)
+        return [read(schema, same) for schema, same in groups.values()]
+
+    @staticmethod
+    def _file_names(labels: Dict[Tuple[str, str], str]) -> Any:
+        """A coluna ``_arquivo``."""
+        from pyspark.sql import functions as F  # noqa: N812
+
+        # AUD-51: o nome fora do raw é decidido no driver (file_label, o mesmo dos outros motores) e
+        # casado pela pasta da data e pelo nome que o Spark mostra no _metadata (o nome da URI do Java,
+        # com %XX, em NFC ou NFD) ou cru; nome que não está no mapa sai *** e nunca aberto.
+        keys: Dict[str, str] = {}
+        for (folder, name), label in labels.items():
+            for form in _spark_name_forms(name):
+                keys[f"{folder}/{form}"] = label
+        mapping = F.create_map(*[F.lit(value) for value in chain.from_iterable(keys.items())])
+        where = F.concat(
+            F.regexp_extract(F.col("_metadata.file_path"), r"([^/]+)/[^/]+$", 1),
+            F.lit("/"),
+            F.col("_metadata.file_name"),
+        )
+        return F.coalesce(F.element_at(mapping, where), F.lit(REDACTED))
 
     def empty_frame(self, entity: BaseEntity, columns: Sequence[str] = ()) -> Any:
         frame = self.session.createDataFrame([], entity.schema("spark"))
@@ -430,61 +484,75 @@ class SparkEngine:
 
     def conform(self, entity: BaseEntity, frame: Any) -> Any:
         """Converte as colunas do contrato para o tipo da entidade. Valor que não converte é ContractError."""
-        if not entity.is_typed():
-            return frame
-        from pyspark.sql import functions as F  # noqa: N812
+        return self._convert(entity, frame) if entity.is_typed() else frame
 
-        types = {f.name: f.dataType for f in entity.schema("spark").fields}
+    def _convert(self, entity: BaseEntity, frame: Any, csv: bool = False) -> Any:
+        """A conversão da lib em cada nó: o mesmo valor vira o mesmo dado no Polars, no pandas e no Spark."""
+        from pyspark.sql import functions as F  # noqa: N812
+        from pyspark.sql import types as T  # noqa: N812
+        from pyspark.sql.pandas.types import to_arrow_schema
+
         personal = personal_columns(entity)
-        columns = {str(c): c for c in entity.columns()}
+        types = {f.name: f.dataType for f in entity.schema("spark").fields} if entity.is_typed() else {}
         current = {f.name: f.dataType for f in frame.schema.fields}
-        casts = {
-            name: dtype
-            for name, dtype in types.items()
-            if name in current and name not in personal and current[name] != dtype
+        differ = [n for n, kind in types.items() if n in current and n not in personal and current[n] != kind]
+        moved = [n for n in differ if not self._same_value(current[n], types[n])]
+        if moved or csv:
+            self._refuse_unreadable(entity, frame, moved, csv)
+            fields = []
+            for item in frame.drop(ReadBatches.EXCESS).schema.fields:
+                kind = types[item.name] if item.name in moved else item.dataType
+                kind = T.TimestampNTZType() if isinstance(kind, T.TimestampType) else kind  # sem fuso, como no contrato
+                fields.append(T.StructField(item.name, kind, True, item.metadata))
+            schema = T.StructType(fields)
+            frame = frame.mapInArrow(ReadBatches(entity, moved, to_arrow_schema(schema), csv), schema)
+        columns = []
+        for item in frame.schema.fields:
+            found = F.col(f"`{item.name}`")
+            if item.name in types and item.name not in personal and item.dataType != types[item.name]:
+                found = found.cast(types[item.name])
+            if isinstance(types.get(item.name), T.DoubleType) and item.name not in personal:
+                found = F.when(~F.isnan(found), found)  # NaN é nulo em todo motor
+            columns.append(found.alias(item.name, metadata=item.metadata))
+        return frame.select(*columns)
+
+    @staticmethod
+    def _same_value(found: Any, wanted: Any) -> bool:
+        """O Spark converte sozinho sem mudar o valor? (inteiro e real menores, data e hora sem fuso)"""
+        pair = (found.typeName(), wanted.typeName())
+        return pair in {
+            ("byte", "long"), ("short", "long"), ("integer", "long"), ("float", "double"),
+            ("timestamp_ntz", "timestamp"), ("date", "timestamp"),
         }
-        if not casts:
-            return frame
-        converted = frame.select(
-            *[
-                F.expr(f"try_cast(`{name}` AS {casts[name].simpleString()})").alias(name)
-                if name in casts
-                else F.col(f"`{name}`")
-                for name in frame.columns
-            ]
-        )
-        checks = [
-            F.sum(
-                F.when(
-                    F.col(f"`{name}`").isNotNull() & F.expr(f"try_cast(`{name}` AS {dtype.simpleString()})").isNull(), 1
-                ).otherwise(0)
-            ).alias(name)
-            for name, dtype in casts.items()
-        ]
-        row = frame.select(F.count(F.lit(1)).alias(_TOTAL_ROWS), *checks).collect()[0].asDict()
-        total = int(row.pop(_TOTAL_ROWS) or 0)
-        # AUD-44: contagem e tipo encontrado, nunca o valor; o Spark não tem posição de linha
-        problems = tuple(
-            RuleResult(
-                entity=entity.name,
-                rule="tipo",
-                severity="error",
-                failed_rows=int(count),
-                total_rows=total,
-                column=name,
-                message=type_problem_text(
-                    entity.name, name, dtype_name(columns[name].dtype), int(count), total, current[name].simpleString()
-                ),
+
+    @staticmethod
+    def _refuse_unreadable(entity: BaseEntity, frame: Any, columns: Sequence[str], csv: bool) -> None:
+        """Valor que não converte ou linha quebrada é erro, com a contagem e nunca o valor (AUD-44)."""
+        names = [f"`{c}`" for c in (frame.columns if csv else columns)]
+        check = ReadBatches(entity, columns, None, csv, check=True)
+        parts = [json.loads(row[0]) for row in frame.select(*names).mapInArrow(check, check.SCHEMA).collect()]
+        broken = sum(part["broken"] for part in parts)
+        if broken:
+            raise EngineError(
+                f"{entity.name}: {broken} linha(s) do CSV com campos a mais que o cabeçalho ou texto fora do UTF-8; o "
+                "conteúdo não é mostrado."
             )
-            for name, count in row.items()
-            if count
-        )
+        total = sum(part["rows"] for part in parts)
+        kinds = {f.name: f.dataType.simpleString() for f in frame.schema.fields}
+        declared = {str(c): c for c in entity.columns()}
+        problems = []
+        for name in columns:
+            count = sum(part["failed"][name] for part in parts)
+            if count:
+                expected = dtype_name(declared[name].dtype)
+                message = type_problem_text(entity.name, name, expected, count, total, kinds[name])
+                problems.append(RuleResult(entity=entity.name, rule="tipo", severity="error", failed_rows=count,
+                                           total_rows=total, column=name, message=message))
         if problems:
-            raise ContractError(ValidationReport(entity.name, total, problems))
-        return converted
+            raise ContractError(ValidationReport(entity.name, total, tuple(problems)))
 
     def mask(self, entity: Any, frame: Any, mask_key: Optional[MaskKey], lib_columns: Sequence[str] = ()) -> Any:
-        """Mascara as colunas pessoais com o ``apply_masks`` da lib, em cada partição (mesmo HMAC do pandas)."""
+        """Mascara as colunas pessoais com o ``apply_masks`` da lib, em cada partição (o mesmo HMAC em todo motor)."""
         personal = personal_columns(entity)
         present = [c for c in frame.columns if c in personal]
         undeclared = undeclared_columns(frame, entity, allow=tuple(lib_columns))
@@ -516,8 +584,8 @@ class SparkEngine:
             else:
                 fields.append(spark_field)
         contract = entity if isinstance(entity, type) else type(entity)
-        batches = MaskBatches(contract, key, [*present, *undeclared], [c for c in lib_columns if c in frame.columns])
-        return frame.mapInPandas(batches, T.StructType(fields))
+        batches = MaskBatches(contract, key, [c for c in lib_columns if c in frame.columns])
+        return frame.mapInArrow(batches, T.StructType(fields))
 
 
 def _spark_name_forms(name: str) -> List[str]:
@@ -545,4 +613,4 @@ def read_source(
     """Gancho do ``FlowBuilder.collect``."""
     if is_uri_engine(engine):
         return engine.read_source(source, date_reference, client, mask_key, names=names)
-    return engine.from_pandas(source.read(date_reference, client, mask_key, names=names), entity)
+    return engine.from_polars(source.read(date_reference, client, mask_key, names=names), entity)

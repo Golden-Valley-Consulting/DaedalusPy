@@ -6,7 +6,7 @@ from decimal import Decimal as PyDecimal
 from types import SimpleNamespace
 from urllib.parse import unquote
 
-import pandas as pd
+import polars as pl
 import pytest
 
 from daedaluspy.governance.retention import RetentionJob
@@ -46,6 +46,7 @@ from daedaluspy.pipeline_template.base import (
     WriteMode,
 )
 from tests.cloud_fixtures import FakeFilesAPI, azurite, s3_server  # noqa: F401
+from tests.frame_helpers import put
 from tests.governance_helpers import TEMPLATE_LIB
 from tests.lib_fixtures import MASK, Domains, recording_logger
 from tests.table_fixtures import BACKENDS, make_store
@@ -63,7 +64,7 @@ def store(request, tmp_path):
 
 def sales(ids=(1, 2), value="10.50"):
     n = len(ids)
-    return pd.DataFrame({
+    return pl.DataFrame({
         "id_cliente": list(ids),
         "cpf": [CPFS[i % 3] for i in range(n)],
         "valor": [PyDecimal(value)] * n,
@@ -78,35 +79,35 @@ def sales(ids=(1, 2), value="10.50"):
 class TestRoundTrip:
     def test_types_survive(self, store):
         venda = store.entity()(DIA)
-        frame = sales((1, 2, 3)).astype(object)
-        frame.loc[2, ["valor", "peso", "nota", "data_venda", "hora", "ativo"]] = None
+        vazias = ["valor", "peso", "nota", "data_venda", "hora", "ativo"]
+        frame = sales((1, 2, 3)).with_columns(pl.when(pl.col("id_cliente") < 3).then(pl.col(vazias)))
         path = venda.write_data_by_date(frame, store.client, MASK)
         assert path.endswith("/_date_reference=2026-12-18") and path == venda.path_by_date()
-        got = venda.read_data_by_date(store.client, MASK).sort_values("id_cliente").reset_index(drop=True)
-        assert list(got.columns) == venda.column_names()
-        first = got.iloc[0]
-        assert (first.valor, first.peso, bool(first.ativo)) == (PyDecimal("10.50"), 1.25, True)
-        assert pd.Timestamp(first.data_venda).date() == date(2026, 12, 18)
-        assert pd.Timestamp(first.hora) == pd.Timestamp(2026, 12, 18, 23, 59, 58, 123456)
-        assert first.nota == "ação 'x' \"y\" % 日本"
-        assert got.iloc[2][["valor", "peso", "nota", "data_venda", "hora", "ativo"]].isna().all()
+        got = venda.read_data_by_date(store.client, MASK).sort("id_cliente")
+        assert got.columns == venda.column_names()
+        first = got.row(0, named=True)
+        assert (first["valor"], first["peso"], first["ativo"]) == (PyDecimal("10.50"), 1.25, True)
+        assert first["data_venda"] == date(2026, 12, 18)
+        assert first["hora"] == datetime(2026, 12, 18, 23, 59, 58, 123456)
+        assert first["nota"] == "ação 'x' \"y\" % 日本"
+        assert got.select(vazias).row(2) == (None,) * 6
 
     def test_overwrite_only_the_part(self, store):
         Venda = store.entity()
         Venda(DIA).write_data_by_date(sales((1, 2)), store.client, MASK)
         Venda(OUTRO).write_data_by_date(sales((3,)), store.client, MASK)
         Venda(DIA).write_data_by_date(sales((7,)), store.client, MASK)
-        assert list(Venda(DIA).read_data_by_date(store.client, MASK).id_cliente) == [7]
-        assert list(Venda(OUTRO).read_data_by_date(store.client, MASK).id_cliente) == [3]
+        assert list(Venda(DIA).read_data_by_date(store.client, MASK)["id_cliente"]) == [7]
+        assert list(Venda(OUTRO).read_data_by_date(store.client, MASK)["id_cliente"]) == [3]
 
     def test_empty_write_clears_the_part(self, store):
         Venda = store.entity()
         Venda(DIA).write_data_by_date(sales((1, 2)), store.client, MASK)
         Venda(OUTRO).write_data_by_date(sales((3,)), store.client, MASK)
-        Venda(DIA).write_data_by_date(sales((1,)).iloc[0:0], store.client, MASK)
+        Venda(DIA).write_data_by_date(sales((1,)).clear(), store.client, MASK)
         with pytest.raises(StorageNotFound):
             Venda(DIA).read_data_by_date(store.client, MASK)
-        assert list(Venda(OUTRO).read_data_by_date(store.client, MASK).id_cliente) == [3]
+        assert list(Venda(OUTRO).read_data_by_date(store.client, MASK)["id_cliente"]) == [3]
 
     @pytest.mark.parametrize("layout, value, tail", [
         ("datetime", DIA, "/_date_reference=2026-12-18T09:05"),
@@ -118,7 +119,7 @@ class TestRoundTrip:
         write, read = getattr(venda, f"write_data_by_{layout}"), getattr(venda, f"read_data_by_{layout}")
         assert write(sales((1, 2)), store.client, MASK).endswith(tail)
         write(sales((5,)), store.client, MASK)
-        assert list(read(store.client, MASK).id_cliente) == [5]
+        assert list(read(store.client, MASK)["id_cliente"]) == [5]
         assert unquote(getattr(venda, f"uri_by_{layout}")(store.client)).endswith(tail)
 
     def test_missing_table_and_part(self, store):
@@ -142,10 +143,10 @@ class TestModes:
         Venda(OUTRO).write_data_by_date(sales((1,)), store.client, MASK)
         self._write(Venda(DIA), sales((1, 2)), store, "merge")
         self._write(Venda(DIA), sales((2, 3), value="99.00"), store, "merge")
-        got = Venda(DIA).read_data_by_date(store.client, MASK).sort_values("id_cliente")
-        assert list(got[["id_cliente", "valor"]].itertuples(index=False, name=None)) == [
+        got = Venda(DIA).read_data_by_date(store.client, MASK).sort("id_cliente")
+        assert got.select("id_cliente", "valor").rows() == [
             (1, PyDecimal("10.50")), (2, PyDecimal("99.00")), (3, PyDecimal("99.00"))]
-        assert list(Venda(OUTRO).read_data_by_date(store.client, MASK).valor) == [PyDecimal("10.50")]
+        assert list(Venda(OUTRO).read_data_by_date(store.client, MASK)["valor"]) == [PyDecimal("10.50")]
 
     def test_append_refuses_repeated_key(self, store):
         venda = store.entity()(DIA)
@@ -153,7 +154,7 @@ class TestModes:
         self._write(venda, sales((3,)), store, "append")
         with pytest.raises(ContractError, match="primary_key"):
             self._write(venda, sales((3, 4)), store, "append")
-        assert sorted(venda.read_data_by_date(store.client, MASK).id_cliente) == [1, 2, 3]
+        assert sorted(venda.read_data_by_date(store.client, MASK)["id_cliente"]) == [1, 2, 3]
 
 
 class TestPrivacy:
@@ -161,7 +162,7 @@ class TestPrivacy:
         venda = store.entity()(DIA)
         venda.write_data_by_date(sales((1, 2)), store.client, MASK)
         got = venda.read_data_by_date(store.client, MASK)
-        assert not set(got.cpf) & set(CPFS)
+        assert not set(got["cpf"]) & set(CPFS)
         for cpf in CPFS:
             assert cpf.encode() not in store.raw_bytes()
 
@@ -170,14 +171,14 @@ class TestPrivacy:
         venda.write_data_by_date(sales((1, 2)), store.client, MASK)
         clear = store.entity(filename="outra")(DIA)
         clear.write_data_by_date(sales((1, 2)), store.client, MASK)
-        assert sorted(venda.read_data_by_date(store.client, MASK).cpf) == sorted(clear.read_data_by_date(store.client, MASK).cpf)
+        assert sorted(venda.read_data_by_date(store.client, MASK)["cpf"]) == sorted(clear.read_data_by_date(store.client, MASK)["cpf"])
 
     def test_purge_erases_the_history(self, store):
         venda = store.entity(tier=DataLayerOptions.RAW)(DIA)
         venda.write_data_by_date(sales((1, 2)), store.client, MASK)
         aberto = CPFS[0].encode()
         assert not store.raw_bytes() or aberto in store.raw_bytes()  # raw guarda o dado como veio
-        venda.write_data_by_date(sales((1, 2)).assign(cpf=CPFS[2]), store.client, MASK)
+        venda.write_data_by_date(put(sales((1, 2)), cpf=CPFS[2]), store.client, MASK)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", CatalogWarning)  # o que a plataforma guarda e a lib não apaga
             venda._purge_table(store.client)
@@ -202,13 +203,13 @@ class TestSchema:
     def test_new_contract_column_is_added(self, store):
         store.entity()(DIA).write_data_by_date(sales(), store.client, MASK)
         novo = store.entity(extra=True)
-        assert novo(DIA).read_data_by_date(store.client, MASK).canal.isna().all()
-        novo(OUTRO).write_data_by_date(sales().assign(canal="loja"), store.client, MASK)
-        assert set(novo(OUTRO).read_data_by_date(store.client, MASK).canal) == {"loja"}
-        assert novo(DIA).read_data_by_date(store.client, MASK).canal.isna().all()
+        assert novo(DIA).read_data_by_date(store.client, MASK)["canal"].is_null().all()
+        novo(OUTRO).write_data_by_date(put(sales(), canal="loja"), store.client, MASK)
+        assert set(novo(OUTRO).read_data_by_date(store.client, MASK)["canal"]) == {"loja"}
+        assert novo(DIA).read_data_by_date(store.client, MASK)["canal"].is_null().all()
 
     def test_column_out_of_the_contract_is_refused(self, store):
-        store.entity(extra=True)(DIA).write_data_by_date(sales().assign(canal="loja"), store.client, MASK)
+        store.entity(extra=True)(DIA).write_data_by_date(put(sales(), canal="loja"), store.client, MASK)
         with pytest.raises(TableSchemaError, match="canal"):
             store.entity()(DIA).write_data_by_date(sales(), store.client, MASK)
 
@@ -227,7 +228,7 @@ class TestSchema:
 
         with pytest.raises(TableSchemaError):
             store.entity(columns=Columns)(DIA).write_data_by_date(
-                pd.DataFrame({"id_cliente": [1], "peso": ["1"]}), store.client, MASK)
+                pl.DataFrame({"id_cliente": [1], "peso": ["1"]}), store.client, MASK)
 
 
 class TestFreshness:
@@ -280,7 +281,7 @@ class TestForeignTable:
         pedido = self._erp(store)
         assert pedido.path_by_table().endswith(f"{store.schema}.SC5010")
         got = pedido.read_data_by_table(store.client)
-        assert got.to_dict("records") == [{"C5_NUM": "000001", "C5_TOTAL": 10.5}]
+        assert got.to_dicts() == [{"C5_NUM": "000001", "C5_TOTAL": 10.5}]
         with pytest.raises(TableSchemaError, match="_written_at"):
             pedido.write_data_by_table(got, store.client)
         assert len(pedido.read_data_by_table(store.client)) == 1
@@ -361,7 +362,7 @@ class TestRetention:
     def test_delete_by_partition(self, store):
         Venda = store.entity(tier=DataLayerOptions.RAW)
         Venda(datetime(2015, 1, 1)).write_data_by_date(sales((1, 2)), store.client, MASK)
-        Venda(DIA).write_data_by_date(sales((3,)).assign(cpf=CPFS[2]), store.client, MASK)
+        Venda(DIA).write_data_by_date(put(sales((3,)), cpf=CPFS[2]), store.client, MASK)
         report = self._run(store, Venda, Retention(years=5))
         assert report.applied and [i.day.year for p in report.plans for i in p.items if i.changes] == [2015]
         assert [p.day.year for p in Venda(DIA).table_partitions(store.client)] == [2026]
@@ -369,13 +370,12 @@ class TestRetention:
 
     def test_anonymize_rows_by_date(self, store):
         Venda = store.entity(tier=DataLayerOptions.RAW)
-        frame = sales((1, 2))
-        frame["data_venda"] = [date(2015, 1, 1), date(2026, 12, 1)]
+        frame = put(sales((1, 2)), data_venda=[date(2015, 1, 1), date(2026, 12, 1)])
         Venda(DIA).write_data_by_date(frame, store.client, MASK)
         rule = Retention(years=5, after="data_venda", then=Erasure.ANONYMIZE)
         self._run(store, Venda, rule)
-        got = Venda(DIA)._load(Venda(DIA).path_by_date(), store.client).sort_values("id_cliente")
-        assert list(got.cpf) == ["***", CPFS[1]]
+        got = Venda(DIA)._load(Venda(DIA).path_by_date(), store.client).sort("id_cliente")
+        assert list(got["cpf"]) == ["***", CPFS[1]]
         assert store.extension == "sql" or CPFS[0].encode() not in store.raw_bytes()
         again = self._run(store, Venda, rule)  # de novo não muda nada
         assert not [i for p in again.plans for i in p.items if i.changes]
@@ -393,7 +393,7 @@ class TestPipeline:
                 self.fonte = fonte
 
             def execute(self, data):
-                return data.read(self.fonte).drop(columns="_arquivo", errors="ignore")
+                return data.read(self.fonte).drop("_arquivo", strict=False)
 
         config = PipelineConfig(name="vendas_copia_clear", logger=recording_logger(), success_message="ok",
                                 error_message="erro", mask_key=MASK)
@@ -409,7 +409,7 @@ class TestPipeline:
         for window, ids in ((Window.days(2), [1, 2, 3]), (Window.latest(), [3])):
             day = date(2026, 12, 19) if window.kind == "days" else date(2026, 12, 25)
             self._flow(Source(Origem, client=store.client, window=window), Target(Alvo, client=store.client)).run(day)
-            assert sorted(Alvo().read_data_by_table(store.client, MASK).id_cliente) == ids
+            assert sorted(Alvo().read_data_by_table(store.client, MASK)["id_cliente"]) == ids
 
     def test_datetime_source(self, store):
         Origem = store.entity("datetime", tier=DataLayerOptions.RAW)
@@ -417,7 +417,7 @@ class TestPipeline:
         Origem(DIA.replace(hour=18)).write_data_by_datetime(sales((2,)), store.client, MASK)
         Alvo = store.entity(filename="alvo")
         self._flow(Source(Origem, client=store.client), Target(Alvo, client=store.client)).run(DIA)
-        assert sorted(Alvo(DIA).read_data_by_date(store.client, MASK).id_cliente) == [1, 2]
+        assert sorted(Alvo(DIA).read_data_by_date(store.client, MASK)["id_cliente"]) == [1, 2]
 
     def test_merge_after_a_new_column(self, store):
         Antes = store.entity(filename="alvo")
@@ -430,11 +430,12 @@ class TestPipeline:
             setattr(Columns, name, getattr(Antes.Columns, name))
         Depois = type("Venda", (Antes,), {"Columns": Columns, "__doc__": "Com a coluna nova antes das outras."})
         Origem = type("Venda", (store.entity(filename="origem"),), {"Columns": Columns, "__doc__": "Origem."})
-        Origem(DIA).write_data_by_date(sales((2, 3)).assign(canal="loja"), store.client, MASK)
+        Origem(DIA).write_data_by_date(put(sales((2, 3)), canal="loja"), store.client, MASK)
         for _ in range(2):
             self._flow(Source(Origem, client=store.client), Target(Depois, client=store.client, mode=WriteMode.MERGE)).run(DIA)
-        found = Depois(DIA).read_data_by_date(store.client, MASK).set_index("id_cliente").canal
-        assert sorted(found.index) == [1, 2, 3] and found[2] == found[3] == "loja"
+        found = Depois(DIA).read_data_by_date(store.client, MASK)
+        canal = dict(found.select("id_cliente", "canal").rows())
+        assert sorted(canal) == [1, 2, 3] and canal[2] == canal[3] == "loja"
 
     def test_each_file_merges_into_the_table(self, store, tmp_path):
         lake = LocalStorageProvider(tmp_path / "arquivos", "datalake").client()
@@ -461,8 +462,8 @@ class TestPipeline:
         flow.run(DIA)
         Recebida(DIA).write_data_by_file(sales((2, 4), value="7.00"), "a.csv", lake, MASK)
         flow.run(DIA)
-        got = Alvo(DIA).read_data_by_date(store.client, MASK).sort_values("id_cliente")
-        assert list(got.id_cliente) == [1, 2, 3, 4] and got.valor.iloc[1] == PyDecimal("7.00")
+        got = Alvo(DIA).read_data_by_date(store.client, MASK).sort("id_cliente")
+        assert list(got["id_cliente"]) == [1, 2, 3, 4] and got["valor"][1] == PyDecimal("7.00")
         assert lake.list_paths("_control") or store.provider().stores_files
 
 
@@ -503,7 +504,7 @@ class TestServer:
             done = list(pool.map(write, ["1.00", "2.00", "3.00", "4.00"]))
         assert any(done)
         got = Venda(DIA).read_data_by_date(store.client, MASK)
-        assert len(got) == 300 and got.valor.nunique() == 1
+        assert len(got) == 300 and got["valor"].n_unique() == 1
 
 
 class TestConfig:

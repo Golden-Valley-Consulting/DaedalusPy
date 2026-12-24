@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from daedaluspy.project.discovery import purge_modules
+from tests.frame_helpers import put
 from tests.governance_helpers import copy_example, cpf
 from tests.test_example_vendas import MASK_KEY, PIPELINE, lib, seed
 
@@ -46,12 +47,10 @@ def canary(project, monkeypatch):
                        f"DefaultEndpointsProtocol=https;AccountName=conta;AccountKey={CANARY_SECRET};EndpointSuffix=x")
     seed(project)
     with lib(project) as (lake, _, Cliente, _vc):
-        clientes = Cliente.fake(rows=3, seed=11)
-        clientes["id_cliente"] = [1, 2, 3]
-        clientes["cpf"] = [CANARY_CPF, cpf("100200300"), cpf("400500600")]
-        clientes["nome"] = [CANARY_NAME, "Bruno Lima", "Carla Dias"]
-        clientes["email"] = [CANARY_EMAIL, "bruno@example.com", "carla@example.com"]
-        clientes["uf"] = ["SP", "BA", "RS"]
+        clientes = put(Cliente.fake(rows=3, seed=11), id_cliente=[1, 2, 3],
+                       cpf=[CANARY_CPF, cpf("100200300"), cpf("400500600")],
+                       nome=[CANARY_NAME, "Bruno Lima", "Carla Dias"],
+                       email=[CANARY_EMAIL, "bruno@example.com", "carla@example.com"], uf=["SP", "BA", "RS"])
         Cliente(datetime(2026, 12, 18)).write_data_by_date(clientes, lake.client, lake.mask_key)
     raw = Path(str(lake.client.root)) / "datalake" / "raw" / "meuerp" / "cliente" / "2026" / "12" / "2026.12.18" / "cliente.csv"
     assert CANARY_CPF in raw.read_text(encoding="utf-8")  # o raw guarda o dado aberto (acesso pelo RBAC do storage)
@@ -163,11 +162,11 @@ def test_step_failure_message_does_not_leak(canary, cli_runner, monkeypatch, tmp
     steps = canary / "sparkJobsFiles" / PIPELINE / "steps.py"
     source = steps.read_text(encoding="utf-8")
     poisoned = source.replace(
-        "        venda = data.target\n        return venda.assign(**{V.VALOR_LIQUIDO:",
+        "        liquido = pl.col(V.VALOR_BRUTO)",
         "        raise ConnectionError(\n"
         f"            'AccountKey={CANARY_SECRET}; cliente {CANARY_CPF_FMT} ({CANARY_CPF}) <{CANARY_EMAIL}>'\n"
         "        )\n"
-        "        venda = data.target\n        return venda.assign(**{V.VALOR_LIQUIDO:",
+        "        liquido = pl.col(V.VALOR_BRUTO)",
         1,
     )
     assert poisoned != source
@@ -206,7 +205,7 @@ def test_step_failure_message_does_not_leak(canary, cli_runner, monkeypatch, tmp
 @pytest.mark.parametrize("poison", ["token", "segredos"])
 def test_step_error_with_token_and_loose_secrets_does_not_leak(canary, cli_runner, monkeypatch, tmp_path, poison):
     """
-    AUD-02: o step realista que faz ``pd.to_numeric`` no nome mascarado põe o token HMAC do
+    AUD-02: o step realista que faz ``cast`` para número no nome mascarado põe o token HMAC do
     titular na mensagem; outro levanta com segredo fora do formato ``chave=valor`` (valor de
     variável de ambiente, JWT e senha em URL). Nada disso pode sair no CLI, no
     ``run_results.json`` (global e do pipeline) nem no controle do lake.
@@ -216,7 +215,7 @@ def test_step_error_with_token_and_loose_secrets_does_not_leak(canary, cli_runne
     steps = canary / "sparkJobsFiles" / PIPELINE / "steps.py"
     source = steps.read_text(encoding="utf-8")
     if poison == "token":
-        raising = "        pd.to_numeric(data.target[V.NOME_CLIENTE])  # ValueError com o token na mensagem\n"
+        raising = "        data.target[V.NOME_CLIENTE].cast(pl.Float64)  # InvalidOperationError com o token na mensagem\n"
     else:
         raising = (
             "        import os\n"
@@ -225,8 +224,8 @@ def test_step_error_with_token_and_loose_secrets_does_not_leak(canary, cli_runne
             + CANARY_URL_PASSWORD + "@db.interno/vendas')\n"
         )
     poisoned = source.replace(
-        "        venda = data.target\n        return venda.assign(**{V.VALOR_LIQUIDO:",
-        raising + "        venda = data.target\n        return venda.assign(**{V.VALOR_LIQUIDO:",
+        "        liquido = pl.col(V.VALOR_BRUTO)",
+        raising + "        liquido = pl.col(V.VALOR_BRUTO)",
         1,
     )
     assert poisoned != source
@@ -244,7 +243,7 @@ def test_step_error_with_token_and_loose_secrets_does_not_leak(canary, cli_runne
         outputs.append((" ".join(argv), result))
         assert result["returncode"] == 1, (argv, result["stdout"], result["stderr"])
     first = outputs[0][1]["stdout"] + outputs[0][1]["stderr"]
-    assert "CalculaValorLiquido" in first and ("ValueError" if poison == "token" else "RuntimeError") in first
+    assert "CalculaValorLiquido" in first and ("InvalidOperationError" if poison == "token" else "RuntimeError") in first
 
     leaks: list = []
     for argv, result in outputs:

@@ -32,6 +32,7 @@ from daedaluspy.generators.render import stamped
 from daedaluspy.lib_template import MANAGED_FILES
 from daedaluspy.project.discovery import purge_modules
 from tests.cloud_fixtures import azurite_container
+from tests.frame_helpers import put
 from tests.governance_helpers import cpf
 
 pytest_plugins = ["tests.cloud_fixtures"]
@@ -103,11 +104,8 @@ def _seed(root: Path):
             ]
         ])
         PedidoVenda(DAY).write_data_by_date(pedidos, client, mask)
-        clientes = Cliente.fake(rows=3, seed=7)
-        clientes["id_cliente"] = list(NAMES)
-        clientes["nome"] = list(NAMES.values())
-        clientes["email"] = ["ana@example.com", "bruno@example.com", "carla@example.com"]
-        clientes["uf"] = ["SP", "BA", "RS"]
+        clientes = put(Cliente.fake(rows=3, seed=7), id_cliente=list(NAMES), nome=list(NAMES.values()),
+                       email=["ana@example.com", "bruno@example.com", "carla@example.com"], uf=["SP", "BA", "RS"])
         Cliente(DAY).write_data_by_date(clientes, client, mask)
     finally:
         sys.path.remove(str(root))
@@ -250,12 +248,9 @@ class Lake:
                     for i, c, q, d, s in [(1, 1, 2, "0.00", "aberto"), (2, 2, 3, "5.00", "faturado"), (3, 3, 1, "0.00", "cancelado")]
                 ])
                 PedidoVenda(when).write_data_by_date(pedidos, client, mask)
-                clientes = Cliente.fake(rows=3, seed=7)
-                clientes["id_cliente"] = [1, 2, 3]
-                clientes["nome"] = list(NAMES.values())
-                clientes["email"] = list(EMAILS)
-                clientes["uf"] = ["SP", "BA", "RS"]
-                clientes["data_cadastro"] = date(2020, 1, 1)  # além dos 5 anos de retenção em 2026-12-20
+                clientes = put(Cliente.fake(rows=3, seed=7), id_cliente=[1, 2, 3], nome=list(NAMES.values()), email=list(EMAILS),
+                               uf=["SP", "BA", "RS"],
+                               data_cadastro=date(2020, 1, 1))  # além dos 5 anos de retenção em 2026-12-20
                 Cliente(when).write_data_by_date(clientes, client, mask)
             return list(clientes["cpf"])
 
@@ -265,7 +260,7 @@ class Lake:
             from corp_data.data.clear.venda_cliente import VendaCliente
 
             frame = VendaCliente(datetime(2026, 12, day)).read_data_by_date(client, mask)
-        frame = frame.sort_values(["id_pedido", "item"]).reset_index(drop=True)
+        frame = frame.to_pandas().sort_values(["id_pedido", "item"]).reset_index(drop=True)
         return json.loads(frame.to_json(orient="records", date_format="iso"))
 
 
@@ -412,8 +407,17 @@ def _audit_subject_export_and_retention(lake):
     # órfão do raw: o nome pode ser o de origem (AUD-36), então sai ***, com a pasta e a extensão
     assert [(c, p) for c, _, p in findings if c == "LAKE-02"] == [("LAKE-02", "raw/sem_dono/2026/***.csv")]
     assert ("LAKE-05", "VendaCliente", "clear/vendas/venda_cliente/2026/12/2026.12.15/venda_cliente.parquet") in findings
+    code, whole = lake.json("audit", "cloud", "--date", "2026-12-18")
+    opened = {(f["entity"], f["column"]) for f in whole["result"]["findings"] if f["code"] == "CLOUD-04"}
+    assert code == 3 and ("VendaCliente", "nome_cliente") in opened and "Ana Souza" not in json.dumps(whole)
     lake.delete("clear/vendas/venda_cliente/2026/12/2026.12.15/venda_cliente.parquet")
     lake.delete("raw/sem_dono/2026/x.csv")
+    code, whole = lake.json("audit", "cloud", "--date", "2026-12-18", "--publish")
+    status = {e["entity"]: e["status"] for e in whole["result"]["entities"]}
+    assert code == 0 and status["VendaCliente"] == status["Cliente"] == "conforme", whole
+    published = whole["result"]["published"][0].partition("/")[2]
+    assert published.startswith("_control/audit/") and published in lake.files()
+    lake.delete(published)
 
     code, subject = lake.json("privacy", "subject", "--from", "2026-12-16", "--to", "2026-12-18", stdin=cpfs[0])
     assert code == 0 and subject["result"]["result"] == "found"

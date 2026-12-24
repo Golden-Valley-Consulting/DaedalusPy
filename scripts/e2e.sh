@@ -139,7 +139,7 @@ config = declared(config_module, base.PipelineConfig)(lake=lake, mask_key=mask_k
 sys.exit(declared(flow_module, base.FlowBuilder)(config, run_results_dir=run_results_dir).cli(argv))
 PY
 # Bytecode fora da árvore do projeto (nada de __pycache__ nos arquivos gerados) e num cache que fica
-# entre execuções: pandas e pyarrow não recompilam a cada roteiro. O que é da pasta temporária sai
+# entre execuções: polars, pandas e pyarrow não recompilam a cada roteiro. O que é da pasta temporária sai
 # na limpeza. E2E_PYCACHE troca o lugar do cache.
 unset PYTHONDONTWRITEBYTECODE
 PYCACHE="${E2E_PYCACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/daedaluspy-e2e/pycache}"
@@ -479,7 +479,7 @@ cat >"$PROJECT/$PIPELINE/steps.py" <<'PY'
 import os
 import time
 
-import pandas as pd
+import polars as pl
 
 from .base import PipelineData, ProcessStep, Source
 
@@ -491,7 +491,7 @@ class CriaClienteAtivo(ProcessStep):
         super().__init__(reads=[clientes])
         self.clientes = clientes
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         return data.read(self.clientes)
 
 
@@ -502,16 +502,16 @@ class RemoveNome(ProcessStep):
         super().__init__(reads=[clientes])
         self.clientes = clientes
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         if os.environ.get("E2E_FALHA_STEP"):  # scripts/e2e.sh: step que levanta exceção
             raise RuntimeError("falha injetada pelo e2e")
         if os.environ.get("E2E_FALHA_COM_VALOR"):  # scripts/e2e.sh: erro com o valor da coluna na mensagem
-            pd.to_numeric(data.target["cpf"])
+            data.target["cpf"].cast(pl.Int64)
         if os.environ.get("E2E_DORME"):  # scripts/e2e.sh: tempo para o Ctrl-C chegar no meio do run
             with open(os.environ["E2E_MARCA"], "w", encoding="utf-8") as marca:
                 marca.write("step 2/2 em execução\n")  # prova de que o SIGINT chegou com o step rodando
             time.sleep(float(os.environ["E2E_DORME"]))
-        return data.target.drop(columns=["nome"])
+        return data.target.drop("nome")
 PY
 cat >"$PROJECT/$PIPELINE/tests/test_remove_nome.py" <<'PY'
 """Teste do step RemoveNome: o clear não guarda o nome."""
@@ -530,7 +530,7 @@ def test_remove_nome():
 PY
 cat >"$PROJECT/$MODEL_PIPELINE/steps.py" <<'PY'
 """Steps do pipeline crm_clientes_por_uf_model."""
-import pandas as pd
+import polars as pl
 
 from .base import PipelineData, ProcessStep, Source
 
@@ -542,14 +542,14 @@ class CriaClientesPorUf(ProcessStep):
         super().__init__(reads=[ativos])
         self.ativos = ativos
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
-        return data.read(self.ativos).groupby("uf", as_index=False).agg(clientes=("id_cliente", "count"))
+    def execute(self, data: PipelineData) -> pl.DataFrame:
+        return data.read(self.ativos).group_by("uf").agg(clientes=pl.col("id_cliente").count())
 PY
 cat >"$PROJECT/$FILES_PIPELINE/steps.py" <<'PY'
 """Steps do pipeline fiscal_item_nota_clear: uma nota XML por arquivo."""
 from decimal import Decimal
 
-import pandas as pd
+import polars as pl
 from defusedxml import ElementTree  # XML que vem de fora: sem entidade externa nem bomba de expansão
 
 from .base import PipelineData, ProcessStep, Source
@@ -562,14 +562,14 @@ class CriaItemNota(ProcessStep):
         super().__init__(reads=[notas])
         self.notas = notas
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         nota = ElementTree.parse(data.read(self.notas)).getroot()  # XML quebrado falha aqui (ParseError)
         itens = [
             {"chave": nota.get("chave"), "item": int(item.get("n")), "cpf": nota.get("cpf"),
              "valor": Decimal(item.get("valor"))}
             for item in nota.findall("item")
         ]
-        return pd.DataFrame(itens, columns=["chave", "item", "cpf", "valor"])
+        return pl.DataFrame(itens, schema=["chave", "item", "cpf", "valor"])
 PY
 cat >"$PROJECT/$FILES_PIPELINE/tests/test_steps.py" <<'PY'
 """Teste do step CriaItemNota com um XML pequeno, sem tocar no lake."""
@@ -1283,7 +1283,7 @@ WHEEL="$(ls "$LIB"/dist/corp_data-*.whl | head -1)"
 VENV="$WORK/venv-lib"
 "$PYTHON" -m venv --without-pip "$VENV"
 "$PYTHON" -m pip --python "$VENV/bin/python" install -q --no-deps --no-index "$WHEEL"
-# pandas, pyarrow e as dependências obrigatórias deles vêm do Python do roteiro, sem rede: links numa
+# polars, pandas, pyarrow e as dependências obrigatórias deles vêm do Python do roteiro, sem rede: links numa
 # pasta só com esses pacotes, apontada por um .pth. O site-packages de origem não entra, então nem a
 # instalação editável nem uma instalação normal do daedaluspy chegam ao venv.
 "$PYTHON" - "$VENV" "$WORK/dependencias-venv" <<'PY'
@@ -1296,7 +1296,7 @@ from pathlib import Path
 venv, overlay = Path(sys.argv[1]), Path(sys.argv[2])
 overlay.mkdir()
 # defusedxml: o step de XML do FILE-07; python-dotenv: o extra [dotenv], o notebook lê a chave de um .env
-wanted, todo = set(), ["pandas", "pyarrow", "defusedxml", "python-dotenv"]
+wanted, todo = set(), ["polars", "pandas", "pyarrow", "defusedxml", "python-dotenv"]
 while todo:  # fecho das dependências obrigatórias (sem extras)
     name = re.sub(r"[-_.]+", "-", todo.pop()).lower()
     if name in wanted:
@@ -1469,14 +1469,17 @@ from datetime import datetime
 
 import os
 
+import polars as pl
+
 from corp_data.config.config import EnvSource, LocalConfig, MaskConfig
 from corp_data.data.clear.cliente_ativo import ClienteAtivo
+from corp_data.tools.frames import frame_attrs, with_attrs
 
 cpf, client = sys.stdin.read(), LocalConfig.from_env(os.environ, "datalake")
 key = MaskConfig(env_source=EnvSource.DOTENV, env_file_path=os.environ["E2E_ENV_FILE"]).mask_key()
 ClienteAtivo(datetime(2026, 12, 18)).write_data_by_date(ClienteAtivo.fake(rows=3, seed=5), client, key)
 df = ClienteAtivo(datetime(2026, 12, 18)).read_data_by_date(client, key)
-df["cpf"] = cpf  # os attrs do DataFrame continuam dizendo "hmac"
+df = with_attrs(df.with_columns(cpf=pl.lit(cpf)), frame_attrs(df))  # o marcador continua dizendo "hmac"
 try:
     ClienteAtivo(datetime(2026, 12, 19)).write_data_by_date(df, client, key)
 except Exception as exc:  # recusar (falha fechado) também cumpre a regra 6
@@ -1523,7 +1526,7 @@ VendaLimpa(datetime(2026, 12, 18)).write_data_by_date(VendaLimpa.fake(rows=6, se
                                                       LocalConfig.from_env(os.environ, "datalake"), key)'
 # o step gerado só copia a fonte; o resumo de verdade soma por UF (o alvo tem uf como chave)
 trocar "$NEW/loja_venda_resumo_model/steps.py" '^([ \t]*)return data\.read\(self\.vendas\)$' \
-    '\1return data.read(self.vendas).groupby("uf", as_index=False).agg(total=("valor", "sum"))'
+    '\1return data.read(self.vendas).group_by("uf").agg(total=pl.col("valor").sum())'
 ONDE="$NEW" MOSTRA=$'AVISO GOV-01\nAVISO GOV-02\nbuild e run saem com 3' \
     caso 0 "CRT-05 check de pipeline novo sem PII sai com 0 e avisa a falta de dono" -- "$DAEDALUSPY" check
 ONDE="$NEW" MOSTRA="AVISO GOV-01" \

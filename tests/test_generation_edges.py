@@ -41,8 +41,8 @@ def corp(temp_workspace, cli_runner):
 
 
 @pytest.mark.parametrize("extension, expected", [
-    ("json", "return pd.json_normalize(data.read(self.notas))"),
-    ("xml", 'return pd.read_xml(data.read(self.notas), parser="etree")'),
+    ("json", "return pl.json_normalize(data.read(self.notas))"),
+    ("xml", "return pl.DataFrame([{field.tag: field.text for field in row} for row in rows])"),
 ])
 def test_first_step_of_file_source_returns_dataframe(corp, cli_runner, extension, expected):
     _ok(cli_runner(["create-data", "NotaRecebida", "--tier", "raw", "--cloud", "azure", "--save-by", "file",

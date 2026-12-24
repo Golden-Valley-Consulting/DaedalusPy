@@ -11,6 +11,7 @@ conexão nem lê dado.
 """
 import heapq
 import inspect
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -92,11 +93,14 @@ class ProjectGraph:
     @classmethod
     def from_manifest(cls, manifest: Manifest) -> "ProjectGraph":
         graph = cls()
-        counts: Dict[str, int] = {}
+        names = Counter(entity.class_name for entity in manifest.entities)
+        in_lib = Counter((entity.lib, entity.class_name) for entity in manifest.entities)
         for entity in manifest.entities:
-            counts[entity.class_name] = counts.get(entity.class_name, 0) + 1
-        for entity in manifest.entities:
-            node_id = entity.class_name if counts[entity.class_name] == 1 else f"{entity.lib}.{entity.class_name}"
+            node_id = entity.class_name
+            if in_lib[entity.lib, entity.class_name] > 1:  # a mesma classe em duas camadas da lib
+                node_id = f"{entity.lib}.{entity.tier}.{entity.class_name}"
+            elif names[entity.class_name] > 1:
+                node_id = f"{entity.lib}.{entity.class_name}"
             graph._add_entity(node_id, entity.lib, entity.cls, entity.instance, info=entity)
         for pipeline in manifest.pipelines:
             graph._add_pipeline(pipeline)

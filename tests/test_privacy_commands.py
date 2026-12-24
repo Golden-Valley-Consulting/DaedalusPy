@@ -201,7 +201,9 @@ class TestSubject:
         data = _json(result)["data"]
         assert data["result"] == "found" and data["identifier_kind"] == "e-mail"
         assert set(data["found"]) == {"Cliente", "VendaCliente"} and data["found"]["Cliente"]["column"] == "email"
-        assert data["skipped"] == {"corp_data.ItemNotaFiscal": "subject_key cpf_destinatario é CPF; o identificador é e-mail"}
+        assert data["skipped"] == {
+            "corp_data.ItemNotaFiscal": "subject_key cpf_destinatario é CPF; o identificador é e-mail",
+            "corp_data.NotaFiscalXml": "arquivo .xml sem coluna pessoal declarada: o conteúdo não é lido"}
         stdin(lake["cpfs"][0])  # o CPF continua valendo: ItemNotaFiscal declara CPF e Cliente tem a coluna cpf
         data = _json(_ok(cli_runner(["privacy", "subject", "--json"], cwd=lake["root"])))["data"]
         assert data["found"]["Cliente"]["column"] == "cpf" and data["via"]["Cliente"] == "token de cpf"

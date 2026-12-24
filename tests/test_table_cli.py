@@ -58,6 +58,42 @@ def project(request, temp_workspace, cli_runner):
     return temp_workspace, request.param, client
 
 
+def _audit_cloud(root, store, cli_runner):
+    """Nas mesmas tabelas: o valor é conferido, a tabela sem entidade aparece e o dado aberto não passa por conforme."""
+    command = ["audit", "cloud", "--date", "2026-12-18", "--json"]
+    data = _json(cli_runner(command))["data"]
+    status = {v["entity"]: v["status"] for v in data["entities"]}
+    codes = {(f["code"], f["entity"]) for f in data["findings"]}
+    assert status == {"Pedido": "conforme", "Vendas": "conforme", "Receita": "conforme"}, data["findings"]
+    assert data["summary"]["values_read"] >= 12 and not {"LAKE-08"} & {c for c, e in codes if e == "Pedido"}, codes
+    sys.path.insert(0, str(root))
+    try:
+        import polars as pl
+        from shop.data.clear.vendas import Vendas
+
+        from daedaluspy.project.connections import open_client
+        entity = Vendas(datetime(2026, 12, 18))
+        client = open_client("shop", entity.storage_provider, root)
+        handler, table = entity._table(client)
+        before = handler.load(table, entity.save_by.partition_value())
+        entity._save_table(before.with_columns(pl.lit("Fulano Aberto").alias("nome_cliente")), entity.path_by_date(), client)
+        if store not in DELTA:  # a tabela Delta sem entidade é uma pasta: LAKE-02
+            forgotten = Vendas(datetime(2026, 12, 18))
+            forgotten.path_prefix = forgotten.path_prefix.replace("vendas", "esquecida")
+            forgotten.filename = "esquecida"
+            forgotten._save_table(before, forgotten.path_by_date(), client)
+        opened = _json(cli_runner(command))
+        entity._save_table(before, entity.path_by_date(), client)
+    finally:
+        sys.path.remove(str(root))
+        purge_modules("shop")
+    found = {(f["code"], f["entity"], f["column"]): f["message"] for f in opened["data"]["findings"]}
+    assert "6 de" in found["CLOUD-04", "Vendas", "nome_cliente"] and "Fulano" not in str(opened["data"])
+    assert {v["entity"]: v["status"] for v in opened["data"]["entities"]}["Vendas"] == "não conforme"
+    if store not in DELTA:
+        assert "esquecida" in found["CLOUD-03", None, None]
+
+
 def test_from_run_to_retention(project, cli_runner):
     root, store, client = project
     config = (root / "jobs" / "loja_vendas_clear" / "config.py").read_text(encoding="utf-8")
@@ -79,6 +115,7 @@ def test_from_run_to_retention(project, cli_runner):
     codes = {(f["code"], f["entity"]) for f in audit["data"]["findings"]}
     assert not {c for c, _ in codes} & {"LAKE-02", "LAKE-03", "LAKE-05"}, codes
     assert ("LAKE-08", "Vendas") in codes
+    _audit_cloud(root, store, cli_runner)
     retention = ["retention", "--select", "Vendas", "--date", "2026-12-18"]
     _ok(cli_runner([*retention, "--json"]))
     _ok(cli_runner([*retention, "--apply"]))

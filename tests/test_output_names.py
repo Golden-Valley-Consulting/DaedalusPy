@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
-import pandas as pd
+import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -64,6 +64,7 @@ from daedaluspy.pipeline_template.base import (
     UnknownFile,
     WriteMode,
 )
+from tests.frame_helpers import put
 from tests.governance_helpers import cpf
 from tests.lib_fixtures import Domains, NotaFiscalCsv, recording_logger
 
@@ -170,8 +171,7 @@ class _ConverteChave(_Copia):
 
     def execute(self, data):
         frame = data.read(self.notas)
-        frame["valor"] = [int(str(v)) for v in frame["chave"]]
-        return frame
+        return put(frame, valor=[int(str(v)) for v in frame["chave"]])
 
 
 def _flow(source: Source, target: Target, steps: Any = (_Copia,), name: str = "fiscal_nota_clear",
@@ -210,7 +210,7 @@ def _stamp(moment: datetime) -> str:
 def _seed(lake, names: Dict[str, str] = RECIBOS, valor: float = 1.5) -> None:
     for chave, name in names.items():
         NotaFiscalCsv(datetime(2026, 12, 18)).write_data_by_file(
-            pd.DataFrame({"chave": [chave], "valor": [valor]}), name, lake, MASK)
+            pl.DataFrame({"chave": [chave], "valor": [valor]}), name, lake, MASK)
 
 
 def _clear_names(tmp_path: Path) -> List[str]:
@@ -272,7 +272,7 @@ def test_save_by_file_outside_raw_requires_filename():
 
 def test_write_by_file_outside_raw_takes_only_the_output_name(lake):
     entity = _NotaClear(datetime(2026, 12, 18))
-    frame = pd.DataFrame({"chave": ["a"], "valor": [1.0]})
+    frame = pl.DataFrame({"chave": ["a"], "valor": [1.0]})
     with pytest.raises(OutputNameRequired) as caught:
         entity.write_data_by_file(frame, f"Recibo {PERSON}.parquet", lake, MASK)
     message = str(caught.value)
@@ -345,7 +345,7 @@ def test_each_file_names_every_output_by_the_target_filename_and_one_clock(lake,
 def test_name_already_in_the_folder_moves_one_microsecond(lake, tmp_path, clock):
     _seed(lake, {"c": "recibo_002.csv"})
     taken = _NotaClear(datetime(2026, 12, 18))
-    taken.write_data_by_file(pd.DataFrame({"chave": ["x"], "valor": [0.0]}), taken.output_name(FIXED), lake, MASK)
+    taken.write_data_by_file(pl.DataFrame({"chave": ["x"], "valor": [0.0]}), taken.output_name(FIXED), lake, MASK)
     result = _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_NotaClear, client=lake))().run(DIA)
     assert [f["file"] for f in result.files] == [f"nota_clear_{_stamp(FIXED + timedelta(microseconds=1))}.parquet"]
     assert len(_clear_names(tmp_path)) == 2  # a que já estava não foi sobrescrita
@@ -354,14 +354,14 @@ def test_name_already_in_the_folder_moves_one_microsecond(lake, tmp_path, clock)
 def test_only_failed_files_run_again_and_changed_files_replace_their_output(lake, tmp_path):
     _seed(lake, {"a": RECIBOS["a"], "c": "recibo_002.csv"})
     NotaFiscalCsv(datetime(2026, 12, 18)).write_data_by_file(
-        pd.DataFrame({"chave": ["d"], "valor": [1.0]}), "recibo_003.csv", lake, MASK)
+        pl.DataFrame({"chave": ["d"], "valor": [1.0]}), "recibo_003.csv", lake, MASK)
 
     class _FalhaNoD(_Copia):
         """Falha no recibo d enquanto ele tiver valor 1.0."""
 
         def execute(self, data):
             frame = data.read(self.notas)
-            if list(frame["chave"]) == ["d"] and float(frame["valor"].iloc[0]) == 1.0:
+            if list(frame["chave"]) == ["d"] and float(frame["valor"][0]) == 1.0:
                 raise ValueError("recibo d ruim")
             return frame
 
@@ -378,12 +378,12 @@ def test_only_failed_files_run_again_and_changed_files_replace_their_output(lake
     assert [(f["change"], f["status"]) for f in again.value.run_result.files] == [("nova tentativa", "failed")]
 
     NotaFiscalCsv(datetime(2026, 12, 18)).write_data_by_file(  # o recibo d corrigido: outro etag
-        pd.DataFrame({"chave": ["d"], "valor": [2.0]}), "recibo_003.csv", lake, MASK)
+        pl.DataFrame({"chave": ["d"], "valor": [2.0]}), "recibo_003.csv", lake, MASK)
     fixed = flow().run(DIA)
     assert [(f["change"], f["status"]) for f in fixed.files] == [("alterado", "success")]
     old_a = first[source_file_key(_raw_path(RECIBOS["a"]), MASK)]["output_name"]
     NotaFiscalCsv(datetime(2026, 12, 18)).write_data_by_file(  # o recibo a mudou depois de processado
-        pd.DataFrame({"chave": ["a"], "valor": [9.0]}), RECIBOS["a"], lake, MASK)
+        pl.DataFrame({"chave": ["a"], "valor": [9.0]}), RECIBOS["a"], lake, MASK)
     changed = flow().run(DIA)
     assert [(f["change"], f["status"]) for f in changed.files] == [("alterado", "success")]
     new_a = changed.files[0]["file"]
@@ -535,7 +535,7 @@ def test_arquivo_is_the_output_name_and_is_stable_across_runs(lake, tmp_path, cl
     flow = _flow(Source(NotaFiscalCsv, client=lake), Target(_ReciboArquivo, client=lake), name="fiscal_recibo_arquivo_clear")
     flow().run(DIA)
     saved = tmp_path / "lake" / "datalake" / "clear" / "fiscal" / "recibo_arquivo" / "2026" / "12" / "2026.12.18"
-    first = pd.read_parquet(saved / "recibo_arquivo.parquet")
+    first = pl.read_parquet(saved / "recibo_arquivo.parquet")
     labels = dict(zip(first["chave"], first["_arquivo"], strict=True))
     expected = {f"recibo_arquivo_{_stamp(FIXED + timedelta(microseconds=n))}.parquet" for n in range(3)}
     assert set(labels.values()) == expected
@@ -546,7 +546,7 @@ def test_arquivo_is_the_output_name_and_is_stable_across_runs(lake, tmp_path, cl
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(FlowBuilder, "output_instant", staticmethod(lambda: later))
         flow().run(DIA)
-    again = pd.read_parquet(saved / "recibo_arquivo.parquet")
+    again = pl.read_parquet(saved / "recibo_arquivo.parquet")
     assert dict(zip(again["chave"], again["_arquivo"], strict=True)) == labels  # o mesmo arquivo, o mesmo nome
     assert _leaked(tmp_path) == []
 
@@ -560,7 +560,7 @@ def test_reading_source_files_outside_a_pipeline_stops(lake):
 
 def test_arquivo_of_a_clear_by_file_entity_is_its_name_or_hidden(lake):
     clear = _NotaClear(datetime(2026, 12, 18))
-    frame = pd.DataFrame({"chave": ["a"], "valor": [1.0]})
+    frame = pl.DataFrame({"chave": ["a"], "valor": [1.0]})
     clear.write_data_by_file(frame, clear.output_name(FIXED), lake, MASK)
     legacy = clear.path_by_file(f"Recibo {PERSON}.parquet")  # saída antiga, gravada sem a lib
     clear.storage_provider.save_data_buffer(_parquet_bytes(frame), legacy, lake)
@@ -568,11 +568,11 @@ def test_arquivo_of_a_clear_by_file_entity_is_its_name_or_hidden(lake):
     assert sorted(read["_arquivo"]) == sorted(["***", clear.output_name(FIXED)])
 
 
-def _parquet_bytes(frame: pd.DataFrame) -> bytes:
+def _parquet_bytes(frame: pl.DataFrame) -> bytes:
     import io
 
     buffer = io.BytesIO()
-    frame.to_parquet(buffer, index=False)
+    frame.write_parquet(buffer)
     return buffer.getvalue()
 
 
@@ -582,7 +582,7 @@ def _parquet_bytes(frame: pd.DataFrame) -> bytes:
 def test_step_error_in_each_file_keeps_type_step_line_and_output_name(lake, tmp_path, caplog):
     """AUD-37 com o nome da saída: o texto do int() (com o nome e o CPF) não vai para nada gravado."""
     NotaFiscalCsv(datetime(2026, 12, 18)).write_data_by_file(
-        pd.DataFrame({"chave": [f"{PERSON} {CPF_FMT}"], "valor": [1.0]}), f"nota_{'_'.join(BLOCKS)}.csv", lake, MASK)
+        pl.DataFrame({"chave": [f"{PERSON} {CPF_FMT}"], "valor": [1.0]}), f"nota_{'_'.join(BLOCKS)}.csv", lake, MASK)
     flow = _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_NotaClear, client=lake), steps=(_ConverteChave,))
     with caplog.at_level(logging.DEBUG, logger="daedalus.verbose"), pytest.raises(PipelineFailed) as caught:
         flow().run(DIA)

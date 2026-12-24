@@ -14,7 +14,7 @@ import warnings
 from dataclasses import dataclass
 from datetime import date, datetime
 
-import pandas as pd
+import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -31,6 +31,7 @@ from daedaluspy.lib_template.data.base import (
 )
 from daedaluspy.lib_template.governance import LGPD, Category, Domain, MaskKey, Personal, Purpose, Role
 from daedaluspy.lib_template.governance import masks as M
+from daedaluspy.lib_template.tools.frames import frame_attrs
 from daedaluspy.pipeline_template.base import (
     DataCheckFailed,
     FlowBuilder,
@@ -41,6 +42,7 @@ from daedaluspy.pipeline_template.base import (
     Source,
     Target,
 )
+from tests.frame_helpers import dump, put
 from tests.governance_helpers import cpf
 from tests.lib_fixtures import recording_logger
 
@@ -127,7 +129,7 @@ class Ocorrencia(BaseEntity):
     @check(severity="error")
     def uf_conhecida(self, df):
         """UF tem de ser SP."""
-        return df[df[self.Columns.UF] != "SP"]
+        return df.filter(df[self.Columns.UF] != "SP")
 
 
 @pytest.fixture
@@ -142,14 +144,14 @@ def _sem_canario(*texts: str) -> None:
             assert canario not in text, "valor pessoal aberto na saída"
 
 
-def _pessoas() -> pd.DataFrame:
-    return pd.DataFrame({"id": [1, 2], "cpf": [CPF_ABERTO, CPF_FORMATADO], "uf": ["SP", "BA"],
+def _pessoas() -> pl.DataFrame:
+    return pl.DataFrame({"id": [1, 2], "cpf": [CPF_ABERTO, CPF_FORMATADO], "uf": ["SP", "BA"],
                          "observacao": [CPF_FORMATADO, None]})
 
 
-def _parquet_fora_da_lib(lake, entity, frame: pd.DataFrame) -> None:
+def _parquet_fora_da_lib(lake, entity, frame: pl.DataFrame) -> None:
     buffer = io.BytesIO()
-    pq.write_table(pa.Table.from_pandas(frame, preserve_index=False), buffer)
+    pq.write_table(frame.to_arrow(), buffer)
     lake.write_bytes(entity.path_by_date(), buffer.getvalue())
 
 
@@ -161,47 +163,47 @@ class TestLeitura:
         Pessoa(DIA).write_data_by_date(_pessoas(), lake, MASK)  # o raw guarda a coluna a mais
         with pytest.warns(M.UndeclaredColumns) as caught:
             df = Pessoa(DIA).read_data_by_date(lake, MASK)
-        assert df["observacao"].tolist() == [M.REDACTED, None]  # nulo continua nulo
-        assert df["uf"].tolist() == ["SP", "BA"]  # coluna declarada e não pessoal sai como está
+        assert df["observacao"].to_list() == [M.REDACTED, None]  # nulo continua nulo
+        assert df["uf"].to_list() == ["SP", "BA"]  # coluna declarada e não pessoal sai como está
         assert all(value.startswith("h1:") for value in df["cpf"])
-        _sem_canario(df.to_string(), df.to_json())
+        _sem_canario(dump(df), df.write_json())
         message = str(caught[0].message)
         assert "observacao" in message and "Pessoa.Columns" in message and "Personal(" in message
         assert "não saiu aberto" in message
-        assert df.attrs[M.MASKED_ATTR]["observacao"] == "redact"
+        assert frame_attrs(df)[M.MASKED_ATTR]["observacao"] == "redact"
 
     def test_parquet_clear_gravado_fora_da_lib_com_coluna_extra(self, lake):
-        frame = pd.DataFrame({"id": [1], "cpf": [CPF_ABERTO], "uf": ["SP"], "documento": [CPF_FORMATADO],
+        frame = pl.DataFrame({"id": [1], "cpf": [CPF_ABERTO], "uf": ["SP"], "documento": [CPF_FORMATADO],
                               "contato": [EMAIL_ABERTO]})
         _parquet_fora_da_lib(lake, PedidoPessoa(DIA), frame)
         with pytest.warns(M.UndeclaredColumns, match="documento, contato"):
             df = PedidoPessoa(DIA).read_data_by_date(lake, MASK)
-        assert df["documento"].tolist() == [M.REDACTED] and df["contato"].tolist() == [M.REDACTED]
-        _sem_canario(df.to_string())
+        assert df["documento"].to_list() == [M.REDACTED] and df["contato"].to_list() == [M.REDACTED]
+        _sem_canario(dump(df))
 
     def test_coluna_extra_nao_textual_tambem_sai_oculta(self, lake):
-        frame = pd.DataFrame({"id": [1, 2], "cpf": [CPF_ABERTO, None], "uf": ["SP", None],
+        frame = pl.DataFrame({"id": [1, 2], "cpf": [CPF_ABERTO, None], "uf": ["SP", None],
                               "cpf_numero": [int(CPF_ABERTO), None]})
         _parquet_fora_da_lib(lake, PedidoPessoa(DIA), frame)
         with pytest.warns(M.UndeclaredColumns):
             df = PedidoPessoa(DIA).read_data_by_date(lake, MASK)
-        assert df["cpf_numero"].tolist() == [M.REDACTED, None]
+        assert df["cpf_numero"].to_list() == [M.REDACTED, None]
 
     def test_mask_publico_e_apply_masks_ocultam_fora_do_contrato(self):
-        frame = pd.DataFrame({"id": [1], "cpf": [CPF_ABERTO], "uf": ["SP"], "observacao": [EMAIL_ABERTO]})
+        frame = pl.DataFrame({"id": [1], "cpf": [CPF_ABERTO], "uf": ["SP"], "observacao": [EMAIL_ABERTO]})
         with pytest.warns(M.UndeclaredColumns):
             masked = Pessoa(DIA).mask(frame, MASK)
-        assert masked["observacao"].tolist() == [M.REDACTED]
-        assert frame["observacao"].tolist() == [EMAIL_ABERTO]  # o original não muda
+        assert masked["observacao"].to_list() == [M.REDACTED]
+        assert frame["observacao"].to_list() == [EMAIL_ABERTO]  # o original não muda
         with warnings.catch_warnings():
             warnings.simplefilter("error")  # sem coluna fora do contrato: nenhum aviso
-            M.apply_masks(frame.drop(columns=["observacao"]), Pessoa, MASK)
+            M.apply_masks(frame.drop(["observacao"]), Pessoa, MASK)
 
     def test_sem_coluna_pessoal_tambem_oculta_fora_do_contrato(self):
-        frame = pd.DataFrame({"id": [1], "uf": ["SP"], "documento": [CPF_ABERTO]})
+        frame = pl.DataFrame({"id": [1], "uf": ["SP"], "documento": [CPF_ABERTO]})
         with pytest.warns(M.UndeclaredColumns):
             masked = M.apply_masks(frame, Ocorrencia, MASK)
-        assert masked["documento"].tolist() == [M.REDACTED] and masked["uf"].tolist() == ["SP"]
+        assert masked["documento"].to_list() == [M.REDACTED] and masked["uf"].to_list() == ["SP"]
 
 
 # ---------------------------------------------------------------------------
@@ -209,18 +211,18 @@ class TestLeitura:
 # ---------------------------------------------------------------------------
 class TestAmostras:
     def test_redact_personal_oculta_pessoal_e_fora_do_contrato(self):
-        frame = pd.DataFrame({"id": [1], "cpf": ["h1:x"], "uf": ["SP"], "observacao": [CPF_ABERTO],
+        frame = pl.DataFrame({"id": [1], "cpf": ["h1:x"], "uf": ["SP"], "observacao": [CPF_ABERTO],
                               "_arquivo": ["n1.csv"]})
         with pytest.warns(M.UndeclaredColumns, match="observacao"):
             shown = M.redact_personal(frame, Pessoa)
-        assert shown.to_dict(orient="records") == [
+        assert shown.to_dicts() == [
             {"id": 1, "cpf": M.REDACTED, "uf": "SP", "observacao": M.REDACTED, "_arquivo": "n1.csv"},
         ]
         assert M.undeclared_columns(frame, Pessoa, allow=M.LIB_COLUMNS) == ["observacao"]
         assert M.undeclared_columns(frame, Pessoa) == ["observacao", "_arquivo"]  # na leitura, nada é liberado
 
     def test_amostra_de_validacao_nao_mostra_coluna_fora_do_contrato(self, lake):
-        frame = pd.DataFrame({"id": [1, 2], "uf": ["SP", "BA"], "observacao": [CPF_ABERTO, CPF_FORMATADO]})
+        frame = pl.DataFrame({"id": [1, 2], "uf": ["SP", "BA"], "observacao": [CPF_ABERTO, CPF_FORMATADO]})
         with pytest.raises(ContractError) as caught:
             Ocorrencia(DIA).write_data_by_date(frame, lake, MASK)
         report = caught.value.report
@@ -268,7 +270,7 @@ class AnotaDeFora(ProcessStep):
     """Simula um step que traz valor de fora da lib (arquivo lido à mão, constante)."""
 
     def execute(self, data):
-        return data.target.assign(anotacao=NOME_ABERTO)
+        return put(data.target, anotacao=NOME_ABERTO)
 
 
 class ConfereAnotacao(ProcessStep):
@@ -307,20 +309,20 @@ class TestPipeline:
         with pytest.warns(M.UndeclaredColumns):
             flow.collect()
         pessoas = flow.data.read(flow.config.pessoas)
-        assert pessoas["observacao"].tolist() == [M.REDACTED, None]
+        assert pessoas["observacao"].to_list() == [M.REDACTED, None]
         regioes = flow.data.read(flow.config.regioes)  # chave a mais do serviço, fora do model
-        assert regioes["responsavel_cpf"].tolist() == [M.REDACTED] and regioes["regiao"].tolist() == ["Sudeste"]
-        _sem_canario(pessoas.to_string(), regioes.to_string())
+        assert regioes["responsavel_cpf"].to_list() == [M.REDACTED] and regioes["regiao"].to_list() == ["Sudeste"]
+        _sem_canario(dump(pessoas), dump(regioes))
 
     def test_preview_run_until_e_main_until_ocultam_coluna_de_trabalho(self, lake, capsys):
         Pessoa(DIA).write_data_by_date(_pessoas(), lake, MASK)
         flow = PessoaFlow(_config(lake))
         data = flow.run_until("AnotaDeFora", DIA.date())
-        assert data.target["anotacao"].tolist() == [NOME_ABERTO] * 2  # o step vê o que ele mesmo pôs
+        assert data.target["anotacao"].to_list() == [NOME_ABERTO] * 2  # o step vê o que ele mesmo pôs
         with pytest.warns(M.UndeclaredColumns, match="anotacao"):
             preview = flow.preview()
         assert set(preview["anotacao"]) == {M.REDACTED}
-        _sem_canario(preview.to_string())
+        _sem_canario(dump(preview))
         assert PessoaFlow(_config(lake)).cli(["--date", DIA.date().isoformat(), "--until", "AnotaDeFora"]) == 0
         out = capsys.readouterr()
         assert M.REDACTED in out.out
@@ -374,13 +376,13 @@ class TestCli:
         with lib(root) as (lake, PedidoVenda, Cliente, _):
             client = lake.client
             pedidos = PedidoVenda(DIA).read_data_by_date(client, lake.mask_key)  # sem coluna pessoal: volta como gravou
-            PedidoVenda(DIA).write_data_by_date(pedidos.assign(observacao=CPF_FORMATADO), client, lake.mask_key)
+            PedidoVenda(DIA).write_data_by_date(put(pedidos, observacao=CPF_FORMATADO), client, lake.mask_key)
             path = Cliente(DIA).path_by_date()
-            frame = pd.read_csv(io.BytesIO(client.read_bytes(path)), dtype=str)
-            frame["observacao"] = [CPF_FORMATADO, NOME_ABERTO, EMAIL_ABERTO]
+            frame = pl.read_csv(io.BytesIO(client.read_bytes(path)), infer_schema=False)
+            frame = put(frame, observacao=[CPF_FORMATADO, NOME_ABERTO, EMAIL_ABERTO])
             if observacao_first:
                 frame = frame[["observacao", *[c for c in frame.columns if c != "observacao"]]]
-            client.write_bytes(path, frame.to_csv(index=False).encode("utf-8"))
+            client.write_bytes(path, frame.write_csv().encode("utf-8"))
         return root
 
     def test_show_texto_e_json_do_raw_com_coluna_extra(self, project, cli_runner):
@@ -424,10 +426,10 @@ class TestCli:
 
         steps = project / "sparkJobsFiles" / PIPELINE / "steps.py"
         text = steps.read_text(encoding="utf-8")
-        old = ("        venda = pedidos[[P.ID_PEDIDO, P.ITEM, P.CLIENTE_ID, P.PRODUTO, P.QUANTIDADE, P.DESCONTO, "
-               "P.STATUS, P.DATA_PEDIDO]]\n")
+        old = ("        return pedidos.select(\n"
+               "            P.ID_PEDIDO, P.ITEM, P.CLIENTE_ID, P.PRODUTO, P.QUANTIDADE, P.DESCONTO, P.STATUS, P.DATA_PEDIDO,\n")
         assert old in text
-        steps.write_text(text.replace(old, "        venda = pedidos  # passa tudo adiante, coluna a mais incluída\n"),
+        steps.write_text(text.replace(old, "        return pedidos.with_columns(  # passa tudo adiante, coluna a mais incluída\n"),
                          encoding="utf-8")
         self._seed(project)
         for argv in ([], ["--json"]):
@@ -447,7 +449,7 @@ class TestCli:
             "\n    @check(severity=\"error\")\n"
             "    def so_do_sul(self, df):\n"
             "        \"\"\"Cliente do Sul (falha de propósito: a amostra pega as primeiras colunas).\"\"\"\n"
-            "        return df[df[self.Columns.UF] != \"RS\"]\n"
+            "        return df.filter(df[self.Columns.UF] != \"RS\")\n"
         )
         entity.write_text(text, encoding="utf-8")
         for argv in ([], ["--json"]):

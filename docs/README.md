@@ -29,7 +29,7 @@ Comece pelo que você quer fazer.
 | --- | --- |
 | Conectar em Azure, Fabric, Databricks, AWS, GCP ou Snowflake | [Nuvens](clouds.md) |
 | Gerar e instalar o wheel da lib | [Wheel da lib](wheel_distribution.md) |
-| Definir donos e políticas, auditar o lake, alimentar um painel | [Governança](governance.md) |
+| Definir donos e políticas, auditar a nuvem, alimentar um painel | [Governança](governance.md) |
 | Atualizar um projeto para uma versão nova | [Atualização](upgrade.md) |
 
 ## Referência

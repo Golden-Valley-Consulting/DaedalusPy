@@ -80,7 +80,8 @@ class Project:
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
-            raise DaedalusError(f"mais de uma entidade '{name}'; use <lib>.{short}.", exit_code=EXIT_USAGE,
+            ids = ", ".join(sorted(i for i, e in self.graph.entities.items() if any(e is m for m in matches)))
+            raise DaedalusError(f"mais de uma entidade '{name}'; use uma destas: {ids}.", exit_code=EXIT_USAGE,
                                 code="ENTITY_AMBIGUOUS")
         raise DaedalusError(
             f"entidade '{name}' não existe.{did_you_mean(name, self.graph.entities, 'Entidades')}",

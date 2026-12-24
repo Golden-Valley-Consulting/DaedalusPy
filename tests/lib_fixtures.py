@@ -1,6 +1,8 @@
 """Entidades e pipeline de exemplo declarados sobre ``daedaluspy.lib_template`` (a base da lib gerada)."""
 from datetime import date, datetime
 
+import polars as pl
+
 from daedaluspy.lib_template.data.base import (
     AzureStorageProvider,
     BaseEntity,
@@ -145,7 +147,7 @@ class VendaCliente(BaseEntity):
     @check(severity="error")
     def liquido_nao_passa_bruto(self, df):
         """Valor líquido nunca maior que o valor bruto."""
-        return df[df[self.Columns.VALOR_LIQUIDO] > df[self.Columns.VALOR]]
+        return df.filter(df[self.Columns.VALOR_LIQUIDO] > df[self.Columns.VALOR])
 
 
 class PosicaoEstoque(BaseEntity):
@@ -231,7 +233,7 @@ class VendaClienteConfig(PipelineConfig):
         super().__init__(
             name="vendas_venda_cliente_clear",
             tags=("vendas", "diario"),
-            engine=Engine.PANDAS,
+            engine=Engine.POLARS,
             logger=logger,
             success_message="Success: Processamento de VendaCliente no vendas.",
             error_message="Error: Processamento de VendaCliente no vendas.",
@@ -257,7 +259,7 @@ class RemovePedidosCancelados(ProcessStep):
     """Tira os itens cancelados."""
 
     def execute(self, data):
-        return data.target[data.target[V.STATUS] != "cancelado"]
+        return data.target.filter(pl.col(V.STATUS) != "cancelado")
 
 
 class AdicionaCliente(ProcessStep):
@@ -268,22 +270,22 @@ class AdicionaCliente(ProcessStep):
         self.clientes = clientes
 
     def execute(self, data):
-        clientes = data.read(self.clientes).rename(columns={C.ID_CLIENTE: V.CLIENTE_ID, C.NOME: V.NOME_CLIENTE})
-        return data.target.merge(clientes, on=V.CLIENTE_ID, how="left", validate="many_to_one")
+        clientes = data.read(self.clientes).rename({C.ID_CLIENTE: V.CLIENTE_ID, C.NOME: V.NOME_CLIENTE})
+        return data.target.join(clientes, on=V.CLIENTE_ID, how="left", validate="m:1")
 
 
 class CalculaValorLiquido(ProcessStep):
     """valor_liquido = valor - desconto."""
 
     def execute(self, data):
-        return data.target.assign(**{V.VALOR_LIQUIDO: data.target[V.VALOR] - data.target[V.DESCONTO]})
+        return data.target.with_columns((pl.col(V.VALOR) - pl.col(V.DESCONTO)).alias(V.VALOR_LIQUIDO))
 
 
 class PedidoSemCliente(ProcessStep):
     """Para o pipeline se algum item ficou sem cliente."""
 
     def execute(self, data):
-        sem_cliente = data.target[data.target[V.NOME_CLIENTE].isna()]
+        sem_cliente = data.target.filter(pl.col(V.NOME_CLIENTE).is_null())
         if len(sem_cliente):
             raise DataCheckFailed(f"{len(sem_cliente)} itens sem cliente", sample=sem_cliente.head(5))
         return data.target

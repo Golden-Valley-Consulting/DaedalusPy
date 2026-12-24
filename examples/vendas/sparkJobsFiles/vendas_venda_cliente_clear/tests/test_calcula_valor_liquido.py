@@ -6,7 +6,7 @@ from ..steps import CalculaValorLiquido
 
 
 def test_calcula_valor_liquido():
-    venda = VendaCliente.fake(rows=20, seed=1).drop(columns=["valor_liquido"])
+    venda = VendaCliente.fake(rows=20, seed=1).drop("valor_liquido")
     data = PipelineData.for_test(target=venda)
     result = CalculaValorLiquido().run(data)
     assert result.success

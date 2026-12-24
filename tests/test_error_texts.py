@@ -61,6 +61,7 @@ from daedaluspy.pipeline_template.base import (
     SourceReadError,
     Target,
 )
+from tests.frame_helpers import put
 from tests.governance_helpers import cpf
 from tests.lib_fixtures import Domains, NotaFiscalCsv, PedidoVenda, recording_logger
 from tests.test_example_nfe import (  # noqa: F401  (fixtures do exemplo NF-e)
@@ -403,9 +404,9 @@ def test_unreadable_source_file_keeps_only_type_and_output_name_and_text_goes_to
         verbose_log.removeHandler(handler)
         verbose_log.setLevel(logging.NOTSET)
     error = caught.value.run_result.files[0]["error"]
-    assert "ParserError ao ler o arquivo de origem" in error and "o texto da exceção não é guardado" in error
+    assert "ValueError ao ler o arquivo de origem" in error and "o texto da exceção não é guardado" in error
     assert f"{FOLDER}/***.csv (saída {caught.value.run_result.files[0]['file']})" in error and not _leaks(error)
-    assert any("ParserError" in r and "EOF" in r for r in records)  # o texto só no --verbose
+    assert any("CSV inválido (ComputeError)" in r for r in records)  # o texto só no --verbose
     assert _leaked(tmp_path) == []
 
 
@@ -527,9 +528,8 @@ class _ConverteNoStep(_Copia):
     """O int() do step leva o valor do arquivo de origem (AUD-37)."""
 
     def execute(self, data):
-        frame = data.read(self.notas)[["chave", "item"]].copy()
-        frame["item"] = [int(v) for v in frame["item"]]
-        return frame
+        frame = data.read(self.notas).select("chave", "item")
+        return put(frame, item=[int(v) for v in frame["item"]])
 
 
 def test_verbose_log_does_not_reach_the_root_logger_in_debug(lake, capsys):

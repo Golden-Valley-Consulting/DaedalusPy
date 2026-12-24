@@ -42,15 +42,26 @@ Por isso o erro mostra só o tipo e a linha do `steps.py`. **Rode com `--verbose
 
 | Aparece | Causa comum | O que fazer |
 | --- | --- | --- |
-| `KeyError` | Nome de coluna errado, ou coluna que ainda não existe nesse step | A mensagem lista as colunas que existem. Use `Entidade.Columns.<NOME>` no lugar do texto |
-| `TypeError` numa conta | Coluna `decimal` com número `float` | Use `Decimal("0.9")`, do módulo `decimal`, no lugar de `0.9` |
+| `ColumnNotFoundError`, ou `KeyError` no pandas | Nome de coluna errado, ou coluna que ainda não existe nesse step | A mensagem lista as colunas que existem. Use `Entidade.Columns.<NOME>` no lugar do texto |
+| `TypeError` numa conta | Valor `Decimal` com número `float` | Use `Decimal("0.9")`, do módulo `decimal`, no lugar de `0.9` |
+| `execute() devolveu DataFrame do pandas, e o motor do config é polars` | O step devolveu o DataFrame de outra biblioteca | Escreva o step em Polars, ou declare `engine=Engine.PANDAS` no `config.py` |
+| `execute() devolveu LazyFrame` | Faltou executar a consulta do Polars | Termine o step com `.collect()` |
 | `execute() devolveu NoneType` | O `execute()` terminou sem `return` | Devolva o DataFrame no fim do step que o `onde` indica |
-| `ValueError` num `merge` | Os dois lados têm tipos diferentes, em geral porque o id é pessoal em uma entidade só | Marque a coluna como pessoal nas duas: veja [Máscaras](personal_data.md#máscaras) |
-| `merge` sem linhas, sem erro | O id é texto (CPF, por exemplo) e é pessoal em uma entidade só | Marque a coluna como pessoal nas duas |
+| `SchemaError` num `join` (`ValueError` num `merge` do pandas) | Os dois lados têm tipos diferentes, em geral porque o id é pessoal em uma entidade só | Marque a coluna como pessoal nas duas: veja [Máscaras](personal_data.md#máscaras) |
+| `join` sem linhas, sem erro | O id é texto (CPF, por exemplo) e é pessoal em uma entidade só | Marque a coluna como pessoal nas duas |
 | `UnknownSource` | O step leu uma fonte que não recebeu | Passe a fonte no `__init__` do step e no `flowbuilder.py` |
 
 Valor que não converte para o tipo da coluna (`10,5` numa coluna `decimal`) é problema do arquivo de
 origem: corrija o arquivo, não o step. A mensagem diz a coluna e a linha.
+
+## Com Spark
+
+| Aparece | O que fazer |
+| --- | --- |
+| `DriverCheck: o @check ... recebe o alvo inteiro` | Se a regra olha uma linha por vez, declare `@check(each_row=True)`: veja [Regras no Spark](clouds.md#gravação-direta-dos-nós) |
+| `DriverCheck: a sessão do Spark não tem o Delta` | Suba a sessão com o pacote `io.delta:delta-spark` |
+| `O Spark não gravou ...` | Dê à identidade do cluster permissão de escrita no container do alvo |
+| `ModuleNotFoundError` da sua lib num nó | Instale o wheel da lib no cluster: veja [Nuvens](clouds.md#instalar-a-lib-no-cluster) |
 
 ## Em produção
 

@@ -46,7 +46,7 @@ def test_interrupted_session_wins_over_every_node():
 STEP = '''"""Steps do pipeline loja_cliente_ativo_clear."""
 import os
 
-import pandas as pd
+import polars as pl
 
 from .base import PipelineData, ProcessStep, Source
 
@@ -58,10 +58,10 @@ class CriaClienteAtivo(ProcessStep):
         super().__init__(reads=[clientes])
         self.clientes = clientes
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         if os.environ.get("PRECEDENCIA_FALHA"):
             raise RuntimeError("falha injetada pelo teste de precedência")
-        return data.read(self.clientes)[["id_cliente"]].assign(ativo=True)
+        return data.read(self.clientes).select("id_cliente", ativo=True)
 '''
 
 
@@ -76,12 +76,12 @@ def two_pipelines(shop_model, cli_runner, monkeypatch):
     (shop_model / "jobs" / "loja_cliente_ativo_clear" / "steps.py").write_text(STEP, encoding="utf-8")
     steps = shop_model / "jobs" / "loja_vendas_clear" / "steps.py"
     text = steps.read_text(encoding="utf-8")
-    old = '        return data.target.merge(clientes, on="cliente_id", how="left")'
+    old = '        return data.target.join(clientes, on="cliente_id", how="left")'
     assert old in text
     steps.write_text(text.replace(old, (
-        '        merged = data.target.merge(clientes, on="cliente_id", how="left")\n'
+        '        merged = data.target.join(clientes, on="cliente_id", how="left")\n'
         '        if __import__("os").environ.get("PRECEDENCIA_CONTRATO"):\n'
-        '            return __import__("pandas").concat([merged, merged])  # PK duplicada: ContractError (3)\n'
+        '            return __import__("polars").concat([merged, merged])  # PK duplicada: ContractError (3)\n'
         '        return merged')), encoding="utf-8")
     _seed_lake(shop_model)
     yield shop_model

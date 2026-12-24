@@ -9,7 +9,7 @@ from decimal import InvalidOperation
 from functools import wraps
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-import pandas as pd
+import polars as pl
 
 try:  # Python 3.11+
     from re import _parser as _sre_parse  # type: ignore[attr-defined]
@@ -23,6 +23,7 @@ from ...governance.masks import (
 from ...governance.types import (
     Personal,
 )
+from ...tools.frames import bound, each_value, is_null, null_mask, series_of, text, to_pandas
 from ...tools.logger.redact import Identifier
 from ...tools.text import plural
 
@@ -46,7 +47,7 @@ __all__ = [
 SAMPLE_ROWS = 5
 
 
-_COLUMN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_COLUMN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 class EntityDeclarationError(ValueError):
@@ -90,28 +91,39 @@ def dtype_name(dtype: Any) -> str:
 # ---------------------------------------------------------------------------
 # Regras
 # ---------------------------------------------------------------------------
+# regras que olham uma linha por vez: no Spark cada nó confere a sua parte
+ROW_RULES = ("not_null", "ge", "le", "between", "accepted", "regex", "email", "cpf", "identifier")
+
+
 @dataclass(frozen=True)
 class Rule:
-    """Regra de qualidade de coluna. ``failing(series)`` devolve True nas linhas que violam."""
+    """Regra de qualidade de coluna. ``failing(series)`` devolve True nas linhas que violam (``polars.Series``)."""
 
     name: str
     kind: str
-    func: Callable[[pd.Series], pd.Series] = field(compare=False, repr=False)
+    func: Callable[[pl.Series], pl.Series] = field(compare=False, repr=False)
     severity: str = "error"
     params: Tuple[Any, ...] = ()
     applies_to_masked: bool = False
+    engine: str = "polars"  # "pandas": ``func`` recebe e devolve uma Series do pandas
 
     def __post_init__(self) -> None:
+        if self.engine not in ("polars", "pandas"):
+            raise EntityDeclarationError(f"Regra {self.name}: engine deve ser 'polars' ou 'pandas'.")
         if self.severity not in ("error", "warn"):
             raise EntityDeclarationError(f"Regra {self.name}: severity deve ser 'error' ou 'warn'.")
 
-    def failing(self, series: pd.Series) -> pd.Series:
-        result = self.func(series)
-        return result.fillna(False).astype(bool)
+    def failing(self, series: pl.Series) -> pl.Series:
+        if self.engine == "pandas":
+            func: Callable[[Any], Any] = self.func
+            found = func(to_pandas(series.to_frame()).iloc[:, 0])
+            return pl.Series(series.name, [not is_null(v) and bool(v) for v in found], dtype=pl.Boolean)
+        return self.func(series).cast(pl.Boolean).fill_null(False)
 
 
-def _non_null(series: pd.Series) -> pd.Series:
-    return series.notna()
+def _each(func: Callable[[Any], bool]) -> Callable[[pl.Series], pl.Series]:
+    """Regra que confere valor por valor: falha onde ``func`` é falso (nulo não falha)."""
+    return lambda s: ~each_value(s.fill_nan(None) if s.dtype.is_float() else s, func, pl.Boolean).fill_null(True)
 
 
 def _cpf_ok(value: Any) -> bool:
@@ -145,25 +157,25 @@ class _Rules:
 
     @staticmethod
     def not_null(severity: str = "error") -> Rule:
-        return Rule("not_null", "not_null", lambda s: s.isna(), severity, applies_to_masked=True)
+        return Rule("not_null", "not_null", null_mask, severity, applies_to_masked=True)
 
     @staticmethod
     def unique(severity: str = "error") -> Rule:
-        return Rule("unique", "unique", lambda s: _non_null(s) & s.duplicated(keep=False), severity, applies_to_masked=True)
+        return Rule("unique", "unique", lambda s: ~null_mask(s) & s.is_duplicated(), severity, applies_to_masked=True)
 
     @staticmethod
     def ge(value: Any, severity: str = "error") -> Rule:
-        return Rule(f"ge({value!r})", "ge", lambda s: _non_null(s) & ~(s.where(_non_null(s)) >= value), severity, (value,))
+        return Rule(f"ge({value!r})", "ge", lambda s: ~(s >= bound(s, value)), severity, (value,))
 
     @staticmethod
     def le(value: Any, severity: str = "error") -> Rule:
-        return Rule(f"le({value!r})", "le", lambda s: _non_null(s) & ~(s.where(_non_null(s)) <= value), severity, (value,))
+        return Rule(f"le({value!r})", "le", lambda s: ~(s <= bound(s, value)), severity, (value,))
 
     @staticmethod
     def between(low: Any, high: Any, severity: str = "error") -> Rule:
-        def func(s: pd.Series) -> pd.Series:
-            values = s.where(_non_null(s))
-            return _non_null(s) & ~((values >= low) & (values <= high))
+        def func(s: pl.Series) -> pl.Series:
+            inside: pl.Series = (s >= bound(s, low)) & (s <= bound(s, high))
+            return ~inside
 
         return Rule(f"between({low!r}, {high!r})", "between", func, severity, (low, high))
 
@@ -173,7 +185,7 @@ class _Rules:
             raise EntityDeclarationError("rules.accepted() precisa de pelo menos um valor.")
         return Rule(
             f"accepted({', '.join(repr(v) for v in values)})", "accepted",
-            lambda s: _non_null(s) & ~s.isin(values), severity, tuple(values),
+            _each(lambda v: v in values), severity, tuple(values),
         )
 
     @staticmethod
@@ -181,7 +193,7 @@ class _Rules:
         compiled = re.compile(pattern)
         return Rule(
             f"regex({pattern!r})", "regex",
-            lambda s: _non_null(s) & ~s.map(lambda v: bool(compiled.fullmatch(str(v))) if pd.notna(v) else True),
+            _each(lambda v: bool(compiled.fullmatch(str(v)))),
             severity, (pattern,),
         )
 
@@ -189,7 +201,7 @@ class _Rules:
     def email(severity: str = "error") -> Rule:
         return Rule(
             "email", "email",
-            lambda s: _non_null(s) & ~s.map(lambda v: bool(_EMAIL.match(str(v))) if pd.notna(v) else True),
+            _each(lambda v: bool(_EMAIL.match(str(v)))),
             severity,
         )
 
@@ -197,7 +209,7 @@ class _Rules:
     def cpf(severity: str = "error") -> Rule:
         return Rule(
             "cpf", "cpf",
-            lambda s: _non_null(s) & ~s.map(lambda v: _cpf_ok(v) if pd.notna(v) else True),
+            _each(_cpf_ok),
             severity,
         )
 
@@ -219,7 +231,7 @@ class _Rules:
 
         return Rule(
             f"identifier({name!r})", "identifier",
-            lambda s: _non_null(s) & ~s.map(lambda v: ok(v) if pd.notna(v) else True),
+            _each(ok),
             severity, (name, pattern, valid),
         )
 
@@ -234,8 +246,18 @@ class _NoDefault:
     def __repr__(self) -> str:
         return "NO_DEFAULT"
 
+    def __reduce__(self) -> str:  # continua o mesmo objeto do outro lado do pickle
+        return "NO_DEFAULT"
+
 
 NO_DEFAULT: Any = _NoDefault()
+
+
+def _shipped_column(name: str, state: Dict[str, Any]) -> "Column":
+    """A coluna refeita do outro lado do pickle (nó do Spark), com o tipo, as regras e a classificação pessoal."""
+    column = Column(name)
+    vars(column).update(state)
+    return column
 
 
 class Column(str):
@@ -250,6 +272,7 @@ class Column(str):
     default: Any
     term: Optional[str]
     definition: Optional[str]
+    date_format: Optional[str]
     owner: Optional[type]
     attr: Optional[str]
 
@@ -265,6 +288,7 @@ class Column(str):
         default: Any = NO_DEFAULT,
         term: Optional[str] = None,
         definition: Optional[str] = None,
+        date_format: Optional[str] = None,
     ) -> "Column":
         if not isinstance(name, str) or not _COLUMN_NAME.match(name):
             raise EntityDeclarationError(f"Nome de coluna inválido: {name!r}. Use letras, números e '_'.")
@@ -277,9 +301,13 @@ class Column(str):
                 raise EntityDeclarationError(f"Coluna '{name}': {rule!r} não é uma regra (use rules.ge(0), rules.cpf()...).")
         if personal is not None and not isinstance(personal, Personal):
             raise EntityDeclarationError(f"Coluna '{name}': personal deve ser Personal(...).")
-        for label, text in (("term", term), ("definition", definition)):
-            if text is not None and (not isinstance(text, str) or not text.strip()):
+        for label, value in (("term", term), ("definition", definition)):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise EntityDeclarationError(f"Coluna '{name}': {label} deve ser um texto não vazio.")
+        if date_format is not None and (dtype not in (date, datetime) or "%" not in str(date_format)):
+            raise EntityDeclarationError(
+                f"Coluna '{name}': date_format é o formato do texto de uma coluna date ou datetime (ex.: \"%d/%m/%Y\")."
+            )
         obj = super().__new__(cls, name)
         obj.dtype = dtype
         obj.nullable = bool(nullable)
@@ -290,6 +318,7 @@ class Column(str):
         obj.default = default
         obj.term = None if term is None else term.strip()
         obj.definition = None if definition is None else definition.strip()
+        obj.date_format = date_format
         obj.owner = None
         obj.attr = None
         return obj
@@ -299,7 +328,8 @@ class Column(str):
         self.attr = attr
 
     def __reduce__(self) -> Tuple[Any, ...]:
-        return (str, (str(self),))
+        # a coluna vai para os nós do Spark com o contrato inteiro
+        return (_shipped_column, (str(self), {k: v for k, v in vars(self).items() if k != "owner"}))
 
     def __repr__(self) -> str:
         return f"Column({str(self)!r}, {dtype_name(self.dtype)})"
@@ -344,6 +374,7 @@ class Column(str):
             "personal": personal,
             "references": reference,
             "default": None if not self.has_default else repr(self.default),
+            "date_format": self.date_format,
         }
 
 
@@ -353,17 +384,33 @@ class Column(str):
 _CHECK_ATTR = "__daedalus_check__"
 
 
-def check(severity: str = "error") -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Regra da entidade sobre a linha inteira. O método devolve as linhas que violam."""
+@dataclass(frozen=True)
+class CheckOptions:
+    """Como a regra ``@check`` roda."""
+
+    severity: str
+    each_row: bool
+    engine: str
+
+
+def check(severity: str = "error", each_row: bool = False, engine: str = "polars") -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """
+    Regra da entidade sobre a linha inteira. O método recebe o DataFrame e devolve as linhas que violam.
+
+    ``each_row=True`` diz que a regra olha uma linha por vez (não soma nem compara linhas): no Spark ela roda no
+    cluster. Sem isso o Spark traz o alvo ao driver para conferir. ``engine="pandas"`` entrega um DataFrame do pandas.
+    """
     if severity not in ("error", "warn"):
         raise EntityDeclarationError("@check: severity deve ser 'error' ou 'warn'.")
+    if engine not in ("polars", "pandas"):
+        raise EntityDeclarationError("@check: engine deve ser 'polars' ou 'pandas'.")
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(func)
-        def wrapper(self: Any, df: pd.DataFrame) -> Any:
+        def wrapper(self: Any, df: Any) -> Any:
             return func(self, df)
 
-        setattr(wrapper, _CHECK_ATTR, severity)
+        setattr(wrapper, _CHECK_ATTR, CheckOptions(severity, each_row, engine))
         return wrapper
 
     return decorator
@@ -478,50 +525,151 @@ class ContractError(ValueError):
 # ---------------------------------------------------------------------------
 # Conversão para o tipo declarado
 # ---------------------------------------------------------------------------
-def _is_null(value: Any) -> bool:
-    try:
-        return bool(pd.isna(value))
-    except (TypeError, ValueError):
-        return False
+_BOOLEANS = {"true": True, "false": False, "1": True, "0": False, "sim": True, "nao": False, "não": False}
 
 
-def _convert_series(series: pd.Series, column: Column) -> pd.Series:
-    """Converte a série para o tipo declarado."""
-    dtype = column.dtype
-    if dtype is None:
-        return series
+# AAAA-MM-DD, com hora opcional: o que o Polars lê sem adivinhar. Outro formato vai pelo caminho lento
+_ISO_MOMENT = r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?)?$"
+
+
+def polars_type(dtype: Any) -> Any:
+    """O tipo do Polars de um tipo do contrato (``None``: coluna sem tipo)."""
+    if isinstance(dtype, Decimal):
+        return pl.Decimal(dtype.precision, dtype.scale)
+    return {int: pl.Int64, float: pl.Float64, str: pl.String, bool: pl.Boolean, date: pl.Date,
+            datetime: pl.Datetime("us")}.get(dtype)
+
+
+def _moments(values: pl.Series, utc: bool, date_format: Optional[str] = None) -> Optional[pl.Series]:
+    """A coluna como data e hora sem fuso (``utc``: no horário UTC, se tinha um); ``None`` se é preciso o caminho lento."""
+    kind = values.dtype
+    if kind == pl.Date:
+        return values.cast(pl.Datetime("us"))
+    if isinstance(kind, pl.Datetime):
+        if kind.time_zone is not None:
+            values = (values.dt.convert_time_zone("UTC") if utc else values).dt.replace_time_zone(None)
+        return values.cast(pl.Datetime("us"))
+    if kind != pl.String:
+        return None
+    raw = values.str.strip_chars()
+    if not raw.str.contains(_ISO_MOMENT).all():
+        if date_format is None or raw.str.contains(_ISO_MOMENT).any():
+            return None
+        return raw.str.to_datetime(date_format, time_unit="us", strict=False)
+    raw = raw.str.replace("T", " ", literal=True)
+    size = raw.str.len_bytes()
+    full = pl.select(pl.when(size == 10).then(raw + " 00:00:00").when(size == 16).then(raw + ":00").otherwise(raw)).to_series()
+    return full.str.to_datetime("%Y-%m-%d %H:%M:%S%.f", time_unit="us", strict=False)
+
+
+def _convert_columnar(values: pl.Series, column: Column) -> Optional[pl.Series]:
+    """A conversão inteira no Polars; ``None`` quando o tipo de origem pede o caminho lento."""
+    dtype, kind, target = column.dtype, values.dtype, polars_type(column.dtype)
+    if kind == pl.Null:
+        return values.cast(target)
+    if dtype is str:
+        return text(values)
+    if kind == pl.Object or kind.is_nested():
+        return None
+    if dtype in (date, datetime):
+        moments = _moments(values, utc=dtype is datetime, date_format=column.date_format)
+        return moments if moments is None or dtype is datetime else moments.dt.date()
+    if kind == pl.String:
+        values = values.str.strip_chars()
+        if dtype is bool:
+            return values.str.to_lowercase().replace_strict(_BOOLEANS, default=None, return_dtype=pl.Boolean)
+        found = values.cast(target, strict=False)
+        if dtype is int and found.null_count() > values.null_count():  # "3.0" é inteiro
+            numbers = values.cast(pl.Float64, strict=False)
+            found = found.zip_with(found.is_not_null() | (numbers % 1 != 0).fill_null(True), numbers.cast(pl.Int64, strict=False))
+        return found
     if dtype is bool:
-        mapping = {"true": True, "false": False, "1": True, "0": False, "sim": True, "nao": False, "não": False}
+        return values if kind == pl.Boolean else None
+    if isinstance(dtype, Decimal):
+        if kind.is_float():
+            return text(values).cast(target, strict=False)
+        return values.cast(target, strict=False) if kind.is_numeric() else None
+    if not kind.is_numeric() and kind != pl.Boolean:
+        return None
+    if dtype is int and (kind.is_float() or kind.is_decimal()):
+        whole = values.fill_nan(None) if kind.is_float() else values
+        found = whole.cast(pl.Int64, strict=False)
+        return found if (found.cast(pl.Float64) == whole.cast(pl.Float64)).all() else None
+    return values.cast(target, strict=False)
+
+
+def _convert_series(values: pl.Series, column: Column) -> pl.Series:
+    """Converte a coluna para o tipo declarado; ``ValueError`` se algum valor não converte."""
+    if column.dtype is None:
+        return values
+    nulls = int(null_mask(values).sum())
+    found = _convert_columnar(values, column)
+    if found is None or found.null_count() > nulls:  # algo o Polars não leu: confere valor a valor
+        items = _convert_values(values.to_list(), column)
+        try:
+            found = pl.Series(values.name, [None if is_null(item) else item for item in items], dtype=polars_type(column.dtype))
+        except (pl.exceptions.PolarsError, OverflowError):  # a mensagem do Polars repete o valor
+            raise ValueError(f"valor fora do tipo {dtype_name(column.dtype)}") from None
+    return found.fill_nan(None) if found.dtype.is_float() else found
+
+
+def _moment(value: Any, date_format: Optional[str]) -> Any:
+    """
+    O valor como ``Timestamp``. Número e dia e mês só com algarismos (``05/04/2026``) são recusados: dariam outra data
+    sem erro. O texto que não é ISO precisa de ``date_format`` na coluna, ou do mês por extenso (``18-dez-2026``).
+    """
+    import pandas as pd
+
+    if isinstance(value, bool) or not isinstance(value, (str, date)):
+        raise ValueError("número não é data")
+    if not isinstance(value, str):
+        return pd.Timestamp(value)
+    found = value.strip()
+    if date_format is not None and not re.match(_ISO_MOMENT, found):
+        return pd.Timestamp(datetime.strptime(found, date_format))
+    if re.fullmatch(r"\d{8}", found):
+        return pd.Timestamp(datetime.strptime(found, "%Y%m%d"))
+    if re.match(r"\d{1,2}[/.-]\d{1,2}[/.-]\d", found) or not re.search(r"\d{4}-\d{2}-\d{2}|\d.*[A-Za-z]{3}|[A-Za-z]{3}.*\d", found):
+        raise ValueError("data ambígua: declare date_format")
+    return pd.to_datetime(found, errors="raise")
+
+
+def _convert_values(values: List[Any], column: Column) -> List[Any]:
+    """O caminho lento, valor a valor, com o que o Polars não converte: texto fora do padrão (" 1e3", "18-dez-2026")."""
+    import pandas as pd
+
+    dtype = column.dtype
+    series = pd.Series(values, dtype=object)
+    if dtype is bool:
 
         def to_bool(value: Any) -> Any:
-            if _is_null(value):
+            if is_null(value):
                 return None
             if isinstance(value, bool):
                 return value
-            text = str(value).strip().lower()
-            if text not in mapping:
+            found = str(value).strip().lower()
+            if found not in _BOOLEANS:
                 raise ValueError(f"valor {value!r} não é booleano")
-            return mapping[text]
+            return _BOOLEANS[found]
 
-        return series.map(to_bool).astype("boolean")
+        return [to_bool(value) for value in values]
     if dtype is int:
         numbers = pd.to_numeric(series, errors="raise")
         if numbers.dtype.kind == "f":
             fractional = numbers.notna() & (numbers % 1 != 0)
             if fractional.any():
                 raise ValueError(f"valor {numbers[fractional].iloc[0]!r} não é inteiro")
-        return numbers.astype("Int64")
+        return list(numbers.astype("Int64"))
     if dtype is float:
-        return pd.to_numeric(series, errors="raise").astype("float64")
-    if dtype is str:
-        return series.map(lambda value: None if _is_null(value) else str(value)).astype(object)
-    if dtype is datetime:
-        return pd.to_datetime(series, errors="raise")
-    if dtype is date:
-        converted = pd.to_datetime(series, errors="raise")
-        return converted.map(lambda value: None if _is_null(value) else value.date()).astype(object)
+        return list(pd.to_numeric(series, errors="raise").astype("float64"))
+    if dtype in (datetime, date):
+        moments = [None if is_null(value) else _moment(value, column.date_format) for value in values]
+        if dtype is date:
+            return [None if m is None else m.date() for m in moments]
+        naive = [None if m is None else m.tz_convert("UTC").tz_localize(None) if m.tzinfo else m for m in moments]
+        return [None if m is None else m.to_pydatetime(warn=False) for m in naive]
     if isinstance(dtype, Decimal):
-        return series.map(lambda value: None if _is_null(value) else dtype.quantize(value)).astype(object)
+        return [None if is_null(value) else dtype.quantize(value) for value in values]
     raise TypeError(f"tipo {dtype!r} não suportado")  # pragma: no cover - Column já recusa
 
 
@@ -530,41 +678,36 @@ _SHOWN_POSITIONS = 5  # quantas posições de linha a mensagem de tipo mostra
 
 def _fails_alone(value: Any, column: Column) -> bool:
     """O valor sozinho não converte para o tipo da coluna?"""
-    if _is_null(value):
+    if is_null(value):
         return False
     try:
-        _convert_series(pd.Series([value], dtype=object), column)
+        _convert_series(series_of("", [value]), column)
     except (ValueError, TypeError, InvalidOperation, OverflowError):
         return True
     return False
 
 
-def unconvertible_rows(series: pd.Series, column: Column) -> pd.Series:
+def unconvertible_rows(values: pl.Series, column: Column) -> pl.Series:
     """``True`` nas linhas cujo valor não converte para o tipo de ``column`` (nulo converte)."""
-    values = series.reset_index(drop=True)
-    present = values.map(lambda value: not _is_null(value)).astype(bool)
-    dtype = column.dtype
-    try:
-        if dtype in (int, float):
-            numbers = pd.to_numeric(values, errors="coerce")
-            failing = present & numbers.isna()
-            if dtype is int:
-                failing |= numbers.notna() & (numbers % 1 != 0)
-            return failing.astype(bool)
-        if dtype in (datetime, date):
-            return (present & pd.to_datetime(values, errors="coerce").isna()).astype(bool)
-    except (ValueError, TypeError, OverflowError):  # objeto que o pandas nem tenta converter (lista, dicionário)
-        pass
-    return values.map(lambda value: _fails_alone(value, column)).astype(bool)
+    present = ~null_mask(values)
+    if column.dtype in (int, float) and values.dtype in (pl.String, pl.Float64):
+        numbers = (values.str.strip_chars() if values.dtype == pl.String else values).cast(pl.Float64, strict=False)
+        failing = present & numbers.is_null()
+        if column.dtype is int:
+            failing = failing | (numbers % 1 != 0).fill_null(False)
+        suspects = failing
+    else:
+        suspects = present
+    if values.dtype != pl.Object and not values.dtype.is_nested():
+        return suspects & each_value(values, lambda value: _fails_alone(value, column), pl.Boolean).fill_null(False)
+    return pl.Series(values.name, [_fails_alone(value, column) for value in values.to_list()], dtype=pl.Boolean)
 
 
-def type_problem_message(entity: str, column: str, expected: str, series: pd.Series, failing: pd.Series) -> str:
-    """A mensagem de tipo de uma série pandas: contagem, tipo encontrado e as primeiras linhas (sem valor)."""
-    mask = failing.to_numpy(dtype=bool)
-    bad = series.reset_index(drop=True)[mask]
-    found = ", ".join(sorted({type(value).__name__ for value in bad}))
-    positions = [int(n) + 1 for n in mask.nonzero()[0][:_SHOWN_POSITIONS]]
-    return type_problem_text(entity, column, expected, int(mask.sum()), len(series), found, positions)
+def type_problem_message(entity: str, column: str, expected: str, values: pl.Series, failing: pl.Series) -> str:
+    """A mensagem de tipo de uma coluna: contagem, tipo encontrado e as primeiras linhas (sem valor)."""
+    found = ", ".join(sorted({type(value).__name__ for value in values.filter(failing).to_list()}))
+    positions = [int(n) + 1 for n in failing.arg_true()[:_SHOWN_POSITIONS]]
+    return type_problem_text(entity, column, expected, int(failing.sum()), len(values), found, positions)
 
 
 def type_problem_text(entity: str, column: str, expected: str, count: int, total: int, found: str,
@@ -580,6 +723,8 @@ def type_problem_text(entity: str, column: str, expected: str, count: int, total
         listed = shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} e {shown[-1]}"
         rest = f" e mais {count - len(shown)}" if count > len(shown) else ""
         where.append(f"{'linha' if count == 1 else 'linhas'} {listed}{rest}, contando de 1, sem cabeçalho")
+    if expected in ("date", "datetime") and "str" in found:
+        where.append('data que não é AAAA-MM-DD pede date_format na coluna, ex.: date_format="%d/%m/%Y"')
     where.append("o valor não é mostrado")
     return f"{entity}.{column}: {count} de {plural(total, 'linha')} não {verb} para {expected} ({'; '.join(where)})"
 

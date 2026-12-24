@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/warehouses.py v2.2.0 sha256:82e5ad690b682013
+# daedaluspy-template: data/base/warehouses.py v2.2.0 sha256:3e7c60e92e496be9
 """
 Tabelas registradas no catálogo de cada plataforma: Databricks (Unity Catalog), Snowflake, BigQuery, Redshift,
 Glue (Iceberg), Synapse e Fabric. O dev declara o provedor na entidade; o resto é igual às outras tabelas.
@@ -18,8 +18,9 @@ from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Sequence, Tuple
 
-import pandas as pd
+import polars as pl
 
+from ...tools.frames import rows_frame
 from .storage import StorageError
 from .tables import (
     WRITTEN_AT,
@@ -29,6 +30,7 @@ from .tables import (
     TablePart,
     TableRef,
     _moment,
+    _spark_rows,
     _table_package,
     _TableStoreProvider,
     _type_kind,
@@ -157,7 +159,13 @@ class WarehouseHandler(TableHandler):
         return {self._known(t, str(c[0])): _kind_of(c[1], c[2], c[3]) for c in found} or None
 
     def _create_schema(self, session: Any, t: TableRef) -> None:
-        self._run(session, f"CREATE SCHEMA IF NOT EXISTS {self._schema_name(t)}")
+        """Só cria se faltar: o banco confere a permissão de criar antes do IF NOT EXISTS."""
+        if not self._has_schema(session, t):
+            self._run(session, f"CREATE SCHEMA IF NOT EXISTS {self._schema_name(t)}")
+
+    @abstractmethod
+    def _has_schema(self, session: Any, t: TableRef) -> bool:
+        """O schema existe e esta identidade o vê?"""
 
     def _table_options(self, t: TableRef) -> str:
         """O que vem depois das colunas no CREATE TABLE."""
@@ -182,10 +190,14 @@ class WarehouseHandler(TableHandler):
         super().save(t, data, part, mode, keys)
         publish_notes(self, t)
 
+    def _catalog(self, session: Any, t: TableRef) -> Optional[Tuple[str, Dict[str, str]]]:
+        notes = {self._known(t, str(c[0])): self._saved(c[4]) for c in self._describe(session, t)}
+        return self._saved(self._table_comment(session, t)), notes
+
     def _publish_notes(self, session: Any, t: TableRef) -> None:
         """Leva ao catálogo só a descrição que mudou."""
-        saved = {self._known(t, str(c[0])): self._saved(c[4]) for c in self._describe(session, t)}
-        if t.about and self._saved(self._table_comment(session, t)) != self._saved(t.about):
+        about, saved = self._catalog(session, t) or ("", {})
+        if t.about and about != self._saved(t.about):
             self._comment_table(session, t, t.about)
         for column, text in t.notes.items():
             if saved.get(column) != self._saved(text):
@@ -196,10 +208,10 @@ class WarehouseHandler(TableHandler):
         return str(text or "").replace("\\", "/")
 
     # --- dado -------------------------------------------------------------------------
-    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pl.DataFrame:
         rows = self._run(session, f"SELECT {self._list(columns)} FROM {self._name(t)} "  # noqa: S608 - nomes do contrato
                                   f"WHERE {self._where(t, part)}")
-        return pd.DataFrame(rows, columns=list(columns))
+        return rows_frame(rows, columns)
 
     def _instant(self) -> str:
         """A última gravação, em SQL."""
@@ -220,7 +232,7 @@ class WarehouseHandler(TableHandler):
 
     def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
         with self._staged(session, t, data) as source:
-            self._swap(session, t, source, data.schema.names, self._where(t, part), mode, keys)
+            self._swap(session, t, source, t.schema.names, self._where(t, part), mode, keys)
 
     @abstractmethod
     @contextmanager
@@ -276,8 +288,8 @@ class SparkCatalog:
         self.spark = spark
         self.catalog_name = catalog
 
-    def frame(self, entity: Any) -> Any:
-        """A tabela da entidade como DataFrame do Spark, sem passar pelo driver."""
+    def _open_frame(self, entity: Any) -> Any:
+        """A tabela como está gravada, SEM máscara: só o motor e a gravação do Spark chamam, e eles mascaram."""
         handler, table = entity._table(self)
         return self.spark.table(handler._name(table))
 
@@ -291,6 +303,7 @@ class UnityHandler(WarehouseHandler):
     TYPES = {"inteiro": "BIGINT", "real": "DOUBLE", "booleano": "BOOLEAN", "data": "DATE", "data e hora": "TIMESTAMP_NTZ",
              "utc": "TIMESTAMP", "texto": "STRING"}
     QUOTES = ("`", "`")
+    DELETION_VECTORS: ClassVar[str] = "delta.enableDeletionVectors"  # com eles, a linha apagada continua no arquivo
     STAGING_VOLUME: ClassVar[str] = "daedalus_carga"  # onde o SQL warehouse recebe o arquivo; apagado depois da carga
 
     def _text(self, value: str) -> str:
@@ -324,6 +337,15 @@ class UnityHandler(WarehouseHandler):
                 return []
             raise
 
+    def _has_schema(self, session: Any, t: TableRef) -> bool:
+        schema = t.provider.schema  # type: ignore[attr-defined]
+        found = self._run(session, f"SHOW SCHEMAS IN {self._quote(str(t.provider.container))} LIKE {self._text(schema)}")
+        return any(str(row[0]).lower() == schema.lower() for row in found)
+
+    def _neighbors(self, session: Any, t: TableRef) -> List[str]:
+        found = self._rows(session, f"SHOW TABLES IN {self._schema_name(t)}")
+        return sorted(str(row[1]) for row in found if str(row[2]).lower() != "true")
+
     def _describe(self, session: Any, t: TableRef) -> List[Tuple[Any, ...]]:
         found = []
         for name, kind, comment, *_ in self._rows(session, f"DESCRIBE TABLE {self._name(t)}"):
@@ -341,7 +363,8 @@ class UnityHandler(WarehouseHandler):
         # Mesma regra do DeltaHandler: sem min e max de coluna pessoal no log da tabela.
         shown = ",".join(f"`{f.name}`" for f in t.schema if f.name not in t.personal and _type_kind(f.type) != "booleano")
         cluster = f" CLUSTER BY ({self._quote(t.partition)})" if t.partition else ""
-        return f" USING DELTA{cluster} TBLPROPERTIES ('delta.dataSkippingStatsColumns' = '{shown}')"
+        return (f" USING DELTA{cluster} TBLPROPERTIES ('delta.dataSkippingStatsColumns' = '{shown}', "
+                f"'{self.DELETION_VECTORS}' = 'false')")
 
     def _add_columns(self, session: Any, t: TableRef, new: Sequence[Any]) -> None:
         if any(self._sql_type(item) == "TIMESTAMP_NTZ" for item in new):  # o Delta só a aceita com o recurso ligado
@@ -361,11 +384,7 @@ class UnityHandler(WarehouseHandler):
     def _staged(self, session: Any, t: TableRef, data: Any) -> Iterator[str]:
         view = _temporary()
         if isinstance(session, SparkCatalog):
-            from pyspark.sql.pandas.types import from_arrow_schema
-
-            rows = [tuple(row.values()) for row in data.to_pylist()]
-            schema = from_arrow_schema(data.schema, prefer_timestamp_ntz=True)
-            session.spark.createDataFrame(rows, schema).createOrReplaceTempView(view)
+            _spark_rows(session.spark, data).createOrReplaceTempView(view)
             try:
                 yield view
             finally:
@@ -399,8 +418,21 @@ class UnityHandler(WarehouseHandler):
         replace = "" if mode == "append" else f" REPLACE WHERE {'true' if where == '1 = 1' else where}"
         self._run(session, f"INSERT INTO {target}{replace} SELECT {columns} FROM {source}")  # noqa: S608
 
+    def _drop_deletion_vectors(self, session: Any, t: TableRef) -> None:
+        """
+        Tabela criada por fora, com deletion vectors: a linha apagada continua no arquivo, só marcada, e o ``VACUUM``
+        não a tira. Desliga o recurso e regrava as linhas que valem, uma vez.
+        """
+        name = self._name(t)
+        found = {str(row[0]): str(row[1]) for row in self._rows(session, f"SHOW TBLPROPERTIES {name}")}
+        if found.get(self.DELETION_VECTORS) == "false" or "delta.feature.deletionVectors" not in found:
+            return
+        self._run(session, f"ALTER TABLE {name} SET TBLPROPERTIES ('{self.DELETION_VECTORS}' = 'false')")
+        self._run(session, f"INSERT INTO {name} REPLACE WHERE true SELECT * FROM {name}")  # noqa: S608
+
     def _purge(self, session: Any, t: TableRef) -> None:
         """Zera o prazo na própria tabela: o SQL warehouse e o serverless não deixam mudar o da sessão."""
+        self._drop_deletion_vectors(session, t)
         name, key = self._name(t), "delta.deletedFileRetentionDuration"
         self._run(session, f"ALTER TABLE {name} SET TBLPROPERTIES ('{key}' = 'interval 0 hours')")
         try:
@@ -432,6 +464,17 @@ class SnowflakeHandler(WarehouseHandler):
 
     def _run(self, session: Any, sql: str) -> List[Tuple[Any, ...]]:
         return list(session.execute(sql).fetchall() or [])
+
+    def _in_schema(self, t: TableRef, view: str, column: str = "table_schema") -> str:
+        return (f"FROM {self._quote(str(t.provider.container))}.information_schema.{view} "
+                f"WHERE {column} = {self._text(self._fold(t.provider.schema))}")  # type: ignore[attr-defined]
+
+    def _has_schema(self, session: Any, t: TableRef) -> bool:
+        return bool(self._run(session, f"SELECT 1 {self._in_schema(t, 'schemata', 'schema_name')}"))
+
+    def _neighbors(self, session: Any, t: TableRef) -> List[str]:
+        found = self._run(session, f"SELECT table_name {self._in_schema(t, 'tables')} AND table_type = 'BASE TABLE'")
+        return sorted(str(row[0]).lower() for row in found)
 
     def _information(self, t: TableRef, view: str) -> str:
         return (f"FROM {self._quote(str(t.provider.container))}.information_schema.{view} "
@@ -489,6 +532,16 @@ class RedshiftHandler(WarehouseHandler):
 
     def _schema_name(self, t: TableRef) -> str:
         return self._quote(t.provider.schema)  # type: ignore[attr-defined]
+
+    def _has_schema(self, session: Any, t: TableRef) -> bool:
+        name = self._text(self._fold(t.provider.schema))  # type: ignore[attr-defined]
+        return bool(self._run(session, f"SELECT 1 FROM pg_namespace WHERE nspname = {name}"))  # noqa: S608
+
+    def _neighbors(self, session: Any, t: TableRef) -> List[str]:
+        name = self._text(self._fold(t.provider.schema))  # type: ignore[attr-defined]
+        found = self._run(session, f"SELECT table_name FROM svv_tables WHERE table_schema = {name} "  # noqa: S608
+                                   "AND table_type = 'BASE TABLE'")
+        return sorted(str(row[0]) for row in found)
 
     def _information(self, t: TableRef, view: str) -> str:
         return (f"FROM {view} WHERE table_schema = {self._text(self._fold(t.provider.schema))} "  # type: ignore[attr-defined]
@@ -558,11 +611,22 @@ class SynapseHandler(WarehouseHandler):
     def _publish_notes(self, session: Any, t: TableRef) -> None:
         """O SQL pool e o Warehouse não guardam descrição de tabela nem de coluna."""
 
+    def _catalog(self, session: Any, t: TableRef) -> Optional[Tuple[str, Dict[str, str]]]:
+        return None
+
+    def _has_schema(self, session: Any, t: TableRef) -> bool:
+        name = self._text(t.provider.schema)  # type: ignore[attr-defined]
+        return bool(self._run(session, f"SELECT COUNT(*) FROM sys.schemas WHERE name = {name}")[0][0])  # noqa: S608
+
+    def _neighbors(self, session: Any, t: TableRef) -> List[str]:
+        name = self._text(t.provider.schema)  # type: ignore[attr-defined]
+        found = self._run(session, f"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = {name} "  # noqa: S608
+                                   "AND TABLE_TYPE = 'BASE TABLE'")
+        return sorted(str(row[0]) for row in found)
+
     def _create_schema(self, session: Any, t: TableRef) -> None:
-        name = t.provider.schema  # type: ignore[attr-defined]
-        found = self._run(session, f"SELECT COUNT(*) FROM sys.schemas WHERE name = {self._text(name)}")  # noqa: S608
-        if not found[0][0]:
-            self._run(session, f"CREATE SCHEMA {self._quote(name)}")
+        if not self._has_schema(session, t):
+            self._run(session, f"CREATE SCHEMA {self._quote(t.provider.schema)}")  # type: ignore[attr-defined]
 
     def _create(self, session: Any, t: TableRef) -> None:
         self._create_schema(session, t)
@@ -696,10 +760,12 @@ class BigQueryHandler(TableHandler):
         return None if table is None else {f.name: _kind_of(f.field_type, f.precision, f.scale) for f in table.schema}
 
     def _create(self, session: Any, t: TableRef) -> None:
-        dataset = session.Dataset(f"{t.provider.container}.{t.provider.schema}")  # type: ignore[attr-defined]
-        if t.client.location:
-            dataset.location = t.client.location
-        t.client.create_dataset(dataset, exists_ok=True)
+        name = f"{t.provider.container}.{t.provider.schema}"  # type: ignore[attr-defined]
+        if self._get(lambda: t.client.get_dataset(name)) is None:  # criar pede permissão no projeto, não só no dataset
+            dataset = session.Dataset(name)
+            if t.client.location:
+                dataset.location = t.client.location
+            t.client.create_dataset(dataset, exists_ok=True)
         table = session.Table(self._id(t), schema=[self._field(session, f, t.notes.get(f.name, "")) for f in t.schema])
         table.description = t.about or None
         kind = _type_kind(t.schema.field(t.partition).type) if t.partition else ""
@@ -717,6 +783,14 @@ class BigQueryHandler(TableHandler):
     def save(self, t: TableRef, data: Any, part: Any, mode: str = "overwrite", keys: Sequence[str] = ()) -> None:
         super().save(t, data, part, mode, keys)
         publish_notes(self, t)
+
+    def _catalog(self, session: Any, t: TableRef) -> Tuple[str, Dict[str, str]]:
+        table = t.client.get_table(self._id(t))
+        return table.description or "", {f.name: f.description or "" for f in table.schema}
+
+    def _neighbors(self, session: Any, t: TableRef) -> List[str]:
+        found = t.client.list_tables(f"{t.provider.container}.{t.provider.schema}")  # type: ignore[attr-defined]
+        return sorted(str(item.table_id) for item in found)
 
     def _publish_notes(self, session: Any, t: TableRef) -> None:
         table = t.client.get_table(self._id(t))
@@ -743,10 +817,10 @@ class BigQueryHandler(TableHandler):
     def _where(t: TableRef, part: Any, prefix: str = "") -> str:
         return "TRUE" if part is None or t.partition is None else f"{prefix}`{t.partition}` = @part"
 
-    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pl.DataFrame:
         names = ", ".join(f"`{c}`" for c in columns)
         rows = self._query(session, t, f"SELECT {names} FROM `{self._id(t)}` WHERE {self._where(t, part)}", part)  # noqa: S608
-        return pd.DataFrame(rows, columns=list(columns))
+        return rows_frame(rows, columns)
 
     def _parts(self, session: Any, t: TableRef, stamped: bool) -> List[TablePart]:
         written = f"MAX(`{WRITTEN_AT}`)" if stamped else "NULL"
@@ -803,7 +877,7 @@ class WarehouseProvider(_TableStoreProvider):
 
     def __init__(self, container: str, schema: str, table: Optional[str] = None):
         super().__init__(container, schema, table)
-        if not re.match(r"^[A-Za-z0-9_-]+$", container):
+        if not re.match(r"[A-Za-z0-9_-]+\Z", container):
             raise StorageError(f"{type(self).__name__}: nome inválido: {container!r}. Use letras, números, '_' e '-'.")
 
     def table_handler(self, client: Any) -> Optional[TableHandler]:
@@ -860,7 +934,8 @@ class UnityCatalogStorageProvider(WarehouseProvider):
 
     def _permission_hint(self) -> str:
         return (f"Dê à identidade USE CATALOG em {self.container}, USE SCHEMA, SELECT e MODIFY em {self.container}.{self.schema}, e "
-                "CREATE TABLE para a lib criar a tabela (pelo SQL warehouse, também CREATE VOLUME, READ VOLUME e WRITE VOLUME).")
+                "CREATE TABLE para a lib criar a tabela (pelo SQL warehouse, também CREATE VOLUME, READ VOLUME e WRITE VOLUME). "
+                "Se o schema não existe, crie-o antes, ou dê CREATE SCHEMA no catálogo.")
 
 
 class SnowflakeStorageProvider(WarehouseProvider):
@@ -891,7 +966,8 @@ class SnowflakeStorageProvider(WarehouseProvider):
 
     def _permission_hint(self) -> str:
         return (f"Dê ao papel USAGE no banco {self.container} e no schema {self.schema}, SELECT, INSERT e DELETE nas tabelas, e "
-                "CREATE TABLE e CREATE STAGE no schema (a carga usa os temporários).")
+                "CREATE TABLE e CREATE STAGE no schema (a carga usa os temporários). Se o schema não existe, crie-o antes, ou dê "
+                "CREATE SCHEMA no banco.")
 
 
 class BigQueryStorageProvider(WarehouseProvider):
@@ -903,7 +979,7 @@ class BigQueryStorageProvider(WarehouseProvider):
     warehouse = BigQueryHandler
 
     def __init__(self, project: str, dataset: str, table: Optional[str] = None):
-        if not isinstance(project, str) or not re.match(r"^[a-z][a-z0-9-]*$", project):
+        if not isinstance(project, str) or not re.match(r"[a-z][a-z0-9-]*\Z", project):
             raise StorageError(f"BigQueryStorageProvider: projeto inválido: {project!r}. Use o id do projeto, em minúsculas.")
         super().__init__(project, dataset, table)
 
@@ -915,7 +991,8 @@ class BigQueryStorageProvider(WarehouseProvider):
 
     def _permission_hint(self) -> str:
         return (f"Dê à service account roles/bigquery.jobUser no projeto {self.container} e roles/bigquery.dataEditor no dataset "
-                f"{self.schema} (roles/bigquery.dataViewer para só ler).")
+                f"{self.schema} (roles/bigquery.dataViewer para só ler). Se o dataset não existe, crie-o antes, ou dê "
+                "roles/bigquery.user no projeto.")
 
 
 class RedshiftStorageProvider(WarehouseProvider):
@@ -932,13 +1009,15 @@ class RedshiftStorageProvider(WarehouseProvider):
 
     def _permission_hint(self) -> str:
         return (f"Dê ao usuário USAGE no schema {self.schema}, SELECT, INSERT e DELETE nas tabelas, TEMP no banco e CREATE no "
-                "schema para a lib criar a tabela.")
+                "schema para a lib criar a tabela. Se o schema não existe, crie-o antes, ou dê CREATE no banco.")
 
 
 class GlueStorageProvider(IcebergStorageProvider):
     """Tabela Iceberg no catálogo do AWS Glue, com os arquivos num bucket do S3. O Athena, o EMR e o Redshift a leem."""
 
+    note_size = 255
     provider_name = "glue"
+    note_size = 255
     client_description = "o catálogo do Glue (GlueConfig.from_env(environ, bucket))"
     extra = "glue"
 
@@ -947,7 +1026,8 @@ class GlueStorageProvider(IcebergStorageProvider):
 
     def _permission_hint(self) -> str:
         return (f"Dê ao papel do job glue:GetDatabase, glue:GetTable, glue:CreateTable e glue:UpdateTable no banco {self.schema} do "
-                f"Glue, e s3:ListBucket, s3:GetObject, s3:PutObject e s3:DeleteObject no bucket {self.container}.")
+                f"Glue, e s3:ListBucket, s3:GetObject, s3:PutObject e s3:DeleteObject no bucket {self.container}. Se o banco do "
+                "Glue não existe, crie-o antes, ou dê glue:CreateDatabase.")
 
 
 class SynapseStorageProvider(WarehouseProvider):

@@ -2,7 +2,7 @@
 Independência: a lib gerada e o pipeline rodam num venv SEM o pacote daedaluspy.
 
 Monta o wheel da corp_data do exemplo, instala num venv limpo e roda o pipeline
-vendas_venda_cliente_clear de lá. pandas, pyarrow e python-dotenv vêm do Python do teste por um
+vendas_venda_cliente_clear de lá. polars, pyarrow e python-dotenv vêm do Python do teste por um
 .pth (o venv não tem rede); esse .pth não processa os .pth do site-packages de
 origem, então a instalação editável do daedaluspy não vaza para o venv.
 """
@@ -24,6 +24,8 @@ import json, os, sys
 from datetime import date, datetime
 from decimal import Decimal
 
+import polars as pl
+
 from corp_data.config.config import EnvSource, LocalConfig, MaskConfig
 from corp_data.data.clear.venda_cliente import VendaCliente
 from corp_data.data.raw.cliente import Cliente
@@ -43,14 +45,11 @@ lake = LocalConfig.from_env(os.environ, "datalake")
 mask_key = MaskConfig(env_source=EnvSource.DOTENV, env_file_path=env_file).mask_key()
 logger = Logger([ConsoleDestination()])
 
-pedidos = PedidoVenda.fake(rows=12, seed=3)
-pedidos["cliente_id"] = (pedidos.index % 4) + 1
-pedidos["status"] = "faturado"
-pedidos["desconto"] = Decimal("0.00")
+pedidos = PedidoVenda.fake(rows=12, seed=3).with_columns(
+    cliente_id=pl.Series([n % 4 + 1 for n in range(12)]), status=pl.lit("faturado"), desconto=pl.lit(Decimal("0.00")),
+)
 PedidoVenda(day).write_data_by_date(pedidos, lake, mask_key)
-clientes = Cliente.fake(rows=4, seed=4)
-clientes["id_cliente"] = [1, 2, 3, 4]
-clientes["uf"] = ["SP", "RJ", "PE", "AM"]
+clientes = Cliente.fake(rows=4, seed=4).with_columns(id_cliente=pl.Series([1, 2, 3, 4]), uf=pl.Series(["SP", "RJ", "PE", "AM"]))
 Cliente(day).write_data_by_date(clientes, lake, mask_key)
 
 result = main(date(2026, 12, 18), lake=lake, meuerp=MeuerpService(), mask_key=mask_key, logger=logger)
@@ -61,7 +60,7 @@ cli_exit = VendaClienteFlow(config, run_results_dir=run_results_dir).cli(["--dat
 print(json.dumps({
     "status": result.status,
     "rows": len(venda),
-    "masked": bool(venda["nome_cliente"].str.fullmatch(r"h1:[0-9a-f]{80}").all()),
+    "masked": bool(venda["nome_cliente"].str.contains(r"^h1:[0-9a-f]{80}$").all()),
     "cli_exit": cli_exit,
     "daedaluspy_loaded": sorted(m for m in sys.modules if m.split(".")[0] == "daedaluspy"),
     "corp_data_file": sys.modules["corp_data"].__file__,
@@ -93,14 +92,13 @@ def test_generated_lib_runs_without_daedaluspy(tmp_path):
     install = _run([str(python), "-m", "pip", "install", "--no-deps", "--no-index", str(wheel)])
     assert install.returncode == 0, install.stderr
     # Só depois de instalar: com o .pth antes, o pip veria outra corp_data no site-packages de origem.
-    # Pastas onde pandas, pyarrow e numpy estão de fato (o venv do teste pode herdá-las do sistema).
+    # Pastas onde polars e pyarrow estão de fato (o venv do teste pode herdá-las do sistema).
     import dotenv  # o extra [dotenv] da lib: o notebook do teste lê a chave de um .env
-    import numpy
-    import pandas
+    import polars
     import pyarrow
 
     folders = {sysconfig.get_paths()["purelib"]}
-    folders.update(str(Path(module.__file__).resolve().parent.parent) for module in (pandas, pyarrow, numpy, dotenv))
+    folders.update(str(Path(module.__file__).resolve().parent.parent) for module in (polars, pyarrow, dotenv))
     (purelib / "_dependencias_do_teste.pth").write_text("\n".join(sorted(folders)) + "\n", encoding="utf-8")
 
     jobs = tmp_path / "jobs"

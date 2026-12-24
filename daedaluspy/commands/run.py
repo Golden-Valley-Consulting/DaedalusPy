@@ -226,7 +226,10 @@ class RunCommand(Command):
                                  errors=node_errors(session))
         from daedaluspy.project.reader import masked_preview  # pessoal e fora do contrato saem *** (AUD-20)
 
-        shown = masked_preview(flow._engine.to_pandas(data.target), info.config.target.entity, limit)
+        engine = flow._engine
+        # base de antes da 2.2: o motor só entrega o alvo inteiro, em pandas
+        target = engine.head(data.target, limit or len(data.target)) if hasattr(engine, "head") else engine.to_pandas(data.target)
+        shown = masked_preview(target, info.config.target.entity, limit)
         preview = shown.frame
         warnings.extend(w for w in shown.warnings if w not in warnings)
         lines = [f"{name} · {day.isoformat()} · até {until} (nada gravado)"]

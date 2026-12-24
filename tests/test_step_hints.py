@@ -22,7 +22,7 @@ def broken(shop, cli_runner):
 
     def run(body):
         head, _, _ = steps.read_text(encoding="utf-8").rpartition("    def execute(")
-        steps.write_text(head + "    def execute(self, data: PipelineData) -> pd.DataFrame:\n" + body, encoding="utf-8")
+        steps.write_text(head + "    def execute(self, data: PipelineData) -> pl.DataFrame:\n" + body, encoding="utf-8")
         result = cli_runner(RUN)
         assert result["returncode"] == 1, result
         return result["stdout"] + result["stderr"], len(head.splitlines()) + 1
@@ -31,22 +31,22 @@ def broken(shop, cli_runner):
 
 
 def test_missing_column_lists_the_ones_that_exist(broken):
-    text, _ = broken('        return data.target.assign(x=data.target["valor-secreto-123"])\n')
+    text, _ = broken('        return data.target.with_columns(x=data.target["valor-secreto-123"])\n')
     assert "data.target tem: id_pedido, cliente_id, valor, status" in text
     assert "a fonte clientes tem: id_cliente, nome" in text
     assert "valor-secreto-123" not in text
 
 
 def test_columns_outside_the_contract_are_only_counted(broken):
-    text, _ = broken('        alvo = data.target.assign(segredo_9=1)\n        data._root._target = alvo\n'
-                     '        return alvo[["nada"]]\n')
+    text, _ = broken('        alvo = data.target.with_columns(segredo_9=1)\n        data._root._target = alvo\n'
+                     '        return alvo.select("nada")\n')
     assert "data.target tem: id_pedido, cliente_id, valor, status (e 1 fora do contrato)" in text
     assert "segredo_9" not in text
 
 
-@pytest.mark.parametrize("sum_", ['data.target["valor"] * 0.9', '0.9 * data.target["valor"]'])
+@pytest.mark.parametrize("sum_", ['data.target["valor"][0] * 0.9', '0.9 * data.target["valor"][0]'])
 def test_decimal_with_float(broken, sum_):
-    text, _ = broken(f"        return data.target.assign(valor={sum_})\n")
+    text, _ = broken(f"        return data.target.with_columns(valor={sum_})\n")
     assert 'Decimal("0.9"), não 0.9' in text
 
 
@@ -93,5 +93,5 @@ def test_missing_return_of_an_inherited_execute_points_to_its_own_file(tmp_path,
     class Ultimo(Comum):
         pass
 
-    error = _return_error(Ultimo(), None)
+    error = _return_error(Ultimo(), None, "POLARS")
     assert (error.file, error.line) == (str(tmp_path / "comum_do_time.py"), 2)

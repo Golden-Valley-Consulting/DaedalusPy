@@ -5,14 +5,62 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Mudou
+- **Polars é o motor padrão.** Pipeline novo nasce com `engine=Engine.POLARS`, e a lib lê, mascara, valida e grava em
+  Polars. O pandas continua como opção: `engine=Engine.PANDAS`. O Spark continua igual nos steps.
+- **O Spark grava direto dos nós** em Parquet, Delta e Unity Catalog: cada nó confere o contrato, mascara e grava a sua
+  parte, e o alvo não passa mais pelo driver. O Parquet gravado pelo Spark vira uma pasta de partes, publicada de uma
+  vez pelo `_partes.json`. Veja `docs/clouds.md`.
+- **Data em texto não é mais adivinhada.** O que não é `AAAA-MM-DD` para com erro até a coluna dizer o formato:
+  `Column("data", date, date_format="%d/%m/%Y")`. Antes, `01/07/2026` era lido como 7 de janeiro.
+- CSV sem cabeçalho para com erro; antes, a primeira linha virava nome de coluna.
+- Duas linhas com a mesma chave pessoal escrita de jeitos diferentes (CPF com e sem ponto) contam como chave repetida.
+- `create-pipeline` com fonte e alvo em containers diferentes gera um parâmetro por container (`lake_bronze`, `lake_prata`).
+- `check` acusa (`DPY001`, erro) o arquivo base da lib ou do pipeline editado à mão.
+- `create-pipeline` e `create-lib --force` param numa lib com a base de outra versão e pedem o `upgrade`.
+- `@check` ganhou `each_row=True` (a regra olha uma linha por vez, e o Spark a confere em cada nó) e `engine="pandas"`; `Rule` também.
+
+### Segurança
+- Um lote de endurecimento da máscara, das mensagens de erro, da retenção e do Unity Catalog. Atualize a base das suas libs.
+- Chave de máscara com menos de 5 caracteres diferentes é recusada.
+- Campo que o contrato não declara, num JSON lido do raw, sai `***`, como a coluna de uma tabela.
+- O contrato da entidade vai inteiro para os nós do Spark, e o nó para se as colunas pessoais não forem as que o driver viu.
+
+### Como atualizar
+Rode `daedaluspy upgrade`. O seu código em pandas continua em pandas: o `upgrade` escreve `engine=Engine.PANDAS` nos
+configs, `engine="pandas"` nos `@check` e nos testes, e põe o `polars` nos `requirements.txt`. Confira à mão:
+1. **`read_data_by_*`, `fake()` e `mask()` chamados direto** (num notebook, num serviço) devolvem Polars. Acrescente
+   `.to_pandas()` onde o resto do código espera pandas.
+2. **Data em texto fora de `AAAA-MM-DD`**: ponha `date_format` na coluna.
+3. **Pipelines com Spark**: a identidade do cluster precisa gravar no container do alvo, e o wheel novo da lib precisa estar
+   nos nós. Quem lê o Parquet do alvo por fora da lib passa a encontrar a pasta de partes.
+4. Os `@check` da entidade gravada pelo Spark trazem o alvo ao driver até você declarar `each_row=True`.
+
+### Corrigido
+- O `audit lake` não dá mais `LAKE-12` num log da própria lib cujo nome sorteado lembra um telefone.
+- `upgrade` põe o `engine` no fim da chamada e confere cada arquivo antes de gravar: com argumento por posição, o código
+  ficava inválido. Também ajusta `Rule`, imports em várias linhas e testes de Spark, avisa a linha do que não ajusta e põe
+  os extras novos no `setup.py`.
+- Spark lê CSV pelo nome da coluna, junta partições com colunas diferentes e lê data e hora igual ao Polars.
+- Unity Catalog: a retenção apaga também o que estava em deletion vectors. Primeira gravação funciona só com a permissão
+  no schema, sem poder criar schema, em todas as plataformas.
+- `create-service --models` aceita `date`, `datetime` e `decimal`. `build-wheel` não leva entidade apagada. Entidades com o
+  mesmo nome em camadas diferentes funcionam no pipeline, no seletor e nos relatórios.
+- Retenção: id inteiro grande com nulo não perde precisão, e entidade em guarda legal não é marcada como tratada.
+- `audit lake`: arquivo corrompido não para a auditoria (`LAKE-14`), partes do Spark são conferidas (`LAKE-15`), `--prefix`
+  errado sai com 2, e pastas com `_` dentro das camadas são vistas.
+- OneLake aceita workspace e lakehouse por GUID. Managed identity com client id funciona no SQL Server, no Synapse e no Fabric.
+
 ### Adicionado
+- **`daedaluspy audit cloud`**: confere a nuvem inteira contra o código (containers, tabelas, catálogo e cada valor pessoal)
+  e diz, por entidade, se está conforme. `--publish` guarda o resultado no container. Veja `docs/governance.md`.
 - **Tabela no catálogo de cada plataforma.** `create-data --cloud unity` (Databricks), `snowflake_db`, `bigquery`,
   `redshift`, `glue`, `synapse_sql` e `fabric_warehouse` gravam direto numa tabela, com o mesmo contrato, a mesma
   máscara e os mesmos métodos da entidade. Cada gravação troca a parte da tabela de uma vez.
 - **Catálogo integrado.** A docstring da entidade, a descrição das colunas e a marca de dado pessoal vão para o catálogo no
   Unity Catalog, no Snowflake, no BigQuery, no Redshift, no Glue e em todo catálogo Iceberg.
 - `OneLakeStorageProvider(..., schema="dbo")` grava a tabela Delta em `Tables/`, que o lakehouse do Fabric registra sozinho.
-- O engine Spark lê a tabela do Unity Catalog direto, sem passar pelo driver.
+- O engine Spark lê e grava a tabela do Unity Catalog direto, sem passar pelo driver.
 - Configs `UnityCatalogConfig`, `SnowflakeDatabaseConfig`, `BigQueryConfig`, `RedshiftConfig`, `GlueConfig`,
   `SynapseConfig` e `FabricWarehouseConfig`, e os extras `[unity]`, `[bigquery]`, `[redshift]` e `[glue]` na lib gerada.
 

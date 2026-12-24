@@ -16,6 +16,25 @@ $ daedaluspy test --unit
 O `--dry-run` mostra o diff de cada arquivo sem gravar. Arquivo base editado à mão é recusado, e
 nada é gravado. Revise o diff e só então use `--force`, que descarta a sua edição.
 
+## Da 2.1 para a 2.2
+
+O padrão passou do pandas para o Polars. O `upgrade` mantém o que é seu em pandas: escreve `engine=Engine.PANDAS` no
+`config.py` de cada pipeline, `engine="pandas"` nos `@check` das entidades e nos testes gerados, e põe o `polars` nos
+`requirements.txt`. Depois dele:
+
+1. Rode `daedaluspy check` e `daedaluspy test --unit`.
+2. Onde o seu código chama `read_data_by_*`, `fake()` ou `mask()` direto, o resultado agora é Polars. Acrescente
+   `.to_pandas()` se o resto espera pandas.
+   O `upgrade` mostra como aviso o arquivo e a linha de cada chamada dessas que achou.
+3. Data em texto que não é `AAAA-MM-DD` agora é erro, em vez de ser adivinhada (`01/07/2026` virava 7 de janeiro). Diga o
+   formato na coluna: `Column("data", date, date_format="%d/%m/%Y")`.
+4. CSV sem cabeçalho agora é erro: a primeira linha virava nome de coluna.
+5. Pipeline com Spark passa a gravar direto dos nós: veja [Gravação direta dos nós](clouds.md#gravação-direta-dos-nós). A
+   identidade do cluster precisa de escrita no container do alvo, e o wheel novo precisa estar instalado nele.
+
+Para passar um pipeline para o Polars, troque `engine=Engine.PANDAS` por `engine=Engine.POLARS` no `config.py`, reescreva os
+`execute()` e tire o `engine=Engine.PANDAS` dos testes.
+
 ## Da 2.0 para a 2.1
 
 Leia a lista completa em "Como atualizar da 2.0", no [CHANGELOG](../CHANGELOG.md). O que mais

@@ -417,7 +417,7 @@ class TestRun:
         _seed_lake(shop)
         steps = shop / "jobs" / "loja_vendas_clear" / "steps.py"
         steps.write_text(steps.read_text(encoding="utf-8").replace(
-            'return data.target.merge(clientes, on="cliente_id", how="left")', "return data.target"), encoding="utf-8")
+            'return data.target.join(clientes, on="cliente_id", how="left")', "return data.target"), encoding="utf-8")
         result = cli_runner(["run", "loja_vendas_clear", "--date", "2026-12-18", "--json"])
         assert result["returncode"] == 3
         data = _json(result)["data"]

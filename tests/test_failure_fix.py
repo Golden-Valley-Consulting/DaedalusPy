@@ -34,7 +34,7 @@ def _break_step(root: Path, body: str) -> int:
     """Troca o corpo do AdicionaCliente; devolve a linha do ``raise``/da instrução que quebra."""
     steps = root / "jobs" / PIPELINE / "steps.py"
     text = steps.read_text(encoding="utf-8")
-    old = '        return data.target.merge(clientes, on="cliente_id", how="left")'
+    old = '        return data.target.join(clientes, on="cliente_id", how="left")'
     assert old in text
     text = text.replace(old, body)
     steps.write_text(text, encoding="utf-8")
@@ -146,8 +146,8 @@ def test_ownership_uses_the_gap_fix(advisor):
 def test_duplicate_primary_key_shows_the_rows_not_zero(governed, cli_runner):
     """AUD-28 (1): a linha validate mostra a falha e as linhas, não "Vendas 0 linhas"."""
     _seed_lake(governed)  # 6 pedidos
-    _break_step(governed, '        merged = data.target.merge(clientes, on="cliente_id", how="left")\n'
-                          '        return pd.concat([merged, merged.head(2)])')
+    _break_step(governed, '        merged = data.target.join(clientes, on="cliente_id", how="left")\n'
+                          '        return pl.concat([merged, merged.head(2)])')
     result = cli_runner(["run", PIPELINE, "--date", DAY])
     assert result["returncode"] == 3
     out = result["stdout"]
@@ -174,7 +174,7 @@ def test_failure_paths_never_print_column_values(governed, cli_runner):
     _seed_lake(governed)
     _break_step(governed, (
         '        from .base import DataCheckFailed\n'
-        f'        merged = data.target.merge(clientes, on="cliente_id", how="left").assign(anotacao="{CANARY_NAME}")\n'
+        f'        merged = data.target.join(clientes, on="cliente_id", how="left").with_columns(anotacao=pl.lit("{CANARY_NAME}"))\n'
         f'        raise DataCheckFailed("documento {CANARY_CPF} inesperado", '
         'sample=merged[["id_pedido", "anotacao"]])'
     ))

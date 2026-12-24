@@ -1,4 +1,4 @@
-# daedaluspy-template: base/each_file.py v2.2.0 sha256:7e371a4db176b057
+# daedaluspy-template: base/each_file.py v2.2.0 sha256:39c98b12ebba7ed2
 """Arquivo a arquivo (``Source.each_file``): uma saída por arquivo de origem e o controle em ``_control/``."""
 
 from __future__ import annotations
@@ -21,16 +21,13 @@ from typing import (
     Tuple,
 )
 
-import pandas as pd
+import polars as pl
 
 from corp_data.data.base import (
     BaseEntity,
     ParquetHandler,
     StorageNotFound,
     StorageProvider,
-)
-from corp_data.data.base.columns import (
-    _is_null,
 )
 from corp_data.data.base.save_by import (
     SaveByFile,
@@ -43,6 +40,7 @@ from corp_data.governance.masks import (
     shown_entity_path,
     source_file_key,
 )
+from corp_data.tools.frames import is_null
 from corp_data.tools.logger.redact import (
     shown_path,
     split_extension,
@@ -137,11 +135,11 @@ class FileLedger:
                 buffer = self.storage_provider.get_data_buffer(self.path, self.storage_client)
                 frame = ParquetHandler().read_data(buffer)
                 if "source_key" in frame.columns:
-                    for row in frame.to_dict(orient="records"):
+                    for row in frame.to_dicts():
                         record = self._from_row(row)
                         self._records[record.source_key] = record
                 else:
-                    self._dropped = [self._legacy(row) for row in frame.to_dict(orient="records")]
+                    self._dropped = [self._legacy(row) for row in frame.to_dicts()]
                     logger.warning(
                         "%s: o controle %s é do formato anterior (guardava o nome do arquivo de origem ou o token "
                         "pii-): %s descartado(s). Esses arquivos voltam como novos e ganham a saída "
@@ -156,7 +154,7 @@ class FileLedger:
 
     @classmethod
     def _from_row(cls, row: Dict[str, Any]) -> FileRecord:
-        values = {k: (None if _is_null(row.get(k)) else row.get(k)) for k in cls.COLUMNS}
+        values = {k: (None if is_null(row.get(k)) else row.get(k)) for k in cls.COLUMNS}
         return FileRecord(
             source_key=str(values["source_key"]),
             date_reference=str(values["date_reference"]),
@@ -176,7 +174,7 @@ class FileLedger:
 
         def value(name: str) -> Any:
             item = row.get(name)
-            return None if _is_null(item) else item
+            return None if is_null(item) else item
 
         return FileRecord(
             source_key="",
@@ -232,8 +230,9 @@ class FileLedger:
             if record.error and len(record.error) > self.MAX_ERROR:
                 record = FileRecord(**{**record.to_dict(), "error": record.error[: self.MAX_ERROR] + "..."})
             current[record.source_key] = record
-        frame = pd.DataFrame([current[k].to_dict() for k in sorted(current)], columns=list(self.COLUMNS))
-        frame["rows"] = frame["rows"].astype("int64")
+        rows = [current[k].to_dict() for k in sorted(current)]
+        types = {name: pl.Int64 if name == "rows" else pl.String for name in self.COLUMNS}
+        frame = pl.DataFrame([pl.Series(name, [row[name] for row in rows], dtype=kind) for name, kind in types.items()])
         buffer = BytesIO()
         ParquetHandler().write_data(frame, buffer)
         self.storage_provider.save_data_buffer(buffer, self.path, self.storage_client)
@@ -596,8 +595,8 @@ class EachFileRun:
             frame = item.entity.read_data_by_file(item.name, self.flow._client(source), self.flow.config.mask_key)
         except Exception as exc:  # sumiu entre a listagem e a leitura, permissão, Parquet truncado (AUD-45)
             raise_read_failure(exc, item.entity, item.path, output_name)
-        if isinstance(frame, pd.DataFrame):
-            frame = self.flow._engine.from_pandas(source._select(frame), item.entity)
+        if isinstance(frame, pl.DataFrame):
+            frame = self.flow._engine.from_polars(source._select(frame), item.entity)
         frames = dict(shared)
         frames[source_name] = frame
         rows = self.flow._engine.count(frame) if self.flow._engine.is_frame(frame) else 1

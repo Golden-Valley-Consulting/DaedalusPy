@@ -1,4 +1,4 @@
-# daedaluspy-template: base/data.py v2.2.0 sha256:39760d0908e0e027
+# daedaluspy-template: base/data.py v2.2.0 sha256:ecc6947d2e874709
 """``PipelineData``: as fontes lidas, por nome, e o alvo em montagem."""
 
 from __future__ import annotations
@@ -16,13 +16,14 @@ from typing import (
     Tuple,
 )
 
+from corp_data.tools.frames import is_frame, to_polars
 from corp_data.tools.logger.redact import (
     Identifier,
 )
 from corp_data.tools.text import plural
 
-from .config import Source
-from .engines import _PandasEngine
+from .config import Engine, Source
+from .engines import PolarsEngine, engine_adapter
 from .errors import PipelineError, UnknownSource
 
 if TYPE_CHECKING:
@@ -41,10 +42,10 @@ class PipelineData:
         contract: Any = None,
         identifiers: Sequence[Identifier] = (),
     ):
-        self._engine = engine or _PandasEngine()
+        self._engine = engine or PolarsEngine()
         self.contract = contract  # entidade alvo: usada para esconder valor pessoal em amostras de erro
         self._sources: Mapping[str, Any] = MappingProxyType(dict(sources or {}))
-        self._target = self._engine.empty() if target is None else target
+        self._target = self._engine.empty() if target is None else self._adopt(target)
         self.date_reference = date_reference
         # de onde vem o dado aberto que os steps leem, quando ele vem de fora do lake mascarado: no arquivo
         # a arquivo, "no arquivo <nome da saída>" (AUD-37); com fonte do raw ou de serviço lida inteira,
@@ -63,9 +64,11 @@ class PipelineData:
         self._parent: Optional["PipelineData"] = None
 
     @classmethod
-    def for_test(cls, target: Any = None, date_reference: Optional[date] = None) -> "PipelineData":
-        """O PipelineData de um teste de step, com o alvo e a data; cada fonte entra com ``add``:."""
-        return cls(target=target, date_reference=date_reference)
+    def for_test(
+        cls, target: Any = None, date_reference: Optional[date] = None, engine: Engine = Engine.POLARS
+    ) -> "PipelineData":
+        """O PipelineData de um teste de step (``engine``: o do config); cada fonte entra com ``add``."""
+        return cls(target=target, date_reference=date_reference, engine=engine_adapter(engine))
 
     def add(self, source: "Source", frame: Any) -> "PipelineData":
         """Põe o dado de uma fonte (para teste de step). Devolve o próprio PipelineData."""
@@ -74,9 +77,15 @@ class PipelineData:
         if not isinstance(source, Source):
             raise PipelineError(f"add espera o Source da fonte; recebeu {type(source).__name__}.")
         key = source.shown_name
-        self._sources = MappingProxyType({**self._sources, key: frame})
+        self._sources = MappingProxyType({**self._sources, key: self._adopt(frame)})
         self._keys[source] = key
         return self
+
+    def _adopt(self, frame: Any) -> Any:
+        """O dado de teste no DataFrame do motor (``Entidade.fake()`` é Polars)."""
+        if not is_frame(frame) or self._engine.is_frame(frame):
+            return frame
+        return self._engine.from_polars(to_polars(frame))
 
     def _key(self, source: "Source") -> Optional[str]:
         root = self._root

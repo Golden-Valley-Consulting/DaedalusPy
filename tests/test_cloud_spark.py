@@ -23,6 +23,7 @@ import pytest
 from daedaluspy.generators.render import pipeline_base, stamped
 from daedaluspy.lib_template import MANAGED_FILES, PIPELINE_BASE_FILES
 from daedaluspy.project.discovery import purge_modules
+from tests.frame_helpers import dump, put
 from tests.test_cloud_storage import test_contract_is_the_same_on_every_provider as storage_contract
 
 pytestmark = [
@@ -101,7 +102,7 @@ def lake(tmp_path):
 
 
 def local_client(lib, root):
-    """O cliente pandas do lake local: ``LocalConfig.from_env`` com o ambiente passado, como o notebook de dev."""
+    """O cliente do lake local: ``LocalConfig.from_env`` com o ambiente passado, como o notebook de dev."""
     return lib.LocalConfig.from_env({"LAKE_LOCAL_ROOT": str(root)}, "datalake")
 
 
@@ -124,10 +125,10 @@ def _pedido(id_pedido, item, cliente_id, quantidade, preco, desconto, status, pr
 
 
 def seed(lib, root, day=DAY):
-    import pandas as pd
+    import polars as pl
 
     client = local_client(lib, root)
-    pedidos = pd.DataFrame([
+    pedidos = pl.DataFrame([
         _pedido(1, 1, 1, 2, "10.00", "0.00", "aberto"),
         _pedido(1, 2, 1, 1, "5.50", "0.50", "aberto", produto="caderno"),
         _pedido(2, 1, 2, 3, "30.00", "10.00", "faturado"),
@@ -135,11 +136,8 @@ def seed(lib, root, day=DAY):
         _pedido(4, 1, 1, 1, "100.00", "5.00", "faturado", produto="mochila"),
     ])
     lib.PedidoVenda(day).write_data_by_date(pedidos, client, lib.mask)
-    clientes = lib.Cliente.fake(rows=3, seed=7)
-    clientes["id_cliente"] = list(NAMES)
-    clientes["nome"] = list(NAMES.values())
-    clientes["email"] = ["ana@example.com", "bruno@example.com", "carla@example.com"]
-    clientes["uf"] = ["SP", "BA", "RS"]
+    clientes = put(lib.Cliente.fake(rows=3, seed=7), id_cliente=list(NAMES), nome=list(NAMES.values()),
+                   email=["ana@example.com", "bruno@example.com", "carla@example.com"], uf=["SP", "BA", "RS"])
     lib.Cliente(day).write_data_by_date(clientes, client, lib.mask)
     return client
 
@@ -231,20 +229,23 @@ def spark_flow(lib, client):
 
 
 def _saved(lib, client):
+    from corp_data.tools.frames import frame_attrs, with_attrs
+
     frame = lib.VendaCliente(DAY).read_data_by_date(client, lib.mask)
-    return frame.sort_values(["id_pedido", "item"]).reset_index(drop=True)
+    return with_attrs(frame.sort("id_pedido", "item"), frame_attrs(frame))
 
 
-def test_vendas_on_spark_gives_the_same_result_and_tokens_as_pandas(lib, lake, tmp_path):
+def test_vendas_on_spark_gives_the_same_result_and_tokens_as_polars(lib, lake, tmp_path):
     from corp_data.data.base import LocalContainer
     from corp_data.governance.masks import MASKED_ATTR
     from corp_data.service.api.meuerp.meuerp_service import MeuerpService
+    from corp_data.tools.frames import frame_attrs
     from vendas_venda_cliente_clear.main import main
 
-    pandas_client = seed(lib, lake)
-    pandas_result = main(DAY, lake=pandas_client, meuerp=MeuerpService(), mask_key=lib.mask, logger=console_logger())
-    assert pandas_result.status == "success"
-    expected = _saved(lib, pandas_client)
+    polars_client = seed(lib, lake)
+    polars_result = main(DAY, lake=polars_client, meuerp=MeuerpService(), mask_key=lib.mask, logger=console_logger())
+    assert polars_result.status == "success"
+    expected = _saved(lib, polars_client)
 
     spark_lake = tmp_path / "lake_spark"
     seed_client = seed(lib, spark_lake)
@@ -256,16 +257,18 @@ def test_vendas_on_spark_gives_the_same_result_and_tokens_as_pandas(lib, lake, t
     got = _saved(lib, seed_client)
     assert isinstance(seed_client, LocalContainer)
     assert list(got.columns) == list(expected.columns)
-    assert got.drop(columns=["nome_cliente"]).equals(expected.drop(columns=["nome_cliente"]))
+    assert got.drop("nome_cliente").equals(expected.drop("nome_cliente"))
     assert list(got["nome_cliente"]) == list(expected["nome_cliente"]) == [_token(NAMES[c]) for c in got["cliente_id"]]
-    assert got.attrs[MASKED_ATTR] == expected.attrs[MASKED_ATTR] == {"nome_cliente": "hmac"}
-    assert not any(n in got.to_string() for n in NAMES.values())
+    assert frame_attrs(got)[MASKED_ATTR] == frame_attrs(expected)[MASKED_ATTR] == {"nome_cliente": "hmac"}
+    assert not any(n in dump(got) for n in NAMES.values())
     written = sorted(p.relative_to(spark_lake).as_posix() for p in spark_lake.rglob("*") if p.is_file() and "clear" in p.parts)
-    assert any(p.endswith("/venda_cliente.parquet") for p in written)
-    assert seed_client.list_paths("clear") == ["clear/vendas/venda_cliente/2026/12/2026.12.18/venda_cliente.parquet"]
+    folder = "clear/vendas/venda_cliente/2026/12/2026.12.18/venda_cliente/"  # gravado pelos nós, em partes
+    assert all(folder in p for p in written) and any(p.endswith(folder + "_partes.json") for p in written), written
+    assert any("/part-" in p for p in written)
 
 
 def test_spark_source_reads_by_uri_and_masks_on_the_executors(lib, lake):
+    from corp_data.tools.frames import frame_attrs
     from vendas_venda_cliente_clear.base import MASK_METADATA_KEY, Source, SparkEngine, Window
 
     client = seed(lib, lake)
@@ -280,9 +283,9 @@ def test_spark_source_reads_by_uri_and_masks_on_the_executors(lib, lake):
 
     two_days = engine.read_source(Source(lib.PedidoVenda, window=Window.days(2)), date(2026, 12, 18), client, lib.mask)
     assert engine.count(two_days) == 10
-    assert engine.to_pandas(engine.mask(lib.Cliente, clientes, lib.mask)).attrs  # mascarar de novo não muda o token
-    again = engine.to_pandas(engine.mask(lib.Cliente, clientes, lib.mask))
-    assert set(again["nome"]) == {_token(n) for n in NAMES.values()}
+    again = engine.to_polars(engine.mask(lib.Cliente, clientes, lib.mask))
+    assert frame_attrs(again)
+    assert set(again["nome"]) == {_token(n) for n in NAMES.values()}  # mascarar de novo não muda o token
 
 
 def test_spark_missing_source_is_source_not_found(lib, lake):
@@ -318,15 +321,15 @@ def test_spark_value_that_does_not_fit_the_contract_is_an_error(lib, lake):
 
 
 def test_spark_file_layout_marks_the_file_of_each_row(lib, lake, tmp_path):
-    import pandas as pd
+    import polars as pl
 
     from daedaluspy.lib_template.data.base import LocalContainer
     from daedaluspy.pipeline_template.base import FILE_COLUMN, Source, SparkEngine
     from tests.lib_fixtures import MASK, NotaFiscalCsv
 
     client = LocalContainer(tmp_path / "notas", "datalake")
-    NotaFiscalCsv(DAY).write_data_by_file(pd.DataFrame({"chave": ["a", "b"], "valor": [1.5, 2.0]}), "nf1.csv", client, MASK)
-    NotaFiscalCsv(DAY).write_data_by_file(pd.DataFrame({"chave": ["c"], "valor": [3.0]}), "nf2.csv", client, MASK)
+    NotaFiscalCsv(DAY).write_data_by_file(pl.DataFrame({"chave": ["a", "b"], "valor": [1.5, 2.0]}), "nf1.csv", client, MASK)
+    NotaFiscalCsv(DAY).write_data_by_file(pl.DataFrame({"chave": ["c"], "valor": [3.0]}), "nf2.csv", client, MASK)
     given = {}
 
     def names(entity, path):  # o FlowBuilder dá o nome pelo controle; aqui, um por arquivo

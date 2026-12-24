@@ -14,6 +14,6 @@ def test_cria_venda_por_item():
     assert result.success
     assert result.rows_out == 20
     assert "valor_bruto" in result.columns_added
-    primeiro = pedidos.iloc[0]
-    assert result.output["valor_bruto"].iloc[0] == primeiro["quantidade"] * primeiro["preco_unitario"]
-    assert isinstance(result.output["valor_bruto"].iloc[0], Decimal)
+    primeiro = pedidos.row(0, named=True)
+    assert result.output["valor_bruto"][0] == primeiro["quantidade"] * primeiro["preco_unitario"]
+    assert isinstance(result.output["valor_bruto"][0], Decimal)
