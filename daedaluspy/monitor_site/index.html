@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Monitor de dados · DaedalusPy</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#conteudo">Ir para o conteúdo</a>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><path d="M4 28V4h24v24H10V10h12v12h-6v-6" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/></svg>
+      <div><strong id="project">Monitor</strong><span>Governança de dados</span></div>
+    </div>
+    <nav id="nav" aria-label="Seções"></nav>
+    <div class="side-foot">
+      <p id="live" role="status"></p>
+      <label for="theme">Tema</label>
+      <select id="theme"><option value="">Do sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select>
+    </div>
+  </aside>
+  <main id="conteudo" tabindex="-1"><p class="soft">Carregando...</p></main>
+</div>
+<div id="tip" role="tooltip" hidden></div>
+<noscript><p>Esta página precisa de JavaScript. O mesmo conteúdo sai em JSON com: daedaluspy monitor --check --json</p></noscript>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

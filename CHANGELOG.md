@@ -6,6 +6,9 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 ## [Não lançado]
 
 ### Adicionado
+- **`daedaluspy monitor`**: página de governança ao vivo, com o que pede ação e de quem é, execuções por data, qualidade,
+  catálogo, linhagem, privacidade e conformidade. Uma falha fica à vista até a mesma data ser refeita. `--output` grava a
+  página, e `--check` sai com 3 se há problema crítico.
 - **`daedaluspy privacy erase`**: elimina um titular a pedido dele, em arquivo e tabela, com plano, protocolo e conferência no
   fim. Respeita `legal_hold` e `--keep`.
 - **`daedaluspy privacy incident`**: registro de incidente com os dados afetados tirados do código e os prazos da LGPD e da GDPR.

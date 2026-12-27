@@ -262,6 +262,42 @@ Dá uma nota de 0 a 100 a cada entidade, com as regras que já rodaram no `run`,
 Dimensão sem regra não entra na conta. Regra obrigatória que falha **reprova** a entidade, com qualquer nota. Com `--min 95`, o
 comando sai com 3 se alguma entidade ficar abaixo, reprovada ou sem medição.
 
+## Monitor
+
+```bash
+daedaluspy monitor
+```
+
+Abre em `http://127.0.0.1:8090` a página que a TI usa para governar os dados. Ela confere os resultados a cada 15 segundos e
+muda sozinha quando um pipeline roda, uma medição é refeita ou o código do projeto muda.
+
+| Tela | O que mostra |
+| --- | --- |
+| Visão geral | O que pede ação, de quem é e o comando que resolve; a situação de cada área e de cada domínio |
+| Execuções | Cada pipeline por data do dado, com o erro, a duração e as linhas |
+| Qualidade | A nota de cada entidade por dimensão e a idade do dado |
+| Catálogo | Entidades, colunas, donos e glossário, com busca |
+| Linhagem | De onde o dado vem e para onde vai |
+| Privacidade | Dado pessoal, incidentes, relatórios de impacto, eliminações e guarda |
+| Conformidade | O resultado do `check` e das auditorias, e a data de cada medição |
+
+- Uma falha fica na lista até a **mesma data** ser refeita. O sucesso do dia seguinte não a esconde.
+- O monitor mostra o que os comandos gravaram na pasta `.daedaluspy/`. Ele não lê o lake. Agende `freshness`, `audit cloud`, `audit lake` e
+  `retention` para as medições não envelhecerem; medição antiga ou ausente vira aviso.
+- Ele só lê: não roda pipeline nem altera nada.
+- Não mostra quem tem acesso a cada storage.
+- **Não tem senha.** Por padrão só abre no próprio computador. Com `--host 0.0.0.0`, quem alcança a porta vê a página; ponha
+  atrás do login da empresa.
+
+Para publicar a página ou avisar pelo agendador:
+
+```bash
+daedaluspy monitor --output ./monitor
+daedaluspy monitor --check
+```
+
+O primeiro grava um retrato, que não se atualiza. O segundo sai com 3 se há problema crítico.
+
 ## Relatório do comitê
 
 ```bash

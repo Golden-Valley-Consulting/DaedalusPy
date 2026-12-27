@@ -27,6 +27,7 @@ GROUPS = (
     "freshness",
     "show",
     "docs",
+    "monitor",
     "privacy",
     "governance",
     "audit",
@@ -35,7 +36,7 @@ GROUPS = (
 SECTIONS = (
     ("Começar", ("create-lib", "create-domain", "discover", "create-data", "create-pipeline", "create-step", "check", "seed",
                  "run", "show", "path", "test")),
-    ("Dia a dia", ("build", "backfill", "ls", "lineage", "freshness", "docs", "doctor", "create-service",
+    ("Dia a dia", ("build", "backfill", "ls", "lineage", "freshness", "monitor", "docs", "doctor", "create-service",
                    "build-wheel", "install-library", "upgrade")),
     ("Governança", ("governance", "privacy", "retention", "audit")),
 )

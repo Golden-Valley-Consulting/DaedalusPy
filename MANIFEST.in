@@ -7,6 +7,7 @@ recursive-include daedaluspy *.py
 recursive-include daedaluspy *.txt
 recursive-include daedaluspy *.md
 recursive-include daedaluspy *.tmpl
+recursive-include daedaluspy/monitor_site *
 recursive-include docs *.md
 recursive-exclude tests *
 global-exclude *.pyc

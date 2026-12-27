@@ -10,13 +10,13 @@ Se você está começando, siga antes os [Primeiros passos](getting_started.md).
 | [`discover`](#discover) | [`ls`](#ls) | [`privacy subject`](#privacy-subject) |
 | [`create-data`](#create-data) | [`lineage`](#lineage) | [`privacy erase`](#privacy-erase) |
 | [`create-pipeline`](#create-pipeline) | [`freshness`](#freshness) | [`privacy incident`](#privacy-incident) |
-| [`create-step`](#create-step) | [`docs`](#docs) | [`privacy ripd`](#privacy-ripd) |
-| [`check`](#check) | [`doctor`](#doctor) | [`retention`](#retention) |
-| [`seed`](#seed) | [`create-service`](#create-service) | [`audit lake`](#audit-lake) |
-| [`run`](#run) | [`build-wheel`](#build-wheel) | [`audit cloud`](#audit-cloud) |
-| [`show`](#show) | [`install-library`](#install-library) | [`governance quality`](#governance-quality) |
-| [`path`](#path) | [`upgrade`](#upgrade) | [`governance report`](#governance-report) |
-| [`test`](#test) | | [`governance contract`](#governance-contract) |
+| [`create-step`](#create-step) | [`monitor`](#monitor) | [`privacy ripd`](#privacy-ripd) |
+| [`check`](#check) | [`docs`](#docs) | [`retention`](#retention) |
+| [`seed`](#seed) | [`doctor`](#doctor) | [`audit lake`](#audit-lake) |
+| [`run`](#run) | [`create-service`](#create-service) | [`audit cloud`](#audit-cloud) |
+| [`show`](#show) | [`build-wheel`](#build-wheel) | [`governance quality`](#governance-quality) |
+| [`path`](#path) | [`install-library`](#install-library) | [`governance report`](#governance-report) |
+| [`test`](#test) | [`upgrade`](#upgrade) | [`governance contract`](#governance-contract) |
 
 ## Regras comuns
 
@@ -256,6 +256,16 @@ Para enviar a linhagem de cada `run` a um catálogo, veja [Linhagem](lineage.md)
 
 Mede a idade da partição mais recente de cada entidade, só com metadado. Sai com 4 se alguma passou
 do limite de erro. Veja [Frescor](governance.md#frescor).
+
+### `monitor`
+
+`monitor [--port 8090] [--host 127.0.0.1]`
+`monitor --output <pasta>`
+`monitor --check`
+
+Abre a página de governança do projeto: o que pede ação, execuções, qualidade, catálogo, linhagem, privacidade e
+conformidade. Ela se atualiza sozinha. `--output` grava a página numa pasta. `--check` só mostra o que pede ação e sai com 3
+se há problema crítico. Não lê dado nem usa credencial. Veja [Monitor](governance.md#monitor).
 
 ### `docs`
 

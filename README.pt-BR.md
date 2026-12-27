@@ -73,6 +73,9 @@ daedaluspy docs generate                                             # site com 
 daedaluspy build-wheel corp_data                                     # empacota a biblioteca
 ```
 
+O `daedaluspy monitor` abre no navegador a página de governança: o que falhou e de quem é, qualidade, linhagem e privacidade.
+Ela se atualiza sozinha.
+
 O guia [Primeiros passos](docs/getting_started.md) explica cada etapa, inclusive a regra de negócio. Um
 exemplo completo, com 7 steps e dado pessoal mascarado, está em [`examples/vendas/`](examples/vendas/).
 
@@ -81,7 +84,7 @@ exemplo completo, com 7 steps e dado pessoal mascarado, está em [`examples/vend
 | Começar | Dia a dia | Governança |
 | --- | --- | --- |
 | `create-lib`, `create-domain`, `create-data`, `create-pipeline`, `create-step` | `build`, `backfill` | `governance export` |
-| `check` | `ls`, `lineage`, `freshness`, `docs` | `privacy ropa`, `privacy subject` |
+| `check` | `ls`, `lineage`, `freshness`, `monitor`, `docs` | `privacy ropa`, `privacy subject` |
 | `seed`, `run`, `show`, `path` | `doctor`, `upgrade` | `retention` |
 | `test` | `create-service`, `build-wheel`, `install-library` | `audit cloud`, `audit lake` |
 

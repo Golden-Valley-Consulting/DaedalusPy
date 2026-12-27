@@ -95,7 +95,7 @@ daedaluspy = "daedaluspy.cli:main"
 packages = {find = {include = ["daedaluspy*"]}}
 
 [tool.setuptools.package-data]
-daedaluspy = ["**/*.py", "**/*.txt", "**/*.md", "**/*.tmpl", "**/*.json"]
+daedaluspy = ["**/*.py", "**/*.txt", "**/*.md", "**/*.tmpl", "**/*.json", "monitor_site/*"]
 
 [tool.ruff]
 line-length = 120
