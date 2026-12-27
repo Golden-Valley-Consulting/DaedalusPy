@@ -264,6 +264,8 @@ linhas dele, em todas as entidades.
 - **O que fica.** Nem todo dado pode ser eliminado: a obrigação legal, por exemplo, pode exigir a guarda. O plano mostra a base
   legal de cada entidade, e a decisão é do encarregado. Use `--keep NotaFiscal="guarda fiscal"`, ou `legal_hold` na
   entidade. O motivo vai para o registro.
+- **O que não dá para tratar** sai como `impossível`, com o motivo: tabela criada por outro sistema, por exemplo, é só leitura na
+  lib. A entidade que ela referencia espera junto, para o titular continuar localizável.
 - **A conferência.** Depois de gravar, o comando procura de novo. Se o titular ainda aparece, ou se algo não pôde ser lido, sai com 1.
 - **O registro** fica em `.daedaluspy/erase/` e em `_control/erase/` no lake, com protocolo e contagens. Nunca o titular.
   `.daedaluspy/` não vai para o git: guarde o arquivo no processo do pedido.

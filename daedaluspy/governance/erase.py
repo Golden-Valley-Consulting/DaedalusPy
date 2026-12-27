@@ -6,6 +6,8 @@ o que seria feito; ``apply()`` executa e procura de novo. O que garante o result
 
 - As linhas são decididas pela mesma leitura da busca. Se a contagem não bate com ela, a partição não é tocada.
 - A entidade alcançada por ``references`` é tratada antes da que ela aponta: se parar no meio, rodar de novo ainda acha.
+- Se a derivada não pode ser tratada, a apontada também fica: sem ela, o titular não seria mais achado na derivada.
+- Tabela que a lib não criou é só leitura aqui: sai como impossível, para eliminar no sistema dono dela.
 - ``legal_hold`` e ``keep`` mantêm a entidade, com o motivo no registro.
 - Tabela com histórico (Delta, Iceberg) perde as versões antigas, que ainda teriam o titular.
 - No fim, a busca roda de novo. Sobrou alguma coisa: falha.
@@ -40,7 +42,8 @@ from daedaluspy.governance.retention import (
     anonymized_rows,
     delete_path,
 )
-from daedaluspy.governance.subject import SubjectHit, SubjectReport, SubjectSearch
+from daedaluspy.governance.subject import SubjectHit, SubjectReport, SubjectSearch, _column
+from daedaluspy.lib_template.data.base.tables import LIB_TABLE_COLUMNS
 from daedaluspy.lib_template.tools.frames import to_pandas
 
 DELETE, ANONYMIZE = "delete", "anonymize"
@@ -125,7 +128,27 @@ class SubjectErasure:
             entity = self._entities[hit.entity]
             report.bases.setdefault(hit.entity, legal_bases(entity))
             report.items.append(self._item(entity, hit))
+        self._keep_the_trail(report)
         return report
+
+    def _keep_the_trail(self, report: EraseReport) -> None:
+        """Não mexe na entidade apontada enquanto a derivada dela tem partição que não deu para ler ou tratar."""
+        waiting = {i.entity for i in report.items if i.action == IMPOSSIBLE}
+        for where, _ in report.incomplete:
+            waiting |= {name for name, e in self._entities.items() if where == name or where.startswith(f"{e.partition_prefix()}/")}
+        pending = list(waiting)
+        while pending:
+            name = pending.pop()
+            entity = self._entities[name]
+            key = _column(entity, str(entity.subject_key)) if entity.subject_key is not None else None
+            target = self.search._target(getattr(key, "references", None))
+            for item in report.items:
+                if item.entity == target and item.changes:
+                    item.action = IMPOSSIBLE
+                    item.reason = f"espera {name}: sem estas linhas, o titular não seria mais achado lá"
+                    if target not in waiting:
+                        waiting.add(str(target))
+                        pending.append(str(target))
 
     @staticmethod
     def _derived_first(found: SubjectReport) -> List[SubjectHit]:
@@ -149,6 +172,9 @@ class SubjectErasure:
             item.reason = f"mantido a pedido: {kept}"
             return item
         try:
+            if is_table(entity) and not self._writable(entity):
+                item.action, item.reason = IMPOSSIBLE, "a tabela é de outro sistema, e a lib só a lê: elimine no sistema dono dela"
+                return item
             frame, _, rows = self._rows(entity, hit)
         except Exception as exc:
             item.action, item.reason = IMPOSSIBLE, f"não consegui separar as linhas do titular ({type(exc).__name__})"
@@ -162,6 +188,12 @@ class SubjectErasure:
         pending = int((rows & ~anonymized_rows(frame, entity, self.lib)).sum())
         item.action, item.rows = (ANONYMIZE_ROWS, pending) if pending else (ALREADY, hit.rows)
         return item
+
+    def _writable(self, entity: Any) -> bool:
+        """A lib só regrava a tabela que tem as colunas dela, e nenhuma coluna fora do contrato."""
+        handler, table = entity._table(self.client_for(entity))
+        columns = set(handler.columns(table) or {})
+        return "_written_at" in columns and columns <= {*table.contract, *LIB_TABLE_COLUMNS}
 
     def _rows(self, entity: Any, hit: SubjectHit) -> Tuple[Any, bytes, Any]:
         """``(partição sem máscara, bytes do arquivo, linhas do titular)``, com as linhas da leitura que a busca fez."""
