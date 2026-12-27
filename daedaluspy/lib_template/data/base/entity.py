@@ -119,7 +119,7 @@ from .save_by import (
     _require_snake_case,
     _snake_name,
 )
-from .storage import LocalStorageProvider, StorageNotFound, StorageProvider, StorageUnsupported
+from .storage import DatasetAddress, LocalStorageProvider, StorageNotFound, StorageProvider, StorageUnsupported
 from .tables import (
     ICEBERG_PROVIDERS,
     LIB_TABLE_COLUMNS,
@@ -705,6 +705,10 @@ class BaseEntity:
         if self.is_table:
             return self._path(SaveByTable())
         return f"{self.data_layer.value}/{self.path_prefix}"
+
+    def address(self, storage_client: Any) -> DatasetAddress:
+        """Onde a entidade mora, sem a partição, com o nome que os catálogos usam (OpenLineage)."""
+        return self.storage_provider.address(self.partition_prefix(), storage_client)
 
     def last_partition(self, storage_client: Any = None) -> Optional["Partition"]:
         """Partição mais recente (pela data do layout ou, por sufixo, a última gravada) e quando foi gravada."""

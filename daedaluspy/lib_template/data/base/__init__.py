@@ -70,6 +70,7 @@ from .handlers import (
 from .save_by import SaveBy, SaveByDate, SaveByDatetime, SaveByDatetimeLegacy, SaveByFile, SaveBySufix, SaveByTable
 from .spark import DriverCheck, SparkWriter
 from .storage import (
+    DatasetAddress,
     LocalContainer,
     LocalStorageProvider,
     ObjectInfo,
@@ -125,6 +126,7 @@ __all__ = [
     "DataLayerOptions",
     "DatabricksStorageProvider",
     "DatabricksVolume",
+    "DatasetAddress",
     "Decimal",
     "DeltaHandler",
     "Domain",

@@ -6,6 +6,7 @@ Base do pipeline, um arquivo por tema. Mora na pasta do pipeline, separada da li
 - ``flow.py``: ``FlowBuilder``, ``RunResult`` e ``RunSummary`` (o que o seu flowbuilder.py usa).
 - ``data.py``: ``PipelineData``, as fontes lidas e o alvo em montagem.
 - ``each_file.py``: o modo arquivo a arquivo (``Source.each_file``) e o controle de arquivos.
+- ``lineage.py``: a linhagem do run, no padrão OpenLineage.
 - ``engines.py``: motores Polars (padrão), pandas e Spark.
 - ``cli.py``: a linha de comando do main.
 - ``errors.py``: os erros do pipeline.
@@ -69,6 +70,7 @@ from .flow import (
     RunResult,
     RunSummary,
 )
+from .lineage import RunLineage
 from .step import ProcessStep, StepMetric, StepResult, StepStatus
 
 __all__ = [
@@ -100,6 +102,7 @@ __all__ = [
     "PolarsEngine",
     "ProcessStep",
     "RUN_RESULTS_SCHEMA_VERSION",
+    "RunLineage",
     "RunResult",
     "RunSummary",
     "SPARK_FORMATS",

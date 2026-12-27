@@ -13,7 +13,7 @@ import logging
 import sys
 import time as _time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import (
@@ -47,6 +47,7 @@ from daedaluspy.lib_template.governance.masks import (
 )
 from daedaluspy.lib_template.governance.types import pipeline_ownership_gaps
 from daedaluspy.lib_template.tools.frames import to_pandas
+from daedaluspy.lib_template.tools.lineage import Lineage
 from daedaluspy.lib_template.tools.logger.core import Logger
 from daedaluspy.lib_template.tools.logger.redact import (
     Identifier,
@@ -72,6 +73,7 @@ from .data import PipelineData
 from .each_file import EachFileRun, FileRecord, _SourceNames
 from .engines import PolarsEngine, engine_adapter, read_source
 from .errors import OwnershipMissing, PipelineConfigError, PipelineError, SourceNotFound, SourceReadError, StepFailed
+from .lineage import RunLineage
 from .step import ProcessStep, StepResult, StepStatus, _fmt_count, _fmt_seconds
 
 if TYPE_CHECKING:
@@ -185,6 +187,7 @@ class RunResult:
     exit_code: int = 0
     validation: Tuple[Dict[str, Any], ...] = ()  # ValidationReport.to_dict() de cada gravação do alvo
     log_error: Optional[str] = None  # o logger do config não entregou o resumo (LogNotDelivered)
+    lineage_error: Optional[str] = None  # o catálogo não recebeu a linhagem: só aviso, o dado já está gravado
 
     @property
     def ok(self) -> bool:
@@ -228,6 +231,7 @@ class RunResult:
             "target": {"entity": self.target_entity, "path": self.target_path, "rows": self.rows_written},
             "error": self.error,
             "log_error": self.log_error,
+            "lineage_error": self.lineage_error,
             "summary": self.summary.to_dict(),
             "results": [r.to_dict() for r in self.results],
             "files": [dict(f) for f in self.files],
@@ -262,6 +266,8 @@ class RunResult:
         lines.append(f"resumo: {self.summary.format()}")
         if self.log_error:
             lines.append(f"LOG NÃO ENTREGUE: {self.log_error}")
+        if self.lineage_error:
+            lines.append(f"AVISO: {self.lineage_error}")
         if self.status == "success":
             tail = f" · {self.run_results_path}" if self.run_results_path else ""
             lines.append(f"OK em {_fmt_seconds(self.duration_s)}{tail}")
@@ -607,13 +613,16 @@ class FlowBuilder:
         started_at = datetime.now(timezone.utc)
         clock = _time.perf_counter()
         self.require_logger()
+        self.require_lineage()
         self.set_date_reference(date_reference)
+        lineage = RunLineage(self)
         each_file = self.each_file_source()
         if file is not None and each_file is None:
             raise PipelineError(f"{self.config.name} não lê arquivo a arquivo (sem Source.each_file); tire o --file.")
         self._files = []
         self._file_summary = None
         try:
+            lineage.start()
             self.require_owner()
             if each_file:
                 self.files.run(each_file, only=file)
@@ -627,6 +636,7 @@ class FlowBuilder:
             result = self._result(
                 "interrupted", started_at, clock, "Interrompido (Ctrl-C).", self._files, exit_code=EXIT_INTERRUPTED
             )
+            result = replace(result, lineage_error=lineage.finish(result))
             self._last_run = self._write_run_results(self._log_run(result), failing=True)
             raise
         except Exception as exc:
@@ -639,12 +649,15 @@ class FlowBuilder:
                 self._files,
                 exit_code=code,
             )
+            result = replace(result, lineage_error=lineage.finish(result, exc))
             result = self._write_run_results(self._log_run(result, exc), failing=True)
             self._last_run = result
             # AUD-52: sem a cadeia (from None); a exceção original fica em PipelineFailed.cause
             message = result.error or scrub_text(str(exc), self.identifiers)
             raise PipelineFailed(message, result, exit_code=code, cause=exc) from None
-        result = self._write_run_results(self._log_run(self._result("success", started_at, clock, None, self._files)))
+        result = self._result("success", started_at, clock, None, self._files)
+        result = replace(result, lineage_error=lineage.finish(result))
+        result = self._write_run_results(self._log_run(result))
         self._last_run = result
         if result.log_error is not None:
             raise LogNotDelivered(result, type(self.config).__name__)
@@ -658,6 +671,16 @@ class FlowBuilder:
                 f"{label}: logger deve ser o Logger da lib, recebeu {type(self.config.logger).__name__}. "
                 f"Onde: quem monta o {label} (main ou notebook). Como corrigir: passe "
                 'Logger([BlobStorageDestination(lake, prefix="logs/<pipeline>"), ...]). Nada foi lido nem gravado.'
+            )
+
+    def require_lineage(self) -> None:
+        """O ``lineage`` do config é o ``Lineage`` da lib, ou ``None``: outro objeto para antes de ler."""
+        label, lineage = type(self.config).__name__, self.config.lineage
+        if lineage is not None and not isinstance(lineage, Lineage):
+            raise PipelineConfigError(
+                f"{label}: lineage deve ser o Lineage da lib, recebeu {type(lineage).__name__}. Onde: quem monta o "
+                f'{label} (main ou notebook). Como corrigir: passe Lineage("<ambiente>", [LineageEndpoint("<url>")]). '
+                "Nada foi lido nem gravado."
             )
 
     def _log_run(self, result: RunResult, exc: Optional[BaseException] = None) -> RunResult:

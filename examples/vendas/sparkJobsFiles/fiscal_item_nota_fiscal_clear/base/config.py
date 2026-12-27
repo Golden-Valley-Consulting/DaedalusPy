@@ -1,4 +1,4 @@
-# daedaluspy-template: base/config.py v2.2.0 sha256:73c6668a12a44cda
+# daedaluspy-template: base/config.py v2.2.0 sha256:06f2b5a72709db0a
 """
 O que o config.py do pipeline declara: ``PipelineConfig``, ``Engine``, ``Source``, ``Target``, ``Window`` e
 ``WriteMode``.
@@ -69,6 +69,7 @@ from corp_data.tools.frames import (
     to_polars,
     with_attrs,
 )
+from corp_data.tools.lineage import Lineage
 from corp_data.tools.logger.core import Logger
 from corp_data.tools.logger.redact import (
     Identifier,
@@ -774,6 +775,7 @@ class PipelineConfig:
         engine: Engine = Engine.POLARS,
         mask_key: Optional[MaskKey] = None,
         spark_session: Any = None,
+        lineage: Optional[Lineage] = None,
     ) -> None:
         """Args."""
         self.name = _checked_name(type(self).__name__, name)  # erro aponta o config.py, onde o nome foi escrito
@@ -784,6 +786,7 @@ class PipelineConfig:
         self.engine = engine
         self.mask_key = mask_key
         self.spark_session = spark_session
+        self.lineage = lineage  # sem ele, o run não envia linhagem
 
     @property
     def sources(self) -> Mapping[str, Source]:

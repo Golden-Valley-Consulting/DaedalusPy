@@ -210,6 +210,8 @@ Lista entidades, pipelines e serviços com camada, dono, tags, layout e dado pes
 Mostra de onde o dado vem e quem o usa, só pelo código. `--pii` mostra as colunas pessoais e as
 finalidades no caminho.
 
+Para enviar a linhagem de cada `run` a um catálogo, veja [Linhagem](lineage.md).
+
 ### `freshness`
 
 `freshness [--select ...] [--warn-error] [--now <ISO>]`

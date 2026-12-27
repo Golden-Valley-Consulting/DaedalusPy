@@ -44,6 +44,7 @@ dev = [
     "psutil>=5.9",  # tests/test_integration.py::test_memory_usage
     "jsonschema>=4.0",  # tests/test_schemas.py: valida manifest.json e run_results.json
     "defusedxml>=0.7",  # examples/vendas: o pipeline fiscal lê XML de NF-e recebido de fora
+    "openlineage-python>=1.39",  # tests/test_lineage_events.py: confere cada evento com as classes oficiais do padrão
     "python-dotenv>=1.2.2",  # tests/test_config_env_source.py: EnvSource.DOTENV da config da lib
 ]
 # Testes de nuvem (tests/test_cloud_*.py): SDKs, moto, emulador do GCS e Spark local (Java 17+).
