@@ -27,7 +27,7 @@ do gerador. Ele precisa de rede para o build isolado.
 
 ## Testes de nuvem
 
-Nenhum teste fala com uma nuvem real. Cada nuvem tem um emulador ou um dublê, e o SDK é o
+Nenhum teste da suíte automática fala com uma nuvem real. Cada nuvem tem um emulador ou um dublê, e o SDK é o
 de verdade sempre que existe emulador:
 
 | Nuvem | Como o teste fala com ela | Precisa de |

@@ -236,9 +236,10 @@ As outras tabelas são lidas e gravadas pelo driver. Veja [Gravação direta dos
 
 ## Limites
 
-- PostgreSQL e SQL Server foram testados em servidores reais, locais. Não foram testados: Delta no
-  GCS, no OneLake e em contas reais de Azure e AWS; Iceberg com catálogo REST ou Hive; MySQL e Oracle.
-- **Nenhuma plataforma foi testada numa conta real.** Os testes usam o motor local mais próximo: Spark com Delta
+- Delta no Azure foi testado em contas reais (Blob e ADLS Gen2). PostgreSQL e SQL Server foram testados em servidores
+  reais, locais. Não foram testados: Delta no GCS, no OneLake e em conta real da AWS; Iceberg com catálogo REST ou Hive;
+  MySQL e Oracle.
+- **Nenhuma das plataformas com catálogo foi testada numa conta real.** Os testes usam o motor local mais próximo: Spark com Delta
   (Unity Catalog), fakesnow (Snowflake), PostgreSQL (Redshift), SQL Server (Synapse e Fabric), moto (Glue) e um cliente
   falso sobre DuckDB (BigQuery). Rode o primeiro pipeline num ambiente de desenvolvimento.
 - **O que a retenção não consegue apagar na hora.** O Snowflake guarda o dado apagado por mais 7 dias no Fail-safe, o

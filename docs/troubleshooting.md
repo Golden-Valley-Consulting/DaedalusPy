@@ -4,6 +4,15 @@ Todo erro do CLI diz o que falhou, onde, como corrigir e o que não aconteceu. C
 linha `corrigir`. Rode o comando de novo com `--verbose` para ver mais detalhes, e use
 `daedaluspy doctor` para conferir o ambiente.
 
+## O Python fecha sem mensagem de erro
+
+O processador não tem AVX2 (em geral, é de antes de 2013), e o Polars padrão precisa dele. Antes de fechar, aparece o
+aviso `Missing required CPU features`. Instale a versão compatível:
+
+```console
+pip install "polars[rtcompat]"
+```
+
 ## No primeiro `run`
 
 ### `GOV-01 ... sem domínio (dono e steward)`, saída 3
