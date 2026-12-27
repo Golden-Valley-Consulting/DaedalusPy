@@ -85,6 +85,8 @@ class TestErase:
         bad.write_bytes(b"isto nao e parquet")
         result = _erase(cli_runner, lake, stdin, "--apply", "--request", "A")
         assert result["returncode"] == 1 and "incompleto" in result["stdout"] and "2026.12.17" in result["stdout"]
+        # o Cliente espera: sem ele, a partição ilegível nunca mais seria ligada ao titular
+        assert "espera VendaCliente" in result["stdout"] and "Cliente" in _found(cli_runner, lake, stdin)
 
     def test_write_failure_stops_and_says_what_was_done(self, lake, cli_runner, stdin, monkeypatch):  # noqa: F811
         import daedaluspy.governance.erase as erase
@@ -113,10 +115,10 @@ class TestErase:
         assert result["returncode"] == 2 and cpf("123456789") not in result["stdout"] + result["stderr"]
 
 
-def test_erase_in_a_delta_table_also_purges_the_history(tmp_path):
+def _delta_person():
     pytest.importorskip("deltalake")
     from daedaluspy.lib_template.data import base
-    from daedaluspy.lib_template.governance import Category, MaskKey, Personal
+    from daedaluspy.lib_template.governance import Category, Personal
 
     class Pessoa(base.BaseEntity):
         class Columns:
@@ -132,6 +134,13 @@ def test_erase_in_a_delta_table_also_purges_the_history(tmp_path):
             self.primary_key = (self.Columns.ID,)
             self.subject_key = self.Columns.CPF
 
+    return base, Pessoa
+
+
+def test_erase_in_a_delta_table_also_purges_the_history(tmp_path):
+    from daedaluspy.lib_template.governance import MaskKey
+
+    base, Pessoa = _delta_person()
     client = base.LocalContainer(tmp_path, "datalake") if hasattr(base, "LocalContainer") else pytest.skip("sem LocalContainer")
     key = MaskKey("chave-de-teste-0123456789", origin="teste")
     people = [cpf("123456789"), cpf("987654321")]
@@ -142,6 +151,20 @@ def test_erase_in_a_delta_table_also_purges_the_history(tmp_path):
     assert Pessoa().read_data_by_table(client, key)["id"].to_list() == [2]
     files = [f for f in (tmp_path / "datalake").rglob("*.parquet")]
     assert files and all(people[0] not in pl.read_parquet(f)["cpf"].to_list() for f in files)
+
+
+def test_table_of_another_system_is_only_read(tmp_path):
+    from daedaluspy.lib_template.governance import MaskKey
+
+    base, Pessoa = _delta_person()
+    folder = tmp_path / "datalake" / "raw" / "erp" / "pessoa"
+    folder.mkdir(parents=True)
+    people = [cpf("123456789"), cpf("987654321")]
+    pl.DataFrame({"id": [1, 2], "cpf": people}).write_delta(str(folder))
+    client, key = base.LocalContainer(tmp_path, "datalake"), MaskKey("chave-de-teste-0123456789", origin="teste")
+    report = SubjectErasure([Pessoa()], lambda _e: client, key, TEMPLATE_LIB).apply(people[0], "A")
+    assert not report.ok and "outro sistema" in report.items[0].reason
+    assert pl.read_delta(str(folder)).height == 2
 
 
 class TestIncident:
