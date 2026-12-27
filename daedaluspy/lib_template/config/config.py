@@ -485,8 +485,7 @@ class DatabricksConfig(CloudConfig):
             secret = _vault(secrets, "DATABRICKS_CLIENT_SECRET").get_secret("DATABRICKS_CLIENT_SECRET")
             return DatabricksVolume(name, workspace=sdk.WorkspaceClient(
                 host=_get(environ, "DATABRICKS_HOST"), client_id=client_id, client_secret=secret))
-        host = _get(environ, "DATABRICKS_HOST")
-        return DatabricksVolume(name, workspace=sdk.WorkspaceClient(**({"host": host} if host else {})))
+        return DatabricksVolume(name, workspace=sdk.WorkspaceClient())
 
     @classmethod
     def from_spark(cls, spark: Any, volume: str) -> SparkFileSystem:

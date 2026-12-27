@@ -21,6 +21,7 @@ import re
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from importlib import metadata
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
@@ -164,7 +165,16 @@ def open_source(manifest: Any, source: Source) -> Place:
         if missing:
             raise DaedalusError(f"falta instalar {', '.join(missing)} para abrir {cloud.label}.", code="PACKAGE_MISSING",
                                 fix=f"pip install {' '.join(missing)}", not_done="Nada foi lido nem gravado.")
-    return LakePlace(provider, lambda: open_client(lib, provider, folder, environ), source.folder, source.name)
+    connect: Callable[[], Any] = partial(open_client, lib, provider, folder, environ)
+    if cloud.id == "databricks" and source.values.get("host") and not any(environ.get(v) for v in ("DATABRICKS_CLIENT_ID", "DATABRICKS_RUNTIME_VERSION")):
+        connect = partial(_databricks_volume, kind, source)
+    return LakePlace(provider, connect, source.folder, source.name)
+
+
+def _databricks_volume(kind: Any, source: Source) -> Any:
+    """O login da pessoa (``databricks auth login``): sem service principal, o SDK só olha o host do processo, e o do cadastro iria perdido."""
+    workspace = importlib.import_module("databricks.sdk").WorkspaceClient(host=source.values["host"])
+    return importlib.import_module(kind.__module__).DatabricksVolume(source.container, workspace=workspace)
 
 
 def _installed(package: str) -> bool:
