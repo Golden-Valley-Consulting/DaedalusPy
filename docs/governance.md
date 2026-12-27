@@ -271,6 +271,9 @@ daedaluspy monitor
 Abre em `http://127.0.0.1:8090` a página que a TI usa para governar os dados. Ela confere os resultados a cada 15 segundos e
 muda sozinha quando um pipeline roda, uma medição é refeita ou o código do projeto muda.
 
+Cada tela tem os gráficos em cima e a lista embaixo. Clique num gráfico para filtrar a lista; clique de novo para soltar.
+O domínio e o período, no alto, valem para a tela inteira.
+
 | Tela | O que mostra |
 | --- | --- |
 | Visão geral | O que pede ação, de quem é e o comando que resolve; a situação de cada área e de cada domínio |

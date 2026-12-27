@@ -12,22 +12,20 @@
 <body>
 <a class="skip" href="#conteudo">Ir para o conteúdo</a>
 <div class="shell">
-  <header class="side" id="side">
-    <a class="brand" href="#/">
-      <img src="montanhas.svg" width="75" height="36" alt="Golden Valley Consulting">
-      <span><strong id="project">Monitor</strong><small>Governança de dados</small></span>
-    </a>
-    <button type="button" id="menu" aria-expanded="false" aria-controls="side-body">Menu</button>
-    <div class="side-body" id="side-body">
-      <nav id="nav" aria-label="Seções"></nav>
-      <div class="side-foot">
-        <p id="live" role="status"></p>
-        <label for="theme">Tema</label>
-        <select id="theme"><option value="">Do sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select>
-      </div>
-    </div>
+  <header class="rail" id="rail">
+    <a class="brand" href="#/"><img src="montanhas.svg" width="67" height="32" alt="Golden Valley Consulting: visão geral"></a>
+    <button type="button" id="menu" aria-expanded="false" aria-controls="nav">Menu</button>
+    <nav id="nav" aria-label="Seções"></nav>
   </header>
-  <main id="conteudo" tabindex="-1"><p class="page">Carregando...</p></main>
+  <div class="stage">
+    <div class="util">
+      <p><strong id="project">Monitor</strong><span id="org"></span></p>
+      <p id="live" role="status"></p>
+      <label for="theme">Tema</label>
+      <select id="theme"><option value="">Do sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select>
+    </div>
+    <main id="conteudo" tabindex="-1"><p>Carregando...</p></main>
+  </div>
 </div>
 <div id="tip" role="tooltip" hidden></div>
 <noscript><p>Esta página precisa de JavaScript. O mesmo conteúdo sai em JSON com: daedaluspy monitor --check --json</p></noscript>
