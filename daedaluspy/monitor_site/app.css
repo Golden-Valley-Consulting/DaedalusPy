@@ -29,11 +29,6 @@
   --good: #35a98a; --warn: #d18f2a; --bad: #dc4f48; --none: #66758a; --good-ink: #84dcc3; --warn-ink: #f2c277; --bad-ink: #ffaba4;
   }
 }
-.navy {
-  --card: #0d1c2c; --ink: #fbf9e1; --soft: #bfc6d1; --line: #26384d; --axis: #60708a; --hover: #233142; --series: #9db6d1; --on-series: #0d1c2c; --track: #2a3d53; --focus: #f4e510;
-  --focal: #f4e510;
-  --good: #35a98a; --warn: #d18f2a; --bad: #dc4f48; --none: #66758a; --good-ink: #84dcc3; --warn-ink: #f2c277; --bad-ink: #ffaba4;
-}
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; font: 15px/1.5 "Helvetica Neue", Helvetica, Arial, Arimo, sans-serif; color: var(--ink); background: var(--page); }
@@ -77,7 +72,7 @@ main { outline: none; max-width: 1500px; }
 .card { grid-column: span 12; background: var(--card); color: var(--ink); padding: 20px 22px 22px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .side { display: grid; grid-template-rows: auto 1fr; gap: 16px; align-content: stretch; } .w3 { grid-column: span 3; } .w4 { grid-column: span 4; } .w5 { grid-column: span 5; } .w6 { grid-column: span 6; } .w7 { grid-column: span 7; } .w8 { grid-column: span 8; }
 .card > header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px 16px; } .card > header p { font-size: 13.5px; color: var(--soft); margin-top: 2px; }
-.card > .fill { flex: 1; display: grid; align-content: start; } .card.navy > .fill, .fill:has(> .round) { align-content: center; } .fill > .legend { margin-top: 12px; }
+.card > .fill { flex: 1; display: grid; align-content: start; } .card.mid > .fill, .fill:has(> .round) { align-content: center; } .fill > .legend { margin-top: 12px; }
 .big { font: 400 64px/1 var(--title); font-variant-numeric: lining-nums; } .big small { font: 400 15px/1.3 "Helvetica Neue", Helvetica, Arial, sans-serif; margin-left: 10px; }
 .nothing { color: var(--soft); align-content: center; padding: 18px 0; }
 button.pick { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
