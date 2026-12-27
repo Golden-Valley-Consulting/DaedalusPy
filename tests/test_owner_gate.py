@@ -17,6 +17,7 @@ import pytest
 
 from daedaluspy.project.discovery import purge_modules
 from tests.cli_fixtures import _json, _ok, local_lake, run_main
+from tests.frame_helpers import put
 from tests.governance_helpers import cpf, govern_lib, govern_model
 
 pytestmark = pytest.mark.usefixtures("cli_env")
@@ -277,7 +278,7 @@ def _seed_with_undeclared(root: Path) -> None:
         purge_modules("corp")
         from corp.data.raw.pedido import Pedido
 
-        frame = Pedido.fake(rows=3, seed=1).assign(observacao=CANARY_FORMATTED)
+        frame = put(Pedido.fake(rows=3, seed=1), observacao=CANARY_FORMATTED)
         Pedido(datetime(2026, 12, 18)).write_data_by_date(frame, *local_lake("corp"))
     finally:
         sys.path.remove(str(root))

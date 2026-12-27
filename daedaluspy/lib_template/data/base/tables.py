@@ -12,7 +12,7 @@ import warnings
 from abc import abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import (
@@ -29,12 +29,12 @@ from typing import (
     Tuple,
 )
 
-import pandas as pd
+import polars as pl
 
+from ...tools.frames import is_null, rows_frame
 from ...tools.logger.redact import verbose_log, verbose_text
 from .columns import (
     EntityDeclarationError,
-    _is_null,
 )
 from .handlers import FileExtensionHandler
 from .save_by import (
@@ -42,6 +42,7 @@ from .save_by import (
 )
 from .storage import (
     SparkFileSystem,
+    StorageClient,
     StorageClientError,
     StorageError,
     StorageNotFound,
@@ -66,7 +67,7 @@ class _TableStoreProvider(StorageProvider):
         for label, value in (("schema", schema), ("table", table)):
             if value is None and label == "table":
                 continue
-            if not isinstance(value, str) or not re.match(r"^[A-Za-z_][A-Za-z0-9_$]*$", value):
+            if not isinstance(value, str) or not re.match(r"[A-Za-z_][A-Za-z0-9_$]*\Z", value):
                 raise StorageError(f"{type(self).__name__}: {label} inválido: {value!r}. Use letras, números e '_'.")
         self.schema = schema
         self.table = table  # só para tabela que já existe com nome fora do snake_case (ex.: SC5010)
@@ -175,6 +176,7 @@ class IcebergStorageProvider(_TableStoreProvider):
 ICEBERG_PROVIDERS = ("iceberg", "glue")  # provedores que guardam tabela Iceberg num catálogo
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 WRITTEN_AT = "_written_at"  # coluna da lib em toda tabela que ela grava: o instante (UTC), para o freshness
 
 
@@ -201,6 +203,7 @@ class TableRef:
     partition: Optional[str]  # coluna da lib que separa as partes; None: a tabela inteira (SaveByTable)
     about: str = ""  # a descrição da entidade, para o catálogo
     notes: Dict[str, str] = field(default_factory=dict)  # coluna → descrição e marca de dado pessoal, para o catálogo
+    spark: Any = None  # sessão do Spark que grava direto do cluster; None: quem grava é o cliente
 
     def part_name(self, value: Any) -> str:
         return self.name if value is None else f"{self.name}/{self.partition}={SaveBy.partition_text(value)}"
@@ -268,7 +271,7 @@ class TableHandler(FileExtensionHandler):
         return self
 
     # --- operações que a entidade chama ---------------------------------------------
-    def load(self, t: TableRef, part: Any) -> pd.DataFrame:
+    def load(self, t: TableRef, part: Any) -> pl.DataFrame:
         """As linhas da parte, só com as colunas do contrato; ``StorageNotFound`` sem tabela ou sem linhas na parte."""
         with self._errors("ler", t), self._session(t) as session:
             existing = self._columns(session, t)
@@ -283,11 +286,11 @@ class TableHandler(FileExtensionHandler):
                     f"Columns. A tabela tem: {', '.join(existing)}. Nada foi lido."
                 )
             frame = self._read(session, t, [c for c in t.contract if c in existing], part)
-        if part is not None and frame.empty:
+        if part is not None and frame.is_empty():
             raise StorageNotFound(f"Nenhuma linha em {t.part_name(part)}")
         if missing:  # coluna nova do contrato que a tabela só ganha na próxima gravação
-            frame = frame.reindex(columns=list(t.contract)).astype({c: object for c in missing})
-        return frame.reset_index(drop=True)
+            frame = frame.with_columns([pl.lit(None).alias(c) for c in missing]).select(t.contract)
+        return frame
 
     def parts(self, t: TableRef) -> List[TablePart]:
         """As partes gravadas, sem ler o contrato (só a coluna de partição e o instante da gravação)."""
@@ -334,6 +337,16 @@ class TableHandler(FileExtensionHandler):
         with self._errors("limpar o histórico de", t), self._session(t) as session:
             if self._columns(session, t) is not None:
                 self._purge(session, t)
+
+    def catalog(self, t: TableRef) -> Optional[Tuple[str, Dict[str, str]]]:
+        """A descrição da tabela e a de cada coluna, como estão no catálogo; ``None`` onde não há onde guardar."""
+        with self._errors("conferir o catálogo de", t), self._session(t) as session:
+            return self._catalog(session, t) if self._columns(session, t) is not None else None
+
+    def neighbors(self, t: TableRef) -> Optional[List[str]]:
+        """As tabelas do mesmo schema, pelo nome; ``None`` na tabela que mora numa pasta do lake."""
+        with self._errors("listar o schema de", t), self._session(t) as session:
+            return self._neighbors(session, t)
 
     # --- conferência da tabela que já existe -----------------------------------------
     def _require_lib_columns(self, t: TableRef, existing: Dict[str, str]) -> None:
@@ -402,7 +415,7 @@ class TableHandler(FileExtensionHandler):
     def _add_columns(self, session: Any, t: TableRef, new: Sequence[Any]) -> None: ...
 
     @abstractmethod
-    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame: ...
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pl.DataFrame: ...
 
     @abstractmethod
     def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None: ...
@@ -413,6 +426,12 @@ class TableHandler(FileExtensionHandler):
     def _purge(self, session: Any, t: TableRef) -> None:
         """Formato sem histórico não tem o que limpar."""
 
+    def _catalog(self, session: Any, t: TableRef) -> Optional[Tuple[str, Dict[str, str]]]:
+        return None
+
+    def _neighbors(self, session: Any, t: TableRef) -> Optional[List[str]]:
+        return None
+
     def _parts(self, session: Any, t: TableRef, stamped: bool) -> List[TablePart]:
         """Lê só as colunas da lib e agrupa (Delta e Iceberg; o SQL agrupa no banco)."""
         columns = [c for c in (t.partition, WRITTEN_AT if stamped else None) if c is not None]
@@ -421,8 +440,9 @@ class TableHandler(FileExtensionHandler):
             written = frame[WRITTEN_AT].max() if stamped and len(frame) else None
             return [TablePart(None, len(frame), _moment(written))]
         return [
-            TablePart(_part_value(value), len(group), _moment(group[WRITTEN_AT].max()))
-            for value, group in frame.groupby(t.partition, sort=True)
+            TablePart(value, rows, _moment(written))
+            for value, rows, written in frame.group_by(t.partition).agg(pl.len(), pl.col(WRITTEN_AT).max()).drop_nulls(
+                t.partition).sort(t.partition).iter_rows()
         ]
 
 
@@ -443,12 +463,8 @@ def publish_notes(handler: Any, t: TableRef) -> None:
 
 
 def _moment(value: Any) -> Optional[datetime]:
-    """O instante da gravação em UTC, venha do pandas, do driver do banco ou como texto (sqlite)."""
-    return None if _is_null(value) else _utc(pd.Timestamp(value).to_pydatetime())
-
-
-def _part_value(value: Any) -> Any:
-    return value.to_pydatetime() if isinstance(value, pd.Timestamp) else value
+    """O instante da gravação em UTC, venha do Polars, do driver do banco ou como texto (sqlite)."""
+    return None if is_null(value) else _utc(datetime.fromisoformat(value) if isinstance(value, str) else value)
 
 
 class DeltaHandler(TableHandler):
@@ -461,7 +477,7 @@ class DeltaHandler(TableHandler):
     @contextmanager
     def _session(self, t: TableRef) -> Iterator[Any]:
         t.provider.validate_client(t.client)
-        if isinstance(t.client, SparkFileSystem):
+        if t.spark is not None or isinstance(t.client, SparkFileSystem):
             yield _SparkDelta(t)
             return
         deltalake = _table_package("deltalake", "delta", "deltalake")
@@ -482,8 +498,8 @@ class DeltaHandler(TableHandler):
     def _add_columns(self, session: Any, t: TableRef, new: Sequence[Any]) -> None:
         session.add_columns(new)
 
-    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
-        frame: pd.DataFrame = session.read(columns, session.where(t.partition, part))
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pl.DataFrame:
+        frame: pl.DataFrame = session.read(columns, session.where(t.partition, part))
         return frame
 
     def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
@@ -495,11 +511,21 @@ class DeltaHandler(TableHandler):
         else:
             session.overwrite(data, session.where(t.partition, part))
 
+    def _parts(self, session: Any, t: TableRef, stamped: bool) -> List[TablePart]:
+        if isinstance(session, _SparkDelta):
+            return session.parts(t.partition, stamped)
+        return super()._parts(session, t, stamped)
+
     def _delete(self, session: Any, t: TableRef, part: Any) -> None:
         session.delete(session.where(t.partition, part))
 
     def _purge(self, session: Any, t: TableRef) -> None:
         session.vacuum()
+
+
+def _quoted(value: Any) -> str:
+    """O texto dentro de aspas simples do SQL: o valor pode ter vindo de uma tabela gravada por fora."""
+    return str(value).replace("'", "''")
 
 
 class _DeltaRs:
@@ -519,7 +545,9 @@ class _DeltaRs:
             return None
         if isinstance(value, datetime):
             return f"`{column}` = arrow_cast('{value.isoformat()}', 'Timestamp(Microsecond, None)')"
-        return f"`{column}` = DATE '{value.isoformat()}'" if isinstance(value, date) else f"`{column}` = '{value}'"
+        if isinstance(value, date):
+            return f"`{column}` = DATE '{value.isoformat()}'"
+        return f"`{column}` = '{_quoted(value)}'"
 
     def columns(self) -> Optional[Dict[str, str]]:
         import pyarrow as pa
@@ -539,15 +567,13 @@ class _DeltaRs:
 
         self._table().alter.add_columns(list(self._lib.Schema.from_arrow(pa.schema(list(new))).fields))
 
-    def read(self, columns: Sequence[str], where: Optional[str]) -> pd.DataFrame:
+    def read(self, columns: Sequence[str], where: Optional[str]) -> pl.DataFrame:
         import pyarrow as pa
 
         names = ", ".join(f"`{c}`" for c in columns)
         query = f"SELECT {names} FROM t" + (f" WHERE {where}" if where else "")  # noqa: S608 - nomes do contrato
-        table: pd.DataFrame = pa.table(
-            self._lib.QueryBuilder().register("t", self._table()).execute(query.replace("`", '"')).read_all()
-        ).to_pandas(date_as_object=True)
-        return table
+        found = pa.table(self._lib.QueryBuilder().register("t", self._table()).execute(query.replace("`", '"')).read_all())
+        return pl.from_arrow(found)  # type: ignore[return-value]
 
     def overwrite(self, data: Any, where: Optional[str]) -> None:
         self._lib.write_deltalake(self._table(), data, mode="overwrite", predicate=where)
@@ -566,6 +592,16 @@ class _DeltaRs:
         self._table().vacuum(retention_hours=0, enforce_retention_duration=False, dry_run=False)
 
 
+def _spark_rows(spark: Any, data: Any) -> Any:
+    """As linhas como DataFrame do Spark (o que já é do Spark passa direto, sem vir para o driver)."""
+    if hasattr(data, "sparkSession"):
+        return data
+    from pyspark.sql.pandas.types import from_arrow_schema
+
+    rows = [tuple(row.values()) for row in data.to_pylist()]
+    return spark.createDataFrame(rows, from_arrow_schema(data.schema, prefer_timestamp_ntz=True))
+
+
 class _SparkDelta:
     """A tabela Delta pela sessão do Spark do notebook (Fabric, Synapse e Databricks já trazem o Delta)."""
 
@@ -577,7 +613,7 @@ class _SparkDelta:
     def __init__(self, t: TableRef):
         self._t = t
         self._files = t.provider.table_client(t.client)
-        self._spark = t.client._spark
+        self._spark = t.spark if t.spark is not None else t.client._spark
         self._uri = t.provider.spark_uri(t.name, t.client)
         self._sql_name = f"delta.`{self._uri}`"
 
@@ -587,16 +623,18 @@ class _SparkDelta:
             return None
         if isinstance(value, datetime):
             return f"`{column}` = TIMESTAMP_NTZ '{value.isoformat(sep=' ')}'"
-        return f"`{column}` = DATE '{value.isoformat()}'" if isinstance(value, date) else f"`{column}` = '{value}'"
+        if isinstance(value, date):
+            return f"`{column}` = DATE '{value.isoformat()}'"
+        escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
+        return f"`{column}` = '{escaped}'"
 
     def _frame(self, data: Any) -> Any:
-        from pyspark.sql.pandas.types import from_arrow_schema
-
-        rows = [tuple(row.values()) for row in data.to_pylist()]
-        return self._spark.createDataFrame(rows, from_arrow_schema(data.schema, prefer_timestamp_ntz=True))
+        return _spark_rows(self._spark, data)
 
     def columns(self) -> Optional[Dict[str, str]]:
-        if not self._files.list_paths(f"{self._t.name}/_delta_log"):
+        log = f"{self._t.name}/_delta_log"
+        native = not isinstance(self._files, StorageClient)
+        if not (self._t.provider.list_paths(log, self._files) if native else self._files.list_paths(log)):
             return None
         fields = self._spark.read.format("delta").load(self._uri).schema.fields
         return {f.name: self.KINDS.get(f.dataType.simpleString(), f.dataType.simpleString()) for f in fields}
@@ -611,10 +649,23 @@ class _SparkDelta:
         names = ", ".join(f"`{f.name}` {from_arrow_type(f.type, prefer_timestamp_ntz=True).simpleString()}" for f in new)
         self._spark.sql(f"ALTER TABLE {self._sql_name} ADD COLUMNS ({names})")
 
-    def read(self, columns: Sequence[str], where: Optional[str]) -> pd.DataFrame:
+    def read(self, columns: Sequence[str], where: Optional[str]) -> pl.DataFrame:
         frame = self._spark.read.format("delta").load(self._uri)
         rows = (frame.where(where) if where else frame).select(*columns).collect()
-        return pd.DataFrame([tuple(row) for row in rows], columns=list(columns))
+        return rows_frame([tuple(row) for row in rows], columns)
+
+    def parts(self, column: Optional[str], stamped: bool) -> List[TablePart]:
+        """As partes, contadas no cluster."""
+        from pyspark.sql import functions as F  # noqa: N812
+
+        written = F.expr(f"unix_micros(max(`{WRITTEN_AT}`))" if stamped else "NULL")  # número: o fuso da sessão não muda
+        frame = self._spark.read.format("delta").load(self._uri)
+        if column is not None:
+            frame = frame.where(f"`{column}` IS NOT NULL")
+        found = frame.groupBy(*([column] if column else [])).agg(F.count(F.lit(1)), written).collect()
+        moments = [None if row[-1] is None else _EPOCH + timedelta(microseconds=int(row[-1])) for row in found]
+        parts = [TablePart(row[0] if column else None, int(row[-2]), at) for row, at in zip(found, moments, strict=True)]
+        return sorted(parts, key=lambda p: str(p.value))
 
     def overwrite(self, data: Any, where: Optional[str]) -> None:
         writer = self._frame(data).write.format("delta").mode("overwrite")
@@ -679,9 +730,11 @@ class IcebergHandler(TableHandler):
         return {f.name: _type_kind(f.type) for f in t.client.load_table(session).schema().as_arrow()}
 
     def _create(self, session: Any, t: TableRef) -> None:
-        # Sem min e max de coluna pessoal nos manifestos: eles seriam dado aberto fora do arquivo de dados.
-        properties = {f"write.metadata.metrics.column.{c}": "none" for c in t.personal}
-        t.client.create_namespace_if_not_exists(session[:-1])
+        properties = self._closed_metrics(t.personal)
+        try:
+            t.client.load_namespace_properties(session[:-1])
+        except Exception:  # não existe, ou a identidade não o vê: a criação diz qual dos dois
+            t.client.create_namespace_if_not_exists(session[:-1])
         with t.client.create_table_transaction(session, schema=t.schema, properties=properties) as transaction:
             if t.partition is not None:
                 with transaction.update_spec() as spec:
@@ -690,19 +743,37 @@ class IcebergHandler(TableHandler):
     def _add_columns(self, session: Any, t: TableRef, new: Sequence[Any]) -> None:
         import pyarrow as pa
 
-        with t.client.load_table(session).update_schema() as update:
-            update.union_by_name(pa.schema(list(new)))
+        with t.client.load_table(session).transaction() as transaction:
+            with transaction.update_schema() as update:
+                update.union_by_name(pa.schema(list(new)))
+            transaction.set_properties(self._closed_metrics([f.name for f in new if f.name in t.personal]))
+
+    @staticmethod
+    def _closed_metrics(personal: Sequence[str]) -> Dict[str, str]:
+        """Sem min e max de coluna pessoal nos manifestos: eles seriam dado aberto fora do arquivo de dados."""
+        return {f"write.metadata.metrics.column.{c}": "none" for c in personal}
 
     def save(self, t: TableRef, data: Any, part: Any, mode: str = "overwrite", keys: Sequence[str] = ()) -> None:
         super().save(t, data, part, mode, keys)
         publish_notes(self, t)
 
+    @staticmethod
+    def _about_key(t: TableRef) -> str:
+        return "Description" if t.provider.provider_name == "glue" else "comment"
+
+    def _catalog(self, session: Any, t: TableRef) -> Tuple[str, Dict[str, str]]:
+        table = t.client.load_table(session)
+        return str(table.properties.get(self._about_key(t)) or ""), {f.name: f.doc or "" for f in table.schema().fields}
+
+    def _neighbors(self, session: Any, t: TableRef) -> List[str]:
+        return sorted(str(name[-1]) for name in t.client.list_tables(session[:-1]))
+
     def _publish_notes(self, session: Any, t: TableRef) -> None:
         """Descrição no ``doc`` das colunas e na propriedade que cada catálogo mostra como descrição da tabela."""
-        table = t.client.load_table(session)
-        key = "Description" if t.provider.provider_name == "glue" else "comment"
-        changed = {f.name: t.notes[f.name] for f in table.schema().fields if t.notes.get(f.name, f.doc) != f.doc}
-        about = {key: t.about} if t.about and table.properties.get(key) != t.about else {}
+        table, key = t.client.load_table(session), self._about_key(t)
+        about_now, notes_now = self._catalog(session, t)
+        changed = {c: t.notes[c] for c, note in notes_now.items() if t.notes.get(c, note) != note}
+        about = {key: t.about} if t.about and about_now != t.about else {}
         if not changed and not about:
             return
         with table.transaction() as transaction:
@@ -713,10 +784,10 @@ class IcebergHandler(TableHandler):
                     for name, text in changed.items():
                         update.update_column(name, doc=text)
 
-    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pl.DataFrame:
         scan = t.client.load_table(session).scan(row_filter=self._where(t, part), selected_fields=tuple(columns))
-        frame: pd.DataFrame = scan.to_arrow().to_pandas(date_as_object=True)
-        return frame[list(columns)]
+        frame: Any = pl.from_arrow(scan.to_arrow())
+        return frame.select(columns)  # type: ignore[no-any-return]
 
     def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
         table = t.client.load_table(session)
@@ -820,6 +891,15 @@ class SQLHandler(TableHandler):
 
         return sa.true() if part is None or t.partition is None else table.c[t.partition] == part
 
+    def _neighbors(self, session: Any, t: TableRef) -> List[str]:
+        import sqlalchemy as sa
+
+        schema = t.provider.schema  # type: ignore[attr-defined]
+        if t.client.dialect.name != "sqlite":
+            return sorted(sa.inspect(session).get_table_names(schema=schema))
+        names = sa.inspect(session).get_table_names()
+        return sorted(n.partition(".")[2] for n in names if n.startswith(f"{schema}."))
+
     def _columns(self, session: Any, t: TableRef) -> Optional[Dict[str, str]]:
         import sqlalchemy as sa
 
@@ -862,12 +942,12 @@ class SQLHandler(TableHandler):
             column = sa.schema.CreateColumn(table.c[item.name]).compile(dialect=session.dialect)
             session.execute(sa.DDL(f"ALTER TABLE {name} ADD {column}".replace("%", "%%")))
 
-    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
+    def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pl.DataFrame:
         import sqlalchemy as sa
 
         table = self._table(t)
         rows = session.execute(sa.select(*[table.c[c] for c in columns]).where(self._where(t, table, part)))
-        return pd.DataFrame([tuple(row) for row in rows], columns=list(columns))
+        return rows_frame([tuple(row) for row in rows], columns)
 
     def _parts(self, session: Any, t: TableRef, stamped: bool) -> List[TablePart]:
         import sqlalchemy as sa

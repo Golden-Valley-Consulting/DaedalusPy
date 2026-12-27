@@ -26,7 +26,7 @@ class VendaClienteConfig(PipelineConfig):
         super().__init__(
             name="vendas_venda_cliente_clear",
             tags=("vendas", "clear"),
-            engine=Engine.PANDAS,
+            engine=Engine.POLARS,
             logger=logger,
             success_message="Success: Processamento de VendaCliente no vendas.",
             error_message="Error: Processamento de VendaCliente no vendas.",

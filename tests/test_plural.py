@@ -5,7 +5,7 @@ Nenhuma mensagem diz "1 chaves" ou "1 linhas".
 import re
 from pathlib import Path
 
-import pandas as pd
+import polars as pl
 import pytest
 
 from daedaluspy.lib_template.tools.text import plural
@@ -54,7 +54,7 @@ def test_mensagens_do_contrato_no_singular():
     from tests.lib_fixtures import PedidoVenda
 
     df = PedidoVenda.fake(rows=2, seed=1)
-    df = pd.concat([df, df.head(1)], ignore_index=True)
+    df = pl.concat([df, df.head(1)])
     report = PedidoVenda.sample().validate(df)
     assert "duplicada em 1 chave (2 de 3 linhas)" in str(report)
     single = PedidoVenda.sample().validate(PedidoVenda.fake(rows=1, seed=1))

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -262,6 +263,12 @@ class SubjectCommand(Command):
         skipped: Dict[str, str] = {}
         plans = self._plans(manifest, infos, identifier, access, start, end)
         kind = plans[0][2].kind if plans else None
+        repeated = {name for name, times in Counter(i.class_name for i in infos).items() if times > 1}
+
+        def label(lib: str, name: str) -> str:
+            """O nome da entidade; com a lib quando outra do escopo tem o mesmo."""
+            return f"{lib}.{name}" if name.split(" (", 1)[0] in repeated else name
+
         for lib, search, plan in plans:
             if plan.declared and not plan.compatible:  # outra lib tem o tipo: esta fica de fora, com o motivo
                 skipped.update({f"{lib}.{name}": reason for name, reason in plan.skipped.items()})
@@ -280,9 +287,9 @@ class SubjectCommand(Command):
                 raise DaedalusError(f"busca do titular falhou em {lib}: {type(exc).__name__}. Nada foi alterado.") from None
             for entity, entry in report.entities().items():
                 entry = {**entry, "partitions": [shown_path(p) for p in entry.get("partitions", [])]}
-                merged_hits[entity] = {**entry, "lib": lib, **self._where(manifest, entity)}
-            searched.update(report.searched)
-            via.update(report.via)
+                merged_hits[label(lib, entity)] = {**entry, "lib": lib, **self._where(manifest, entity.split(" (", 1)[0])}
+            searched.update({label(lib, name): count for name, count in report.searched.items()})
+            via.update({label(lib, name): way for name, way in report.via.items()})
             columns.update({f"{lib}.{name}": list(cols) for name, cols in report.columns.items()})
             skipped.update({f"{lib}.{name}": reason for name, reason in report.skipped.items()})
             incomplete.extend({"where": shown_path(where), "reason": reason} for where, reason in report.incomplete)
@@ -303,7 +310,7 @@ class SubjectCommand(Command):
         if merged_hits:
             lines.append("Titular encontrado (sem valor nem token):")
             for name, entry in sorted(merged_hits.items()):
-                lines.append(f"  {entry['lib']}.{name}: coluna {entry['column']}, {entry['rows']} linha(s) em "
+                lines.append(f"  {name if name.startswith(entry['lib'] + '.') else entry['lib'] + '.' + name}: coluna {entry['column']}, {entry['rows']} linha(s) em "
                              f"{len(entry['partitions'])} partição(ões) [{via.get(name, '-')}]")
                 lines.extend(f"      {shown_path(path)}" for path in entry["partitions"])
                 if entry["producers"] or entry["consumers"]:
@@ -312,7 +319,7 @@ class SubjectCommand(Command):
         where = "; ".join(f"{name} ({', '.join(cols) or 'pela referência'})" for name, cols in sorted(columns.items()))
         lines.append(f"Procurado ({self._label(kind)}) em: {where or 'nenhuma entidade'}.")
         if skipped:
-            lines.append("Não procurado, por ser de outro tipo de titular:")
+            lines.append("Não procurado (outro tipo de titular, ou conteúdo que a lib não lê):")
             lines.extend(f"  - {name}: {reason}" for name, reason in sorted(skipped.items()))
         if incomplete:
             lines.append("busca incompleta: o resultado NÃO pode ser lido como 'não encontrado'. Faltou:")

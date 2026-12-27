@@ -1,4 +1,4 @@
-# daedaluspy-template: base/flow.py v2.2.0 sha256:f0a8b00927e98262
+# daedaluspy-template: base/flow.py v2.2.0 sha256:07bca87d8ff8a2d7
 """
 ``FlowBuilder``: lê as fontes, roda os steps na ordem e grava o alvo; ``RunResult`` e ``RunSummary`` contam o
 que houve.
@@ -30,7 +30,7 @@ from typing import (
     Union,
 )
 
-import pandas as pd
+import polars as pl
 
 from corp_data.data.base import (
     BaseEntity,
@@ -44,8 +44,10 @@ from corp_data.data.base.save_by import (
 )
 from corp_data.governance.masks import (
     redact_personal,
+    shown_column_names,
 )
 from corp_data.governance.types import pipeline_ownership_gaps
+from corp_data.tools.frames import to_pandas
 from corp_data.tools.logger.core import Logger
 from corp_data.tools.logger.redact import (
     Identifier,
@@ -69,7 +71,7 @@ from .config import (
 )
 from .data import PipelineData
 from .each_file import EachFileRun, FileRecord, _SourceNames
-from .engines import engine_adapter, read_source
+from .engines import PolarsEngine, engine_adapter, read_source
 from .errors import OwnershipMissing, PipelineConfigError, PipelineError, SourceNotFound, SourceReadError, StepFailed
 from .step import ProcessStep, StepResult, StepStatus, _fmt_count, _fmt_seconds
 
@@ -517,12 +519,12 @@ class FlowBuilder:
         )
         return self
 
-    def preview(self, rows: int = 10) -> pd.DataFrame:
+    def preview(self, rows: int = 10) -> pl.DataFrame:
         """Amostra do alvo em montagem (o dado já chega mascarado das fontes)."""
         if self.data is None:
             raise PipelineError("Nada coletado ainda.")
-        target = self._engine.to_pandas(self.data.target) if self.data.target is not None else pd.DataFrame()
-        return redact_personal(target.head(rows), self.config.target.entity)
+        target = self._engine.head(self.data.target, rows) if self.data.target is not None else pl.DataFrame()
+        return redact_personal(target, self.config.target.entity)  # type: ignore[no-any-return]
 
     def save(self, file_name: Optional[str] = None, date_reference: Optional[date] = None) -> "FlowBuilder":
         """O único caminho de escrita: descarta colunas de trabalho, valida o contrato e grava o alvo."""
@@ -531,17 +533,21 @@ class FlowBuilder:
         self.require_owner()  # o único caminho de escrita também cobra o dono (API fluente sem run())
         day = date_reference or self._require_date()
         target = self.config.target
-        frame = self._engine.to_pandas(self.data.target) if self.data.target is not None else pd.DataFrame()
+        client = self._client(target)
+        engine = self._engine
+        frame = self.data.target
+        writer = engine.writer(target.entity_for(day), client) if frame is not None else None
+        if writer is None:  # o alvo vai para o Polars e a entidade grava; no Spark, passa pelo driver
+            frame = engine.to_polars(frame) if frame is not None else pl.DataFrame()
+            engine = PolarsEngine()
         contract = target.entity.column_names()
-        dropped = [c for c in frame.columns if str(c) not in contract]
+        dropped = [c for c in engine.columns(frame) if c not in contract]
         if dropped and target.entity.is_typed():
-            attrs = dict(frame.attrs)
-            frame = frame[[c for c in frame.columns if str(c) in contract]]
-            frame.attrs = attrs
+            frame = engine.select(frame, [c for c in engine.columns(frame) if c in contract])
         started = _time.perf_counter()
         entity: Optional[BaseEntity] = None
         try:
-            entity, path = target.write(frame, day, self._client(target), self.config.mask_key, file_name=file_name)
+            entity, path = target.write(frame, day, client, self.config.mask_key, file_name=file_name, spark=writer)
         except ContractError as exc:
             self._validations.append(exc.report.to_dict())
             self.results.append(
@@ -549,7 +555,7 @@ class FlowBuilder:
                     step=target.entity.__name__,
                     kind="validate",
                     status=StepStatus.FAILED,
-                    rows_in=len(frame),
+                    rows_in=exc.report.rows,
                     duration_s=_time.perf_counter() - started,
                     error=scrub_text(str(exc.report), self.identifiers),
                 )
@@ -559,18 +565,19 @@ class FlowBuilder:
         if report is not None:
             self._validations.append(report.to_dict())
         self._saved_path = path
-        self._rows_written = len(frame)
-        message = f"{path}   {_fmt_count(len(frame))}"
+        rows = report.rows if writer is not None and report is not None else len(frame)
+        self._rows_written = rows
+        message = f"{path}   {_fmt_count(rows)}"
         if dropped:
-            message += f" (descartadas: {', '.join(map(str, dropped))})"
+            message += f" (descartadas: {', '.join(shown_column_names(dropped))})"
         if report is not None:
             self.results.append(
                 StepResult(
                     step=f"{target.entity.__name__} v{entity.version}",
                     kind="validate",
                     status=StepStatus.SUCCESS,
-                    rows_in=len(frame),
-                    rows_out=len(frame),
+                    rows_in=rows,
+                    rows_out=rows,
                     message=f"{plural(len(report.passed), 'regra')} ok"
                     + (f", {plural(len(report.warnings), 'aviso')}" if report.warnings else ""),
                 )
@@ -580,13 +587,13 @@ class FlowBuilder:
                 step=target.entity.__name__,
                 kind="save",
                 status=StepStatus.SUCCESS,
-                rows_in=len(frame),
-                rows_out=len(frame),
+                rows_in=rows,
+                rows_out=rows,
                 duration_s=_time.perf_counter() - started,
                 message=message,
             )
         )
-        logger.info("save %s: %s", path, plural(len(frame), "linha"))
+        logger.info("save %s: %s", path, plural(rows, "linha"))
         return self
 
     # --- execução declarada ----------------------------------------------------------
@@ -813,7 +820,8 @@ class FlowBuilder:
             if args.until:
                 data = flow.run_until(args.until, args.date)
                 print(f"{self.config.name} · {args.date} · até {args.until} (nada gravado)")
-                print(redact_personal(flow._engine.to_pandas(data.target).head(10), target.entity).to_string())
+                shown = redact_personal(flow._engine.head(data.target, 10), target.entity)
+                print(to_pandas(shown).to_string())  # a mesma tabela em texto do daedaluspy run --until
                 return 0
             result = flow.run(args.date, file=args.file)
         except KeyboardInterrupt:

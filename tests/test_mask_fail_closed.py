@@ -1,7 +1,7 @@
 """
 A máscara falha fechado (AUD-01, AUD-13): o marcador "já mascarado" é só dica.
 
-O marcador vem de ``df.attrs`` (que o pandas preserva em ``df["cpf"] = ...``) e do
+O marcador vem de ``attrs`` do DataFrame (que o pandas preserva em ``df["cpf"] = ...``) e do
 metadata ``daedalus.masked`` do Parquet (que qualquer um com escrita no lake pode
 forjar). Nenhum dos dois basta: a lib confere o valor. Token HMAC só vale se o
 verificador bate com a chave carregada; PARTIAL e REDACT são reaplicados (são
@@ -16,7 +16,7 @@ import json
 import warnings
 from datetime import datetime
 
-import pandas as pd
+import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -40,6 +40,8 @@ from daedaluspy.lib_template.governance import (
 )
 from daedaluspy.lib_template.governance import masks as M
 from daedaluspy.lib_template.governance.masks import MaskKeyRotation, apply_masks
+from daedaluspy.lib_template.tools.frames import frame_attrs, to_pandas, with_attrs
+from tests.frame_helpers import dump, put
 from tests.governance_helpers import cpf
 
 KEY = "chave-de-teste-com-mais-de-16"
@@ -103,8 +105,8 @@ def lake(tmp_path):
     return PedidoPessoa.sample().storage_provider.client()
 
 
-def _frame(cpf_value: str = CPF_ABERTO) -> pd.DataFrame:
-    return pd.DataFrame({
+def _frame(cpf_value: str = CPF_ABERTO) -> pl.DataFrame:
+    return pl.DataFrame({
         "id": [1, 2], "cpf": [cpf_value, CPF_FORMATADO], "email": [EMAIL_ABERTO, None],
         "saude": [SAUDE_ABERTA, SAUDE_ABERTA], "uf": ["SP", "BA"],
     })
@@ -115,9 +117,9 @@ def _stored(lake, entity) -> pa.Table:
     return pq.read_table(io.BytesIO(lake.read_bytes(entity.path_by_date())))
 
 
-def _forge(lake, entity, frame: pd.DataFrame, masked: dict, key_id: str = "") -> None:
+def _forge(lake, entity, frame: pl.DataFrame, masked: dict, key_id: str = "") -> None:
     """Grava um Parquet sem a lib, com o marcador "já mascarado" que alguém forjou."""
-    table = pa.Table.from_pandas(frame, preserve_index=False)
+    table = frame.to_arrow()
     metadata = dict(table.schema.metadata or {})
     metadata[M.PARQUET_METADATA_KEY] = json.dumps(masked).encode("utf-8")
     if key_id:
@@ -143,29 +145,31 @@ class TestMarkerFromAttrs:
     def test_open_cpf_assigned_after_read_is_masked_on_write(self, lake):
         PedidoPessoa(DIA).write_data_by_date(_frame(), lake, MASK)
         df = PedidoPessoa(DIA).read_data_by_date(lake, MASK)
-        assert df.attrs[M.MASKED_ATTR] == {"cpf": "hmac", "email": "partial", "saude": "redact"}
+        assert frame_attrs(df)[M.MASKED_ATTR] == {"cpf": "hmac", "email": "partial", "saude": "redact"}
+        df = to_pandas(df)  # engine=Engine.PANDAS: a entrada em pandas também é aceita
         df["cpf"] = CPF_ABERTO  # o pandas mantém o attrs dizendo 'hmac'
         df["email"] = EMAIL_ABERTO
         df["saude"] = SAUDE_ABERTA
         PedidoPessoa(DIA2).write_data_by_date(df, lake, MASK)
 
-        stored = _stored(lake, PedidoPessoa(DIA2)).to_pandas()
-        _assert_no_open(stored.to_string())
+        stored = _stored(lake, PedidoPessoa(DIA2))
+        _assert_no_open(str(stored.to_pylist()))
         back = PedidoPessoa(DIA2).read_data_by_date(lake, MASK)
-        _assert_no_open(back.to_string())
+        _assert_no_open(dump(back))
         assert set(back["cpf"]) == {M.hmac_token(CPF_ABERTO, KEY.encode(), Category.IDENTIFIER)}
         assert set(back["email"]) == {"t***@exemplo.invalid"} and set(back["saude"]) == {M.REDACTED}
 
     def test_assign_keeps_attrs_and_apply_masks_still_masks(self):
         masked = apply_masks(_frame(), PedidoPessoa, MASK)
-        tampered = masked.assign(cpf=CPF_ABERTO)
-        assert tampered.attrs[M.MASKED_ATTR]["cpf"] == "hmac"
-        _assert_no_open(apply_masks(tampered, PedidoPessoa, MASK).to_string())
+        tampered = with_attrs(put(masked, cpf=CPF_ABERTO), frame_attrs(masked))
+        assert frame_attrs(tampered)[M.MASKED_ATTR]["cpf"] == "hmac"
+        _assert_no_open(dump(apply_masks(tampered, PedidoPessoa, MASK)))
 
     def test_rules_run_on_open_value_written_over_a_read_frame(self, lake):
         """Com o marcador herdado, a regra de CPF era pulada; agora roda no valor aberto antes da máscara."""
         PedidoPessoa(DIA).write_data_by_date(_frame(), lake, MASK)
         df = PedidoPessoa(DIA).read_data_by_date(lake, MASK)
+        df = to_pandas(df)
         df["cpf"] = "111.111.111-12"  # inválido
         entity = PedidoPessoa(DIA2)
         with pytest.raises(Exception) as error:
@@ -179,7 +183,7 @@ class TestMarkerFromAttrs:
         PedidoPessoa(DIA2).write_data_by_date(first, lake, MASK)
         again = PedidoPessoa(DIA2).read_data_by_date(lake, MASK)
         assert list(again["cpf"]) == list(first["cpf"])  # MSK-04/05: o token não muda
-        assert list(again["email"].fillna("-")) == list(first["email"].fillna("-"))
+        assert list(again["email"].fill_null("-")) == list(first["email"].fill_null("-"))
 
 
 # ---------------------------------------------------------------------------
@@ -191,23 +195,23 @@ class TestForgedParquet:
         _forge(lake, entity, _frame(), {"cpf": "hmac", "email": "partial", "saude": "redact"},
                key_id=M.key_id(KEY.encode()))
         df = entity.read_data_by_date(lake, MASK)
-        _assert_no_open(df.to_string())
+        _assert_no_open(dump(df))
         assert set(df["cpf"]) == {M.hmac_token(CPF_ABERTO, KEY.encode(), Category.IDENTIFIER)}
-        assert df.loc[0, "email"] == "t***@exemplo.invalid" and set(df["saude"]) == {M.REDACTED}
+        assert df[0, "email"] == "t***@exemplo.invalid" and set(df["saude"]) == {M.REDACTED}
 
     def test_forged_marker_on_raw_csv_source_is_ignored(self, lake):
         raw = PessoaRaw(DIA)
         raw.write_data_by_date(_frame(), lake, MASK)
         df = raw.read_data_by_date(lake, MASK)
-        tampered = df.assign(cpf=CPF_ABERTO)
-        tampered.attrs[M.MASKED_ATTR] = {"cpf": "hmac"}
-        _assert_no_open(apply_masks(tampered, PessoaRaw, MASK).to_string())
+        tampered = put(df, cpf=CPF_ABERTO)
+        tampered = with_attrs(tampered, {M.MASKED_ATTR: {"cpf": "hmac"}})
+        _assert_no_open(dump(apply_masks(tampered, PessoaRaw, MASK)))
 
     def test_partial_and_redact_are_reapplied(self, lake):
         entity = PedidoPessoa(DIA)
         _forge(lake, entity, _frame(), {"email": "partial", "saude": "redact"})
         df = entity.read_data_by_date(lake, MASK)
-        assert EMAIL_ABERTO not in df.to_string() and SAUDE_ABERTA not in df.to_string()
+        assert EMAIL_ABERTO not in dump(df) and SAUDE_ABERTA not in dump(df)
 
 
 # ---------------------------------------------------------------------------
@@ -217,18 +221,18 @@ class TestTokenFormat:
     def test_unsalted_sha256_from_source_is_masked(self, lake):
         sha = hashlib.sha256(CPF_ABERTO.encode()).hexdigest()
         raw = PessoaRaw(DIA)
-        raw.write_data_by_date(_frame().assign(cpf=sha), lake, MASK)
+        raw.write_data_by_date(put(_frame(), cpf=sha), lake, MASK)
         df = raw.read_data_by_date(lake, MASK)
-        assert sha not in df.to_string()
+        assert sha not in dump(df)
         assert set(df["cpf"]) == {M.hmac_token(sha, KEY.encode(), Category.IDENTIFIER)}
 
     def test_forged_token_shape_without_valid_check_is_masked(self, lake):
         sha = hashlib.sha256(CPF_ABERTO.encode()).hexdigest()
         fake = "h1:" + sha + "0" * 16
         entity = PedidoPessoa(DIA)
-        _forge(lake, entity, _frame().assign(cpf=fake), {"cpf": "hmac"}, key_id=M.key_id(KEY.encode()))
+        _forge(lake, entity, put(_frame(), cpf=fake), {"cpf": "hmac"}, key_id=M.key_id(KEY.encode()))
         df = entity.read_data_by_date(lake, MASK)
-        assert sha not in df.to_string()
+        assert sha not in dump(df)
         assert all(M.is_token(v, KEY.encode()) for v in df["cpf"])
 
     def test_token_is_prefixed_verifiable_and_deterministic(self):
@@ -243,12 +247,12 @@ class TestTokenFormat:
     def test_legacy_token_is_remasked_with_warning(self, lake):
         legacy = hmac.new(KEY.encode(), M.normalize_value(CPF_ABERTO, Category.IDENTIFIER).encode(), hashlib.sha256).hexdigest()
         entity = PedidoPessoa(DIA)
-        _forge(lake, entity, _frame().assign(cpf=legacy), {"cpf": "hmac", "email": "partial", "saude": "redact"},
+        _forge(lake, entity, put(_frame(), cpf=legacy), {"cpf": "hmac", "email": "partial", "saude": "redact"},
                key_id=M.key_id(KEY.encode()))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             df = entity.read_data_by_date(lake, MASK)
-        assert legacy not in df.to_string() and all(M.is_token(v, KEY.encode()) for v in df["cpf"])
+        assert legacy not in dump(df) and all(M.is_token(v, KEY.encode()) for v in df["cpf"])
         assert any(issubclass(w.category, MaskKeyRotation) for w in caught)
 
     def test_rotated_key_tokens_are_remasked_not_trusted(self):
@@ -258,7 +262,7 @@ class TestTokenFormat:
             out = apply_masks(old, PedidoPessoa, MaskKey(OTHER_KEY, origin="chave nova"))
         assert any(issubclass(w.category, MaskKeyRotation) for w in caught)
         assert all(M.is_token(v, OTHER_KEY.encode()) for v in out["cpf"])
-        assert out.attrs[M.KEY_ATTR] == M.key_id(OTHER_KEY.encode())
+        assert frame_attrs(out)[M.KEY_ATTR] == M.key_id(OTHER_KEY.encode())
 
     def test_partial_mask_is_idempotent(self):
         for value in ("123.456.789-01", "diana@empresa.com.br", "12.345.678/0001-95", "(11) 98765-4321",
@@ -267,6 +271,6 @@ class TestTokenFormat:
             assert M.partial_mask(once) == once, value
 
     def test_redacted_value_is_accepted_for_any_mask(self):
-        frame = _frame().assign(cpf=M.REDACTED, email=M.REDACTED)
+        frame = put(_frame(), cpf=M.REDACTED, email=M.REDACTED)
         out = apply_masks(frame, PedidoPessoa, MASK)
         assert set(out["cpf"]) == {M.REDACTED} and set(out["email"]) == {M.REDACTED}

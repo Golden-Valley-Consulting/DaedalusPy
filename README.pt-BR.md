@@ -83,7 +83,7 @@ exemplo completo, com 7 steps e dado pessoal mascarado, está em [`examples/vend
 | `create-lib`, `create-domain`, `create-data`, `create-pipeline`, `create-step` | `build`, `backfill` | `governance export` |
 | `check` | `ls`, `lineage`, `freshness`, `docs` | `privacy ropa`, `privacy subject` |
 | `seed`, `run`, `show`, `path` | `doctor`, `upgrade` | `retention` |
-| `test` | `create-service`, `build-wheel`, `install-library` | `audit lake` |
+| `test` | `create-service`, `build-wheel`, `install-library` | `audit cloud`, `audit lake` |
 
 O `daedaluspy --help` mostra os mesmos grupos, e a [referência do CLI](docs/cli.md) traz todas as opções.
 Todo comando aceita `--json`. Códigos de saída: `0` ok, `1` falha, `2` uso, `3` contrato ou política

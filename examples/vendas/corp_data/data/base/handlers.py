@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/handlers.py v2.2.0 sha256:ca7c46b9d997cd90
+# daedaluspy-template: data/base/handlers.py v2.2.0 sha256:a97f586d7fd0c539
 """
 Handlers de arquivo: bytes <-> DataFrame (CSV, JSON, Parquet, Excel, ZIP, XML, PDF). A ``HandlerFactory`` fica
 em ``entity.py``.
@@ -7,20 +7,21 @@ em ``entity.py``.
 from __future__ import annotations
 
 import json
+import re
 from abc import ABC, abstractmethod
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
-from typing import Any, ClassVar, Dict, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Sequence
 
-import pandas as pd
+import polars as pl
 
 from ...governance.masks import (
     attrs_from_parquet,
     parquet_metadata,
 )
+from ...tools.frames import is_frame, is_null, to_pandas, to_polars, with_attrs
 from ...tools.logger.redact import verbose_log, verbose_text
-from .columns import (
-    _is_null,
-)
+from .storage import StorageError, StorageProvider
 
 
 class FileExtensionHandler(ABC):
@@ -39,8 +40,13 @@ class FileExtensionHandler(ABC):
     def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None: ...
 
 
+# o que é nulo num CSV: vazio e as marcas que o pandas também lê como nulo
+CSV_NULLS = ["", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A",
+             "NA", "NULL", "NaN", "None", "n/a", "nan", "null"]
+
+
 class CSVHandler(FileExtensionHandler):
-    """CSV. Colunas ``str`` do contrato são lidas como texto (CPF mantém o zero à esquerda)."""
+    """CSV. As colunas do contrato são lidas como texto (CPF mantém o zero à esquerda) e a entidade converte cada uma."""
 
     tabular = True
 
@@ -48,12 +54,26 @@ class CSVHandler(FileExtensionHandler):
     def extension(self) -> str:
         return "csv"
 
-    def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
-        text_columns = {name: str for name, dtype in (dtypes or {}).items() if dtype is str}
-        return pd.read_csv(buffer, dtype=text_columns or None)
+    def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
+        try:
+            header = pl.read_csv(buffer, n_rows=0, infer_schema=False).columns
+            buffer.seek(0)
+            texts = {name: pl.String for name in header if (dtypes or {}).get(name) is not None}
+            return pl.read_csv(buffer, schema_overrides=texts, null_values=CSV_NULLS, infer_schema_length=None)
+        except pl.exceptions.PolarsError as exc:  # a mensagem do Polars pode repetir a linha do arquivo
+            verbose_log.debug("%s ao ler CSV: %s", type(exc).__name__, verbose_text(str(exc)))
+            raise ValueError(
+                f"CSV inválido ({type(exc).__name__}): arquivo vazio, linha com campos a mais ou texto fora do UTF-8; o "
+                "conteúdo não é mostrado (rode com --verbose para ver o texto no terminal)."
+            ) from None
 
-    def write_data(self, data: pd.DataFrame, buffer: BytesIO, schema: Any = None) -> None:
-        buffer.write(data.to_csv(index=False).encode("utf-8"))
+    def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None:
+        to_polars(data).write_csv(buffer, datetime_format="%Y-%m-%d %H:%M:%S%.f")
+
+
+def _json_value(value: Any) -> Any:
+    """Data em ISO 8601 e decimal como número."""
+    return value.isoformat() if hasattr(value, "isoformat") else float(value) if hasattr(value, "quantize") else str(value)
 
 
 class JSONHandler(FileExtensionHandler):
@@ -67,8 +87,9 @@ class JSONHandler(FileExtensionHandler):
         return json.loads(buffer.getvalue().decode("utf-8"))
 
     def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None:
-        if isinstance(data, pd.DataFrame):
-            buffer.write(data.to_json(orient="records", force_ascii=False, date_format="iso").encode("utf-8"))
+        if is_frame(data):
+            rows = to_polars(data).to_dicts()
+            buffer.write(json.dumps(rows, ensure_ascii=False, separators=(",", ":"), default=_json_value).encode("utf-8"))
             return
         buffer.write(json.dumps(data, ensure_ascii=False, indent=2, default=str).encode("utf-8"))
 
@@ -117,65 +138,145 @@ class ParquetHandler(FileExtensionHandler):
     def extension(self) -> str:
         return "parquet"
 
-    def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
+    def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
         import pyarrow.parquet as pq
 
         table = pq.read_table(buffer)
-        df = table.to_pandas()
-        df.attrs = attrs_from_parquet(table.schema.metadata)
-        return df
+        return with_attrs(pl.from_arrow(table), attrs_from_parquet(table.schema.metadata))  # type: ignore[no-any-return]
 
-    def write_data(self, data: pd.DataFrame, buffer: BytesIO, schema: Any = None) -> None:
+    def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None:
         import pyarrow.parquet as pq
 
-        table = _to_arrow(data, schema)
+        table = _to_arrow(to_polars(data), schema)
         metadata = dict(table.schema.metadata or {})
         metadata.update(parquet_metadata(data))
         pq.write_table(table.replace_schema_metadata(metadata), buffer)
 
 
-def _to_arrow(data: pd.DataFrame, schema: Any) -> Any:
+def _to_arrow(data: pl.DataFrame, schema: Any) -> Any:
     """O DataFrame em Arrow com os tipos do contrato (``schema``: coluna → tipo)."""
     import pyarrow as pa
 
-    frame = data.copy()
-    frame.columns = [str(c) for c in frame.columns]
-    try:
-        table = pa.Table.from_pandas(frame, preserve_index=False)
-    except (pa.ArrowException, TypeError, ValueError) as exc:  # "Could not convert '<valor>'..."
-        raise _arrow_failure(frame, None, exc) from None
-    for name, arrow_type in (schema or {}).items():
-        if name in table.column_names:
-            index = table.column_names.index(name)
-            try:
-                converted = table.column(name).cast(arrow_type)
-            except (pa.ArrowException, TypeError, ValueError) as exc:  # "Failed to parse string: '<valor>'"
-                raise _arrow_failure(frame, (name, str(arrow_type)), exc) from None
-            table = table.set_column(index, pa.field(name, arrow_type), converted)
-    return table
+    columns, fields = [], []
+    for values in data.get_columns():
+        wanted = (schema or {}).get(values.name)
+        try:
+            if values.dtype == pl.Object:
+                found = pa.array(values.to_list())
+            else:
+                found = values.to_arrow()
+            if wanted is None and found.type == pa.large_string():
+                wanted = pa.string()
+            if wanted is not None and found.type != wanted:
+                found = found.cast(wanted)
+        except (pa.ArrowException, TypeError, ValueError) as exc:  # "Failed to parse string: '<valor>'"
+            raise _arrow_failure(values, "um tipo só" if wanted is None else str(wanted), exc) from None
+        columns.append(found)
+        fields.append(pa.field(values.name, found.type))
+    return pa.Table.from_arrays(columns, schema=pa.schema(fields))
 
 
-def _arrow_failure(frame: pd.DataFrame, cast: Optional[Tuple[str, str]], exc: BaseException) -> ValueError:
+def _arrow_failure(values: pl.Series, expected: str, exc: BaseException) -> ValueError:
     """Erro do pyarrow ao montar o Parquet, sem o valor (AUD-44)."""
-    if cast is not None:
-        columns, expected = [cast[0]], cast[1]
-    else:
-        columns, expected = [], "um tipo só"
-        for name in frame.columns:
-            kinds = {type(value).__name__ for value in frame[name] if not _is_null(value)}
-            if len(kinds) > 1:
-                columns.append(str(name))
     verbose_log.debug("%s ao gravar Parquet: %s", type(exc).__name__, verbose_text(str(exc)))
-    found = "; ".join(
-        f"'{name}' tem {', '.join(sorted({type(v).__name__ for v in frame[name] if not _is_null(v)})) or '?'}"
-        for name in columns if name in frame.columns
-    )
-    where = f" ({found})" if found else ""
+    kinds = sorted({type(value).__name__ for value in values.to_list() if not is_null(value)})
+    where = f" ('{values.name}' tem {', '.join(kinds) or '?'})"
     return ValueError(
         f"Parquet: {type(exc).__name__} ao converter para {expected}{where}; o valor não é mostrado "
         "(rode com --verbose para ver o texto no terminal). Declare a coluna no contrato com o tipo certo ou "
         "converta no step."
     )
+
+
+class ParquetParts:
+    """
+    A partição que o Spark gravou em partes: cada nó grava a sua em ``<arquivo sem .parquet>/<instante>/``.
+
+    ``_partes.json``, na mesma pasta, diz quais partes valem. Ele é gravado depois delas, de uma vez: quem lê vê a
+    gravação anterior ou a nova, nunca a mistura. Enquanto ele existe, vale no lugar do arquivo único.
+    """
+
+    MANIFEST: ClassVar[str] = "_partes.json"
+    _ABANDONED_AFTER: ClassVar[timedelta] = timedelta(days=1)
+    _PART: ClassVar[re.Pattern[str]] = re.compile(r"/\d{8}T\d{12}Z/part-[^/]+\.parquet$")
+
+    def __init__(self, provider: StorageProvider, client: Any, path: str):
+        self._provider = provider
+        self._client = client
+        self.path = path
+        self.folder = path.removesuffix(".parquet")
+        self.manifest = f"{self.folder}/{self.MANIFEST}"
+
+    @classmethod
+    def owner(cls, path: str) -> str:
+        """O arquivo da partição a que ``path`` pertence: ele mesmo, ou o que a parte (ou a lista de partes) substitui."""
+        if path.endswith(f"/{cls.MANIFEST}"):
+            return f"{path.rsplit('/', 1)[0]}.parquet"
+        return cls._PART.sub(".parquet", path)
+
+    def paths(self) -> List[str]:
+        """As partes que valem; vazio quando a partição é um arquivo único (ou não existe)."""
+        if self._PART.search(self.path) or not self._provider.exists(self.manifest, self._client):
+            return []
+        listed = json.loads(self._provider.get_data_buffer(self.manifest, self._client).getvalue().decode("utf-8"))
+        return [f"{self.folder}/{name}" for name in listed["partes"]]
+
+    def new_folder(self) -> str:
+        """A pasta de uma gravação nova."""
+        return f"{self.folder}/{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}"
+
+    def publish(self, folder: str) -> None:
+        """Passa a valer o que está em ``folder``; depois apaga as partes e o arquivo que valiam antes."""
+        before = self.paths()
+        new = [p for p in self._provider.list_paths(folder, self._client) if self._PART.search(p)]
+        if not new:
+            raise StorageError(f"O Spark não gravou nenhuma parte em {folder}. A partição ficou como estava.")
+        self._save(new)
+        for old in dict.fromkeys([*before, *self._abandoned()]):
+            self._provider.delete(old, self._client)
+        if self._provider.exists(self.path, self._client):
+            self._provider.delete(self.path, self._client)
+
+    def drop(self, folder: str) -> None:
+        """Limpa o que uma gravação que falhou deixou em ``folder``. Se não der, o que sobrou não vale para ninguém."""
+        try:
+            for path in self._provider.list_paths(folder, self._client):
+                self._provider.delete(path, self._client)
+        except StorageError as exc:
+            verbose_log.debug("não limpou %s: %s", folder, type(exc).__name__)
+
+    def discard(self) -> None:
+        """O arquivo único acabou de ser gravado: as partes deixam de valer e são apagadas."""
+        before = self.paths()
+        if before:
+            self._provider.delete(self.manifest, self._client)
+        for old in dict.fromkeys([*before, *(self._abandoned() if before else ())]):
+            self._provider.delete(old, self._client)
+
+    def _abandoned(self) -> List[str]:
+        """O que uma gravação interrompida deixou há mais de um dia; a mais nova pode ainda estar em curso."""
+        limit = f"{datetime.now(timezone.utc) - self._ABANDONED_AFTER:%Y%m%dT%H%M%S%fZ}"
+        valid = set(self.paths())
+        found = []
+        for path in self._provider.list_paths(self.folder, self._client):
+            instant = path.removeprefix(f"{self.folder}/").split("/", 1)[0]
+            if re.fullmatch(r"\d{8}T\d{12}Z", instant) and instant < limit and path not in valid:
+                found.append(path)
+        return found
+
+    def delete(self, part: str) -> None:
+        """Apaga uma parte (retenção) e a tira da lista."""
+        kept = [p for p in self.paths() if p != part]
+        if kept:
+            self._save(kept)
+        elif self._provider.exists(self.manifest, self._client):
+            self._provider.delete(self.manifest, self._client)
+        self._provider.delete(part, self._client)
+
+    def _save(self, parts: Sequence[str]) -> None:
+        names = [p.removeprefix(f"{self.folder}/") for p in parts]
+        content = json.dumps({"partes": names}, ensure_ascii=False, indent=2).encode("utf-8")
+        self._provider.save_data_buffer(BytesIO(content), self.manifest, self._client)
 
 
 class ExcelHandler(FileExtensionHandler):
@@ -187,9 +288,11 @@ class ExcelHandler(FileExtensionHandler):
     def extension(self) -> str:
         return "xlsx"
 
-    def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
-        text_columns = {name: str for name, dtype in (dtypes or {}).items() if dtype is str}
-        return pd.read_excel(buffer, dtype=text_columns or None)
+    def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
+        import pandas as pd  # o openpyxl já vem nele; planilha é pequena
 
-    def write_data(self, data: pd.DataFrame, buffer: BytesIO, schema: Any = None) -> None:
-        data.to_excel(buffer, index=False)
+        text_columns = {name: str for name, dtype in (dtypes or {}).items() if dtype is str}
+        return to_polars(pd.read_excel(buffer, dtype=text_columns or None))
+
+    def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None:
+        to_pandas(data).to_excel(buffer, index=False)

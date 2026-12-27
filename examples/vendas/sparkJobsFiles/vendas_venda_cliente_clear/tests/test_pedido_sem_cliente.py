@@ -16,7 +16,7 @@ def test_pedido_sem_cliente_passa_quando_todos_tem_cliente():
 
 def test_pedido_sem_cliente_falha_e_mostra_o_pedido():
     venda = VendaCliente.fake(rows=20, seed=1)
-    venda.loc[3, "nome_cliente"] = None
+    venda[3, "nome_cliente"] = None
     with pytest.raises(StepFailed) as falha:
         PedidoSemCliente().run(PipelineData.for_test(target=venda))
     assert isinstance(falha.value.cause, DataCheckFailed)

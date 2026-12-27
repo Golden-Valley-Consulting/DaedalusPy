@@ -13,7 +13,7 @@ from collections import Counter
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-import pandas as pd
+import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -162,7 +162,7 @@ class Fechamento(BaseEntity):
 
 
 def _rows(n):
-    return pd.DataFrame({"conta": [f"c{i:06d}" for i in range(n)], "valor": [float(i) for i in range(n)]})
+    return pl.DataFrame({"conta": [f"c{i:06d}" for i in range(n)], "valor": [float(i) for i in range(n)]})
 
 
 @pytest.mark.parametrize("layout", ["date", "sufix"])
@@ -255,7 +255,7 @@ def test_audit_and_freshness_commands_never_read_rows(example, cli_runner, monke
             raise AssertionError(f"{name} leu linhas do lake")
         return reader
 
-    for module, name in ((pd, "read_parquet"), (pd, "read_csv"), (pq, "read_table"), (pq.ParquetFile, "read"),
+    for module, name in ((pl, "read_parquet"), (pl, "read_csv"), (pq, "read_table"), (pq.ParquetFile, "read"),
                          (pq.ParquetFile, "read_row_group"), (pq.ParquetFile, "iter_batches")):
         monkeypatch.setattr(module, name, trap(name))
     real_read_bytes = Path.read_bytes

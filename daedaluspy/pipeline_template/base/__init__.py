@@ -6,7 +6,7 @@ Base do pipeline, um arquivo por tema. Mora na pasta do pipeline, separada da li
 - ``flow.py``: ``FlowBuilder``, ``RunResult`` e ``RunSummary`` (o que o seu flowbuilder.py usa).
 - ``data.py``: ``PipelineData``, as fontes lidas e o alvo em montagem.
 - ``each_file.py``: o modo arquivo a arquivo (``Source.each_file``) e o controle de arquivos.
-- ``engines.py``: motor pandas e motor Spark.
+- ``engines.py``: motores Polars (padrão), pandas e Spark.
 - ``cli.py``: a linha de comando do main.
 - ``errors.py``: os erros do pipeline.
 
@@ -37,6 +37,8 @@ from .engines import (
     FILE_COLUMN,
     MASK_METADATA_KEY,
     SPARK_FORMATS,
+    PandasEngine,
+    PolarsEngine,
     SparkEngine,
     engine_adapter,
     is_uri_engine,
@@ -89,11 +91,13 @@ __all__ = [
     "MissingDateReference",
     "OutputNameRequired",
     "OwnershipMissing",
+    "PandasEngine",
     "PipelineConfig",
     "PipelineConfigError",
     "PipelineData",
     "PipelineError",
     "PipelineFailed",
+    "PolarsEngine",
     "ProcessStep",
     "RUN_RESULTS_SCHEMA_VERSION",
     "RunResult",

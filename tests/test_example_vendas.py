@@ -15,6 +15,7 @@ import pytest
 
 from daedaluspy.lib_template.governance.masks import is_token
 from daedaluspy.project.discovery import purge_modules
+from tests.frame_helpers import put
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "vendas"
 PIPELINE = "vendas_venda_cliente_clear"
@@ -80,10 +81,10 @@ def _pedido(id_pedido, item, cliente_id, quantidade, preco, desconto, status, pr
 
 
 def seed(root: Path, day: datetime = DAY, extra_pedidos=()):
-    import pandas as pd
+    import polars as pl
 
     with lib(root) as (client, PedidoVenda, Cliente, _):
-        pedidos = pd.DataFrame([
+        pedidos = pl.DataFrame([
             _pedido(1, 1, 1, 2, "10.00", "0.00", "aberto"),
             _pedido(1, 2, 1, 1, "5.50", "0.50", "aberto", produto="caderno"),
             _pedido(2, 1, 2, 1, "30.00", "0.00", "faturado"),
@@ -93,11 +94,8 @@ def seed(root: Path, day: datetime = DAY, extra_pedidos=()):
             *extra_pedidos,
         ])
         PedidoVenda(day).write_data_by_date(pedidos, client.client, client.mask_key)
-        clientes = Cliente.fake(rows=3, seed=7)
-        clientes["id_cliente"] = [1, 2, 3]
-        clientes["nome"] = ["Ana Souza", "Bruno Lima", "Carla Dias"]
-        clientes["email"] = ["ana@example.com", "bruno@example.com", "carla@example.com"]
-        clientes["uf"] = ["SP", "BA", "RS"]
+        clientes = put(Cliente.fake(rows=3, seed=7), id_cliente=[1, 2, 3], nome=["Ana Souza", "Bruno Lima", "Carla Dias"],
+                       email=["ana@example.com", "bruno@example.com", "carla@example.com"], uf=["SP", "BA", "RS"])
         Cliente(day).write_data_by_date(clientes, client.client, client.mask_key)
         return list(clientes["cpf"])
 
@@ -128,7 +126,7 @@ def test_pipeline_runs_end_to_end(project, cli_runner, tmp_path):
     }
 
     with lib(project) as (client, _, Cliente, VendaCliente):
-        venda = VendaCliente(DAY).read_data_by_date(client.client, client.mask_key).sort_values(["id_pedido", "item"])
+        venda = VendaCliente(DAY).read_data_by_date(client.client, client.mask_key).sort(["id_pedido", "item"])
         clientes = Cliente(DAY).read_data_by_date(client.client, client.mask_key)
 
     assert list(zip(venda["id_pedido"], venda["item"], strict=True)) == [(1, 1), (1, 2), (2, 1), (4, 1)]
@@ -232,4 +230,4 @@ def test_notebook_builds_the_key_by_mask_config_and_calls_main(project, monkeypa
         assert mask_key.origin == "DATA_MASK_KEY no .env"
         assert mask_key.key_id() == client.mask_key.key_id()  # a mesma chave do lake: o dado casa
         saved = VendaCliente(DAY).read_data_by_date(client.client, mask_key)
-        assert len(saved) == 4 and saved["nome_cliente"].map(lambda v: is_token(v, MASK_KEY.encode())).all()
+        assert len(saved) == 4 and all(is_token(v, MASK_KEY.encode()) for v in saved["nome_cliente"])

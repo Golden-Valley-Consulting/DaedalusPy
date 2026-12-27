@@ -6,9 +6,13 @@ em ``POLICY_MODULES``.
 """
 import inspect
 import re
-from typing import Any, List
+from functools import partial
+from pathlib import Path
+from typing import Any, Callable, List, Optional
 
-from daedaluspy.lib_template import TEMPLATE_VERSION
+from daedaluspy.generators.render import parse_stamp, pipeline_base, stamped
+from daedaluspy.generators.upgrade import is_pristine
+from daedaluspy.lib_template import PIPELINE_BASE_FILES, TEMPLATE_VERSION
 from daedaluspy.policies.base import ERROR, WARN, Finding, Policy
 
 _SNAKE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -23,7 +27,7 @@ def _version_tuple(version: str) -> tuple:
 class TemplateStamp(Policy):
     code = "DPY001"
     severity = ERROR
-    description = "Arquivos base da lib existem, têm carimbo e estão na versão do DaedalusPy."
+    description = "Arquivos base da lib existem, têm carimbo, estão na versão do DaedalusPy e não foram editados à mão."
 
     def run(self, manifest: Any) -> List[Finding]:
         findings = []
@@ -43,7 +47,37 @@ class TemplateStamp(Policy):
                         f"{relative} na v{version}; o DaedalusPy instalado é v{TEMPLATE_VERSION}",
                         severity=WARN, lib=lib.name, fix="daedaluspy upgrade --dry-run e depois daedaluspy upgrade",
                     ))
+                if version is not None and not is_generated(relative, lib.path / relative, stamped):
+                    findings.append(self._edited(relative, lib=lib.name))
+        for pipeline in manifest.pipelines:
+            name = target_lib(pipeline)
+            for relative in PIPELINE_BASE_FILES:
+                file = pipeline.path / relative
+                if name and file.is_file() and not is_generated(relative, file, partial(pipeline_base, name)):
+                    findings.append(self._edited(f"{pipeline.name}/{relative}"))
         return findings
+
+    def _edited(self, relative: str, **where: Any) -> Finding:
+        return self.finding(
+            f"{relative} foi editado à mão: a máscara, o contrato e a gravação podem não ser mais os do DaedalusPy", **where,
+            fix="daedaluspy upgrade --dry-run --force mostra o que mudou; leve o seu código para um arquivo da empresa e "
+                "rode daedaluspy upgrade --force")
+
+
+def is_generated(relative: str, file: Path, current: Callable[[str], str]) -> bool:
+    """O arquivo base está como o DaedalusPy o gerou? Na versão instalada, igual por inteiro; nas outras, pelo hash."""
+    text = file.read_text(encoding="utf-8")
+    stamp = parse_stamp(text.split("\n", 1)[0])
+    if stamp is None:
+        return True  # sem carimbo já tem o próprio achado
+    return text == current(relative) if stamp.version == TEMPLATE_VERSION else is_pristine(relative, text, stamp)
+
+
+def target_lib(pipeline: Any) -> Optional[str]:
+    """O nome da lib do pipeline, pelo módulo da entidade alvo."""
+    target = getattr(getattr(pipeline, "config", None), "target", None)
+    entity = getattr(target, "entity", None)
+    return None if entity is None else str(entity.__module__).split(".", 1)[0]
 
 
 class EntityLoads(Policy):

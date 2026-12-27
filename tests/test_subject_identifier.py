@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import pandas as pd
+import polars as pl
 import pytest
 
 from daedaluspy.governance import subject as S
@@ -251,4 +252,4 @@ class TestIdentificadorDeOutroPais:
 
         from daedaluspy.lib_template.data.base.columns import _fake_values
         values = _fake_values(column, 5, np.random.default_rng(1), False)
-        assert all(int(v) % 2 == 0 for v in values) and not rule.failing(pd.Series(values)).any()
+        assert all(int(v) % 2 == 0 for v in values) and not rule.failing(pl.Series(values)).any()

@@ -531,7 +531,7 @@ def test_snowflake_workload_identity_needs_no_secret(snowflake_connect, monkeypa
     "env, vault, message",
     [
         ({"SNOWFLAKE_AUTHENTICATOR": "SNOWFLAKE"}, {}, "senha não é aceita"),
-        ({"SNOWFLAKE_AUTHENTICATOR": "WORKLOAD_IDENTITY", "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": "X"}, {}, "AWS, AZURE, GCP ou OIDC"),
+        ({"SNOWFLAKE_AUTHENTICATOR": "WORKLOAD_IDENTITY", "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": "X"}, {}, "AWS, AZURE ou GCP"),
         ({}, {}, "SNOWFLAKE_USER"),
         ({"SNOWFLAKE_USER": "SVC"}, {"SNOWFLAKE_PRIVATE_KEY": f"-----BEGIN PRIVATE KEY-----\n{CANARY}\n-----END PRIVATE KEY-----"}, "não é mostrado"),
     ],

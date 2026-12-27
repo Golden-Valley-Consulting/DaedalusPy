@@ -2,7 +2,7 @@
 AUD-01 no motor Spark: o marcador "já mascarado" (metadata do Parquet e metadata da
 coluna Spark) não abre dado. A leitura pela URI mascara nos executores conferindo o
 valor; a gravação de um DataFrame Spark com metadata forjada passa pelo mesmo
-``apply_masks`` do pandas e grava o token.
+``apply_masks`` do Polars e grava o token.
 """
 from __future__ import annotations
 
@@ -11,6 +11,9 @@ import json
 from datetime import date
 from decimal import Decimal
 
+import polars as pl
+
+from tests.frame_helpers import dump, put
 from tests.lib_fixtures import MASK
 from tests.test_cloud_spark import (  # noqa: F401  (fixtures do Spark local, reaproveitadas)
     DAY,
@@ -29,17 +32,12 @@ pytestmark = pytestmark  # mesmas condições do Spark local (pyspark e Java)
 
 def _forged_clear(lib, client, names):  # noqa: F811
     """Grava, sem a lib, a partição clear de VendaCliente com nome aberto e o marcador forjado."""
-    import pandas as pd
-    import pyarrow as pa
     import pyarrow.parquet as pq
     from corp_data.governance.masks import PARQUET_KEY_ID_METADATA_KEY, PARQUET_METADATA_KEY
 
     entity = lib.VendaCliente(DAY)
-    frame = entity.fake(rows=len(names), seed=3)
-    frame["nome_cliente"] = names
-    frame["desconto"] = 0
-    frame["valor_liquido"] = frame["valor_bruto"]
-    table = pa.Table.from_pandas(pd.DataFrame(frame), preserve_index=False)
+    frame = put(entity.fake(rows=len(names), seed=3), nome_cliente=names, desconto=Decimal("0.00"))
+    table = put(frame, valor_liquido=frame["valor_bruto"].to_list()).to_arrow()
     metadata = dict(table.schema.metadata or {})
     metadata[PARQUET_METADATA_KEY] = json.dumps({"nome_cliente": "hmac"}).encode()
     metadata[PARQUET_KEY_ID_METADATA_KEY] = lib.mask.key_id().encode()
@@ -69,26 +67,23 @@ def test_spark_write_with_forged_column_metadata_is_masked(lib, lake):  # noqa: 
     client = seed(lib, lake)
     engine = SparkEngine(lib.spark)
     entity = lib.VendaCliente(DAY)
-    frame = entity.fake(rows=3, seed=5)
-    frame["desconto"] = Decimal("0.00")
-    frame["valor_liquido"] = frame["valor_bruto"]
-    spark_df = engine.from_pandas(frame, entity)
+    frame = put(entity.fake(rows=3, seed=5), desconto=Decimal("0.00"))
+    spark_df = engine.from_polars(put(frame, valor_liquido=frame["valor_bruto"].to_list()), entity)
     opened = spark_df.withColumn(
         "nome_cliente", F.lit(NAMES[1]).alias("nome_cliente", metadata={MASK_METADATA_KEY: "hmac"}),
     )
     assert opened.schema["nome_cliente"].metadata[MASK_METADATA_KEY] == "hmac"  # o marcador mente
-    pandas_frame = engine.to_pandas(opened)
-    entity.write_data_by_date(pandas_frame, client, lib.mask)
+    entity.write_data_by_date(engine.to_polars(opened), client, lib.mask)
     stored = pq.read_table(io.BytesIO(client.read_bytes(entity.path_by_date()))).column("nome_cliente").to_pylist()
     assert NAMES[1] not in stored and set(stored) == {_token(NAMES[1])}
 
 
 def test_spark_read_hides_undeclared_column_and_keeps_arquivo(lib, lake):  # noqa: F811
     """AUD-20 no Spark: coluna fora do contrato sai ***; o _arquivo que a lib acrescenta fica."""
-    import pandas as pd
-    import pyarrow as pa
+    import polars as pl
     import pyarrow.parquet as pq
     from corp_data.data.clear.item_nota_fiscal import ItemNotaFiscal
+    from corp_data.tools.frames import frame_attrs
     from vendas_venda_cliente_clear.base import MASK_METADATA_KEY, Source, SparkEngine
 
     from tests.governance_helpers import cpf
@@ -96,18 +91,18 @@ def test_spark_read_hides_undeclared_column_and_keeps_arquivo(lib, lake):  # noq
     canary_cpf, canary_name = cpf("161803398", formatted=True), "Canarina Spark-Extra"
     client = seed(lib, lake)
     raw = lib.Cliente(DAY)
-    frame = pd.read_csv(io.BytesIO(client.read_bytes(raw.path_by_date())), dtype=str)
-    frame["observacao"] = [canary_cpf, canary_name, None]
-    client.write_bytes(raw.path_by_date(), frame.to_csv(index=False).encode("utf-8"))
+    frame = pl.read_csv(io.BytesIO(client.read_bytes(raw.path_by_date())), infer_schema=False)
+    frame = put(frame, observacao=[canary_cpf, canary_name, None])
+    client.write_bytes(raw.path_by_date(), frame.write_csv().encode("utf-8"))
     engine = SparkEngine(lib.spark)
     read = engine.read_source(Source(lib.Cliente), date(2026, 12, 18), client, lib.mask)
     values = [row["observacao"] for row in read.select("observacao").collect()]
     assert sorted(values, key=str) == sorted(["***", "***", None], key=str)
     assert read.schema["observacao"].metadata[MASK_METADATA_KEY] == "redact"
-    assert engine.to_pandas(read).attrs["daedalus_masked"]["observacao"] == "redact"
+    assert frame_attrs(engine.to_polars(read))["daedalus_masked"]["observacao"] == "redact"
 
     item = ItemNotaFiscal(DAY).fake(rows=1, seed=2)
-    table = pa.Table.from_pandas(item.assign(documento=canary_cpf), preserve_index=False)
+    table = put(item, documento=canary_cpf).to_arrow()
     buffer = io.BytesIO()
     pq.write_table(table, buffer)  # gravado fora da lib, com uma coluna a mais
     from datetime import datetime, timezone
@@ -118,6 +113,12 @@ def test_spark_read_hides_undeclared_column_and_keeps_arquivo(lib, lake):  # noq
     assert files["documento"].tolist() == ["***"] and files["_arquivo"].tolist() == [output]
     for text in (read.toPandas().to_string(), files.to_string()):
         assert canary_cpf not in text and canary_name not in text
+
+
+def _on_disk(client, entity):
+    """A partição como está gravada, sem passar pela lib: um arquivo ou as partes do Spark."""
+    path = entity.path_by_date()
+    return pl.concat([pl.read_parquet(io.BytesIO(client.read_bytes(p))) for p in entity.part_paths(path, client) or [path]])
 
 
 def _config(name, engine_name, spark, source, target):
@@ -186,7 +187,7 @@ def test_spark_arquivo_is_the_output_name_like_pandas(lib, lake, tmp_path, monke
     import re
     from datetime import datetime, timezone
 
-    import pandas as pd
+    import polars as pl
 
     from daedaluspy.lib_template.data.base import LocalContainer
     from daedaluspy.pipeline_template.base import FlowBuilder
@@ -201,19 +202,18 @@ def test_spark_arquivo_is_the_output_name_like_pandas(lib, lake, tmp_path, monke
              "g": f"recibo%20{canary_fmt}.csv", "h": "Recibo Maria Ficticia [assinado] {v2}.csv"}
     client = LocalContainer(tmp_path / "notas", "datalake")
     for chave, name in names.items():
-        NotaFiscalCsv(DAY).write_data_by_file(pd.DataFrame({"chave": [chave], "valor": [1.5]}), name, client, MASK)
+        NotaFiscalCsv(DAY).write_data_by_file(pl.DataFrame({"chave": [chave], "valor": [1.5]}), name, client, MASK)
     pandas_flow, entity = _arquivo_flow("pandas", client, lib.spark)
     pandas_flow.run(DAY.date())
-    path = entity(DAY).path_by_date()
-    by_pandas = pd.read_parquet(io.BytesIO(client.read_bytes(path)))
+    by_pandas = _on_disk(client, entity(DAY))
     pandas_names = dict(zip(by_pandas["chave"], by_pandas["_arquivo"], strict=True))
     assert len(set(pandas_names.values())) == len(names)
     assert all(re.fullmatch(r"recibo_arquivo_20261218T1015001234\d\dZ\.parquet", v) for v in pandas_names.values())
     spark_flow, _ = _arquivo_flow("spark", client, lib.spark)
     spark_flow.run(DAY.date())  # o mesmo pipeline: os nomes vêm do controle
-    by_spark = pd.read_parquet(io.BytesIO(client.read_bytes(path)))
+    by_spark = _on_disk(client, entity(DAY))
     assert dict(zip(by_spark["chave"], by_spark["_arquivo"], strict=True)) == pandas_names
-    text = by_spark.to_string() + by_pandas.to_string()
+    text = dump(by_spark) + dump(by_pandas)
     assert canary not in text and canary_fmt not in text and "fulano@" not in text and "Ficticia" not in text
 
 
@@ -221,7 +221,7 @@ def test_spark_each_file_names_the_output(lib, lake, tmp_path):  # noqa: F811
     """O arquivo a arquivo no Spark grava <filename>_<timestamp>.parquet, como no pandas."""
     import re
 
-    import pandas as pd
+    import polars as pl
 
     from daedaluspy.lib_template.data.base import DataLayerOptions, HandlerFactory, LocalContainer
     from daedaluspy.pipeline_template.base import FlowBuilder, Source, Target
@@ -239,7 +239,7 @@ def test_spark_each_file_names_the_output(lib, lake, tmp_path):  # noqa: F811
 
     client = LocalContainer(tmp_path / "notas", "datalake")
     for chave, name in {"a": "Recibo Maria Ficticia [assinado].csv", "b": "nf2.csv"}.items():
-        NotaFiscalCsv(DAY).write_data_by_file(pd.DataFrame({"chave": [chave], "valor": [1.5]}), name, client, MASK)
+        NotaFiscalCsv(DAY).write_data_by_file(pl.DataFrame({"chave": [chave], "valor": [1.5]}), name, client, MASK)
     config = _config("fiscal_nota_clear", "spark", lib.spark, Source.each_file(NotaFiscalCsv, client=client),
                      Target(NotaClear, client=client))
     flow = FlowBuilder(config, steps=[_copia()(config.notas)], stop_on_file_error=True, reprocess_changed_files=True)
@@ -301,7 +301,7 @@ def _nota_clear():
 
 def test_spark_truncated_parquet_with_person_name_fails_without_the_name(lib, lake, tmp_path):  # noqa: F811
     """O repro do auditor (test_spark_r5d): o Py4JJavaError traz file:/.../Laudo <nome>.parquet."""
-    import pandas as pd
+    import polars as pl
     import pytest
 
     from daedaluspy.lib_template.data.base import LocalContainer
@@ -310,7 +310,7 @@ def test_spark_truncated_parquet_with_person_name_fails_without_the_name(lib, la
     NotaParquet = _nota_parquet()
     client = LocalContainer(tmp_path / "laudos", "datalake")
     entity = NotaParquet(DAY)
-    entity.write_data_by_file(pd.DataFrame({"chave": ["a"], "valor": [1.5]}), "laudo_001.parquet", client, MASK)
+    entity.write_data_by_file(pl.DataFrame({"chave": ["a"], "valor": [1.5]}), "laudo_001.parquet", client, MASK)
     bad = f"Laudo {_PERSON}.parquet"
     client.write_bytes(entity.path_by_file(bad), b"PAR1" + b"\x00" * 64)  # truncado: sem rodapé
     flow = _spark_flow(Source(NotaParquet, client=client), _nota_clear(), client, lib.spark, tmp_path / "run_results")
@@ -325,7 +325,7 @@ def test_spark_truncated_parquet_with_person_name_fails_without_the_name(lib, la
 
 def test_spark_reads_file_names_with_glob_characters(lib, lake, tmp_path):  # noqa: F811
     """AUD-55: o Spark lia "[ ]" como padrão de busca do Hadoop (PATH_NOT_FOUND); a URI vai escapada."""
-    import pandas as pd
+    import polars as pl
 
     from daedaluspy.lib_template.data.base import LocalContainer
     from daedaluspy.pipeline_template.base import Source
@@ -335,13 +335,13 @@ def test_spark_reads_file_names_with_glob_characters(lib, lake, tmp_path):  # no
     names = {"a": f"Contrato [assinado] {_PERSON}.csv", "b": "anexo {v2} 1*2?.csv", "c": "nota_001.csv",
              "d": "nota_002.csv"}
     for chave, name in names.items():
-        NotaFiscalCsv(DAY).write_data_by_file(pd.DataFrame({"chave": [chave], "valor": [1.5]}), name, client, MASK)
+        NotaFiscalCsv(DAY).write_data_by_file(pl.DataFrame({"chave": [chave], "valor": [1.5]}), name, client, MASK)
     entity = NotaFiscalCsv(DAY)  # o multiLine continua: chave com quebra de linha entre aspas
     client.write_bytes(entity.path_by_file(names["d"]), b'chave,valor\n"d\nquebrada",1.5\n')
     flow = _spark_flow(Source(NotaFiscalCsv, client=client), _nota_clear(), client, lib.spark, tmp_path / "run_results")
     result = flow.run(DAY.date())
     assert result.rows_written == len(names)
-    saved = pd.read_parquet(io.BytesIO(client.read_bytes(_nota_clear()(DAY).path_by_date())))
+    saved = _on_disk(client, _nota_clear()(DAY))
     assert sorted(saved["chave"]) == sorted(["a", "b", "c", "d\nquebrada"])
     assert "Ficticia" not in (tmp_path / "run_results" / "run_results.json").read_text(encoding="utf-8")
 

@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/save_by.py v2.2.0 sha256:c8bd38eba2ee2c56
+# daedaluspy-template: data/base/save_by.py v2.2.0 sha256:e16dc3b8cde16c92
 """Layout de gravação da entidade (``save_by``): a pasta e o nome do arquivo, ou a parte da tabela."""
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ __all__ = [
 ]
 
 
-_SNAKE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
+_SNAKE = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*\Z")
 
 
 def _snake_name(class_name: str) -> str:

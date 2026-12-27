@@ -13,7 +13,7 @@ from daedaluspy.lib_template import TEMPLATE_VERSION
 from daedaluspy.project.discovery import find_libs, find_pipelines
 
 MIN_PYTHON = (3, 10)
-REQUIRED = ("pandas", "pyarrow")
+REQUIRED = ("polars", "pandas", "pyarrow")
 OPTIONAL = {
     "pyspark": "engine Spark",
     "azure-storage-blob": "lake no Azure",

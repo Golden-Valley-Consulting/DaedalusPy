@@ -10,7 +10,7 @@ Se você está começando, siga antes os [Primeiros passos](getting_started.md).
 | [`create-data`](#create-data) | [`ls`](#ls) | [`privacy subject`](#privacy-subject) |
 | [`create-pipeline`](#create-pipeline) | [`lineage`](#lineage) | [`retention`](#retention) |
 | [`create-step`](#create-step) | [`freshness`](#freshness) | [`audit lake`](#audit-lake) |
-| [`check`](#check) | [`docs`](#docs) | |
+| [`check`](#check) | [`docs`](#docs) | [`audit cloud`](#audit-cloud) |
 | [`seed`](#seed) | [`doctor`](#doctor) | |
 | [`run`](#run) | [`create-service`](#create-service) | |
 | [`show`](#show) | [`build-wheel`](#build-wheel) | |
@@ -23,7 +23,7 @@ Se você está começando, siga antes os [Primeiros passos](getting_started.md).
   diff e não grava.
 - **`--json`** (ou `--format json`) põe só o JSON no stdout, com `schema_version`, `command`,
   `daedaluspy_version`, `invocation_id`, `generated_at`, `ok`, `exit_code`, `message`, `result`,
-  `errors[]` e `warnings[]`. `data` é um apelido de `result` e será removido na 2.2.
+  `errors[]` e `warnings[]`. `data` é um apelido de `result` e vai sair numa versão futura.
 - **`-q`** mostra só os erros. O código de saída não muda.
 - **`--verbose`** (ou `DAEDALUSPY_DEBUG=1`) mostra o traceback de erro inesperado e o texto da exceção
   de um step.
@@ -291,6 +291,13 @@ Diz onde um titular aparece. O identificador entra só pelo stdin. Veja
 Mostra o que passou do prazo de guarda. Só apaga ou anonimiza com `--apply`. Veja
 [Retenção](personal_data.md#retenção).
 
+### `audit cloud`
+
+`audit cloud [--select ...] [--prefix <pasta>] [--max-files <n>] [--date <data>] [--metadata-only] [--publish]`
+
+Confere a nuvem inteira contra o código e diz, por entidade, se está conforme. Veja
+[Auditar a nuvem](governance.md#auditar-a-nuvem).
+
 ### `audit lake`
 
 `audit lake [--prefix <pasta>] [--max-files <n>] [--date <data>]`
@@ -302,7 +309,7 @@ Compara o lake com o código, só por metadado, e não grava nada nele. Veja
 
 `--select` (`-s`) e `--exclude` aceitam vários valores e valem em `ls`,
 `lineage`, `run`, `build`, `backfill`, `test`, `freshness`, `check`, `privacy ropa`,
-`privacy subject`, `retention`, `audit lake` e `governance export`.
+`privacy subject`, `retention`, `audit cloud`, `audit lake` e `governance export`.
 
 | Forma | Seleciona |
 | --- | --- |
@@ -329,6 +336,7 @@ vazia sai com 2.
 | `pipelines/<nome>/run_results.json` | o próprio pipeline | Steps, linhas e arquivos de uma execução. |
 | `pipelines/<nome>/history/*.json` | `run`, `build`, `backfill` | Uma cópia de cada execução do pipeline (`<início>_<data>_<invocação>.json`), para o painel e o `gov_run` terem o histórico. Guarda as 500 mais recentes por pipeline. |
 | `freshness.json` | `freshness` | Status, partição e idade de cada entidade. |
+| `audit_cloud.json` | `audit cloud` | O veredito de cada entidade e os achados. Nunca um valor. |
 | `audit_lake.json` | `audit lake` | Achados da auditoria, só com metadado. |
 | `retention.json` | `retention` | O plano de retenção e o que foi feito. |
 | `ropa/` | `privacy ropa` | O registro das operações, em HTML, Parquet e JSON. |

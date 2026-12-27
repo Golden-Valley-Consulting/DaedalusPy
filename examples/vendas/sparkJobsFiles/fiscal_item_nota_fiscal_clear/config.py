@@ -22,7 +22,7 @@ class ItemNotaFiscalConfig(PipelineConfig):
         super().__init__(
             name="fiscal_item_nota_fiscal_clear",
             tags=("fiscal", "clear"),
-            engine=Engine.PANDAS,
+            engine=Engine.POLARS,
             logger=logger,
             success_message="Success: Processamento de ItemNotaFiscal no fiscal.",
             error_message="Error: Processamento de ItemNotaFiscal no fiscal.",

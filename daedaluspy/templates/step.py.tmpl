@@ -3,6 +3,6 @@
 class ${step}(ProcessStep):
     """${description}"""
 ${init_block}
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> ${frame}:
         # Faça uma coisa só e devolva o alvo atualizado.
         return ${return_expr}

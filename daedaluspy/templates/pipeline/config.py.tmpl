@@ -21,7 +21,7 @@ ${client_docs}
         super().__init__(
             name="${name}",
             tags=(${tags}),
-            engine=Engine.PANDAS,
+            engine=Engine.POLARS,
             logger=logger,
             success_message="Success: Processamento de ${target_class} no ${system}.",
             error_message="Error: Processamento de ${target_class} no ${system}.",
