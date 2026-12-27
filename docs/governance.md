@@ -239,13 +239,70 @@ daedaluspy audit lake --prefix clear/venda_cliente
 
 O custo de leitura em cada nuvem está em [Contrato de storage](storage_contract.md#auditoria-do-lake-na-nuvem).
 
+## Nota de qualidade
+
+```bash
+daedaluspy governance quality
+```
+
+Dá uma nota de 0 a 100 a cada entidade, com as regras que já rodaram no `run`, no `build` e no `test`. Não lê o lake.
+
+1. Cada regra vale a parte das linhas que passaram: 100 linhas com 5 falhas valem 95.
+2. A nota da dimensão é a média das regras dela.
+3. A nota da entidade é a média das dimensões que têm regra.
+
+| Dimensão | De onde vem |
+| --- | --- |
+| Completude | `not_null`, chave preenchida, coluna ausente, `min_rows` |
+| Unicidade | `unique` e a chave primária |
+| Validade | Tipo, faixa, lista de valores, formato, CPF e e-mail |
+| Consistência | Os métodos `@check` da entidade |
+| Atualidade | O último `daedaluspy freshness`: em dia 100, aviso 50, atrasado 0 |
+
+Dimensão sem regra não entra na conta. Regra obrigatória que falha **reprova** a entidade, com qualquer nota. Com `--min 95`, o
+comando sai com 3 se alguma entidade ficar abaixo, reprovada ou sem medição.
+
+## Relatório do comitê
+
+```bash
+daedaluspy governance report
+```
+
+Gera uma página em `.daedaluspy/committee/` para a reunião: o que precisa de decisão, a situação de cada domínio e a nota de cada
+entidade. Junta o `check`, a nota de qualidade, o último `audit lake`, os incidentes e os relatórios de impacto.
+
+Para mostrar a evolução, exporte a cada reunião e passe a pasta em `--history`:
+
+```bash
+daedaluspy governance export --to ./gov
+daedaluspy governance report --history ./gov
+```
+
+A comparação usa o último export anterior à data do relatório. Para o PDF, abra a página no navegador e imprima.
+
+## Contrato no padrão ODCS
+
+```bash
+daedaluspy governance contract
+```
+
+Escreve o contrato de cada entidade em `contracts/<lib>/<camada>/<entidade>.odcs.yaml`, no
+[Open Data Contract Standard](https://bitol-io.github.io/open-data-contract-standard/) 3.1.0. Outras ferramentas de catálogo e
+qualidade leem esse formato. Ele leva colunas, tipos, chaves, referências, regras, dono, prazo de guarda e a marca de dado pessoal.
+
+O código continua sendo a fonte: não edite o YAML. Versione a pasta e ponha `daedaluspy governance contract --check` no CI. Ele sai
+com 3 se o contrato ficou atrás do código, e a mudança aparece no diff do PR.
+
+Regra que o padrão não conhece, como CPF e `@check`, sai como `custom`. O contrato não tem a conta nem o host do banco, porque eles
+não estão no código.
+
 ## Exportar para um painel
 
 ```bash
 daedaluspy governance export --to ./gov
 ```
 
-Grava oito tabelas em Parquet, em `<tabela>/snapshot_date=<data>/`. Com
+Grava nove tabelas em Parquet, em `<tabela>/snapshot_date=<data>/`. Com
 `--to lake:<container>/<prefixo>`, grava no lake.
 
 | Tabela | Conteúdo |
@@ -254,6 +311,7 @@ Grava oito tabelas em Parquet, em `<tabela>/snapshot_date=<data>/`. Com
 | `gov_lineage` | O grafo do projeto |
 | `gov_policy_finding` | Os achados do `check` |
 | `gov_run`, `gov_quality` | As execuções e as regras do dado gravado |
+| `gov_quality_score` | A [nota de qualidade](#nota-de-qualidade) de cada entidade e dimensão |
 | `gov_drift` | Os achados do `audit lake`: rode-o antes |
 | `gov_glossary` | O glossário |
 

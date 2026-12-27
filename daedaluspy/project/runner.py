@@ -6,9 +6,10 @@ na ordem topológica do grafo. Se um nó falha, os dependentes ficam ``skipped``
 motivo e os independentes seguem. ``RunSession`` junta os resultados e grava
 ``run_results.json`` sempre: no fim, em falha e em Ctrl-C.
 """
+import json
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
@@ -87,6 +88,9 @@ class NodeResult:
         }
 
 
+QUALITY_FILE = "quality.json"
+
+
 @dataclass
 class RunSession:
     """Resultados de uma chamada do CLI; grava ``run_results.json`` com ``write()``."""
@@ -139,7 +143,28 @@ class RunSession:
             "results": [r.to_dict() for r in self.results],
         }
         self.path = write_artifact(run_results_dir(self.project.root), RUN_RESULTS_FILE, payload)
+        self._remember_quality(self.path.parent)
         return self.path
+
+    def _remember_quality(self, folder: Path) -> None:
+        """
+        A última medição de cada entidade em ``quality.json``: o ``run_results.json`` só guarda a última chamada, e a
+        nota de qualidade precisa das anteriores. Só contagens, sem a amostra das linhas.
+        """
+        tested = {r.node: r for r in self.results if r.phase == "test" and isinstance(r.report, dict) and "results" in r.report}
+        if not tested:
+            return
+        path = folder / QUALITY_FILE
+        try:
+            known = json.loads(path.read_text(encoding="utf-8"))["entities"] if path.is_file() else {}
+        except (ValueError, KeyError, TypeError):  # arquivo quebrado: começa de novo, sem parar o comando
+            known = {}
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for node, result in tested.items():
+            report = dict(result.report or {})
+            report["results"] = [{k: v for k, v in item.items() if k != "sample"} for item in report["results"]]
+            known[node] = {"measured_at": now, "date_reference": result.date_reference, "report": report}
+        write_artifact(folder, QUALITY_FILE, {"entities": dict(sorted(known.items()))})
 
     def summary_line(self) -> str:
         s = self.summary()

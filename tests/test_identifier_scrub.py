@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -96,7 +97,8 @@ def _flow(source, target, lake, logger, error, results, **options):
 
 
 def _leaks(text):
-    return SSN in text or "078051120" in text or "1120" in text
+    # o final sozinho também denuncia, mas só isolado: a hora 22.511201 do log tem 1120 por acaso
+    return SSN in text or "078051120" in text or re.search(r"(?<![0-9A-Za-z])1120(?![0-9A-Za-z])", text) is not None
 
 
 @pytest.mark.parametrize("error", [

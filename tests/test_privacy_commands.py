@@ -447,14 +447,14 @@ class TestExport:
         first = _json(_ok(cli_runner(["governance", "export", "--to", str(target), "--date", "2026-12-20", "--json"],
                                      cwd=lake["root"])))["data"]
         assert set(first["counts"]) == {"gov_entity", "gov_column", "gov_lineage", "gov_policy_finding", "gov_run",
-                                        "gov_quality", "gov_drift", "gov_glossary"}
+                                        "gov_quality", "gov_quality_score", "gov_drift", "gov_glossary"}
         graph = Project.load(lake["root"]).graph
         purge_modules("corp_data")
         assert first["counts"]["gov_entity"] == len(graph.entities)
         assert first["counts"]["gov_column"] == sum(len(i.instance.columns()) for i in graph.entities.values())
         assert first["counts"]["gov_run"] > 0
         files = sorted(p.relative_to(target).as_posix() for p in target.rglob("*.parquet"))
-        assert len(files) == 8 and all("snapshot_date=2026-12-20" in f for f in files)
+        assert len(files) == 9 and all("snapshot_date=2026-12-20" in f for f in files)
         _ok(cli_runner(["governance", "export", "--to", str(target), "--date", "2026-12-20"], cwd=lake["root"]))
         assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*.parquet")) == files
         column = pq.read_table(target / "gov_column" / "snapshot_date=2026-12-20" / "gov_column.parquet")
