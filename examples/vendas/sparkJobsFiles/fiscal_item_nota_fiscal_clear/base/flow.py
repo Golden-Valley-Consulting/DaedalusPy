@@ -1,4 +1,4 @@
-# daedaluspy-template: base/flow.py v2.2.0 sha256:f0a8b00927e98262
+# daedaluspy-template: base/flow.py v2.2.0 sha256:98e8076374e5ea56
 """
 ``FlowBuilder``: lê as fontes, roda os steps na ordem e grava o alvo; ``RunResult`` e ``RunSummary`` contam o
 que houve.
@@ -14,7 +14,7 @@ import logging
 import sys
 import time as _time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import (
@@ -30,7 +30,7 @@ from typing import (
     Union,
 )
 
-import pandas as pd
+import polars as pl
 
 from corp_data.data.base import (
     BaseEntity,
@@ -44,8 +44,11 @@ from corp_data.data.base.save_by import (
 )
 from corp_data.governance.masks import (
     redact_personal,
+    shown_column_names,
 )
 from corp_data.governance.types import pipeline_ownership_gaps
+from corp_data.tools.frames import to_pandas
+from corp_data.tools.lineage import Lineage
 from corp_data.tools.logger.core import Logger
 from corp_data.tools.logger.redact import (
     Identifier,
@@ -69,8 +72,9 @@ from .config import (
 )
 from .data import PipelineData
 from .each_file import EachFileRun, FileRecord, _SourceNames
-from .engines import engine_adapter, read_source
+from .engines import PolarsEngine, engine_adapter, read_source
 from .errors import OwnershipMissing, PipelineConfigError, PipelineError, SourceNotFound, SourceReadError, StepFailed
+from .lineage import RunLineage
 from .step import ProcessStep, StepResult, StepStatus, _fmt_count, _fmt_seconds
 
 if TYPE_CHECKING:
@@ -184,6 +188,7 @@ class RunResult:
     exit_code: int = 0
     validation: Tuple[Dict[str, Any], ...] = ()  # ValidationReport.to_dict() de cada gravação do alvo
     log_error: Optional[str] = None  # o logger do config não entregou o resumo (LogNotDelivered)
+    lineage_error: Optional[str] = None  # o catálogo não recebeu a linhagem: só aviso, o dado já está gravado
 
     @property
     def ok(self) -> bool:
@@ -227,6 +232,7 @@ class RunResult:
             "target": {"entity": self.target_entity, "path": self.target_path, "rows": self.rows_written},
             "error": self.error,
             "log_error": self.log_error,
+            "lineage_error": self.lineage_error,
             "summary": self.summary.to_dict(),
             "results": [r.to_dict() for r in self.results],
             "files": [dict(f) for f in self.files],
@@ -261,6 +267,8 @@ class RunResult:
         lines.append(f"resumo: {self.summary.format()}")
         if self.log_error:
             lines.append(f"LOG NÃO ENTREGUE: {self.log_error}")
+        if self.lineage_error:
+            lines.append(f"AVISO: {self.lineage_error}")
         if self.status == "success":
             tail = f" · {self.run_results_path}" if self.run_results_path else ""
             lines.append(f"OK em {_fmt_seconds(self.duration_s)}{tail}")
@@ -517,12 +525,12 @@ class FlowBuilder:
         )
         return self
 
-    def preview(self, rows: int = 10) -> pd.DataFrame:
+    def preview(self, rows: int = 10) -> pl.DataFrame:
         """Amostra do alvo em montagem (o dado já chega mascarado das fontes)."""
         if self.data is None:
             raise PipelineError("Nada coletado ainda.")
-        target = self._engine.to_pandas(self.data.target) if self.data.target is not None else pd.DataFrame()
-        return redact_personal(target.head(rows), self.config.target.entity)
+        target = self._engine.head(self.data.target, rows) if self.data.target is not None else pl.DataFrame()
+        return redact_personal(target, self.config.target.entity)  # type: ignore[no-any-return]
 
     def save(self, file_name: Optional[str] = None, date_reference: Optional[date] = None) -> "FlowBuilder":
         """O único caminho de escrita: descarta colunas de trabalho, valida o contrato e grava o alvo."""
@@ -531,17 +539,21 @@ class FlowBuilder:
         self.require_owner()  # o único caminho de escrita também cobra o dono (API fluente sem run())
         day = date_reference or self._require_date()
         target = self.config.target
-        frame = self._engine.to_pandas(self.data.target) if self.data.target is not None else pd.DataFrame()
+        client = self._client(target)
+        engine = self._engine
+        frame = self.data.target
+        writer = engine.writer(target.entity_for(day), client) if frame is not None else None
+        if writer is None:  # o alvo vai para o Polars e a entidade grava; no Spark, passa pelo driver
+            frame = engine.to_polars(frame) if frame is not None else pl.DataFrame()
+            engine = PolarsEngine()
         contract = target.entity.column_names()
-        dropped = [c for c in frame.columns if str(c) not in contract]
+        dropped = [c for c in engine.columns(frame) if c not in contract]
         if dropped and target.entity.is_typed():
-            attrs = dict(frame.attrs)
-            frame = frame[[c for c in frame.columns if str(c) in contract]]
-            frame.attrs = attrs
+            frame = engine.select(frame, [c for c in engine.columns(frame) if c in contract])
         started = _time.perf_counter()
         entity: Optional[BaseEntity] = None
         try:
-            entity, path = target.write(frame, day, self._client(target), self.config.mask_key, file_name=file_name)
+            entity, path = target.write(frame, day, client, self.config.mask_key, file_name=file_name, spark=writer)
         except ContractError as exc:
             self._validations.append(exc.report.to_dict())
             self.results.append(
@@ -549,7 +561,7 @@ class FlowBuilder:
                     step=target.entity.__name__,
                     kind="validate",
                     status=StepStatus.FAILED,
-                    rows_in=len(frame),
+                    rows_in=exc.report.rows,
                     duration_s=_time.perf_counter() - started,
                     error=scrub_text(str(exc.report), self.identifiers),
                 )
@@ -559,18 +571,19 @@ class FlowBuilder:
         if report is not None:
             self._validations.append(report.to_dict())
         self._saved_path = path
-        self._rows_written = len(frame)
-        message = f"{path}   {_fmt_count(len(frame))}"
+        rows = report.rows if writer is not None and report is not None else len(frame)
+        self._rows_written = rows
+        message = f"{path}   {_fmt_count(rows)}"
         if dropped:
-            message += f" (descartadas: {', '.join(map(str, dropped))})"
+            message += f" (descartadas: {', '.join(shown_column_names(dropped))})"
         if report is not None:
             self.results.append(
                 StepResult(
                     step=f"{target.entity.__name__} v{entity.version}",
                     kind="validate",
                     status=StepStatus.SUCCESS,
-                    rows_in=len(frame),
-                    rows_out=len(frame),
+                    rows_in=rows,
+                    rows_out=rows,
                     message=f"{plural(len(report.passed), 'regra')} ok"
                     + (f", {plural(len(report.warnings), 'aviso')}" if report.warnings else ""),
                 )
@@ -580,13 +593,13 @@ class FlowBuilder:
                 step=target.entity.__name__,
                 kind="save",
                 status=StepStatus.SUCCESS,
-                rows_in=len(frame),
-                rows_out=len(frame),
+                rows_in=rows,
+                rows_out=rows,
                 duration_s=_time.perf_counter() - started,
                 message=message,
             )
         )
-        logger.info("save %s: %s", path, plural(len(frame), "linha"))
+        logger.info("save %s: %s", path, plural(rows, "linha"))
         return self
 
     # --- execução declarada ----------------------------------------------------------
@@ -601,13 +614,16 @@ class FlowBuilder:
         started_at = datetime.now(timezone.utc)
         clock = _time.perf_counter()
         self.require_logger()
+        self.require_lineage()
         self.set_date_reference(date_reference)
+        lineage = RunLineage(self)
         each_file = self.each_file_source()
         if file is not None and each_file is None:
             raise PipelineError(f"{self.config.name} não lê arquivo a arquivo (sem Source.each_file); tire o --file.")
         self._files = []
         self._file_summary = None
         try:
+            lineage.start()
             self.require_owner()
             if each_file:
                 self.files.run(each_file, only=file)
@@ -621,6 +637,7 @@ class FlowBuilder:
             result = self._result(
                 "interrupted", started_at, clock, "Interrompido (Ctrl-C).", self._files, exit_code=EXIT_INTERRUPTED
             )
+            result = replace(result, lineage_error=lineage.finish(result))
             self._last_run = self._write_run_results(self._log_run(result), failing=True)
             raise
         except Exception as exc:
@@ -633,12 +650,15 @@ class FlowBuilder:
                 self._files,
                 exit_code=code,
             )
+            result = replace(result, lineage_error=lineage.finish(result, exc))
             result = self._write_run_results(self._log_run(result, exc), failing=True)
             self._last_run = result
             # AUD-52: sem a cadeia (from None); a exceção original fica em PipelineFailed.cause
             message = result.error or scrub_text(str(exc), self.identifiers)
             raise PipelineFailed(message, result, exit_code=code, cause=exc) from None
-        result = self._write_run_results(self._log_run(self._result("success", started_at, clock, None, self._files)))
+        result = self._result("success", started_at, clock, None, self._files)
+        result = replace(result, lineage_error=lineage.finish(result))
+        result = self._write_run_results(self._log_run(result))
         self._last_run = result
         if result.log_error is not None:
             raise LogNotDelivered(result, type(self.config).__name__)
@@ -652,6 +672,16 @@ class FlowBuilder:
                 f"{label}: logger deve ser o Logger da lib, recebeu {type(self.config.logger).__name__}. "
                 f"Onde: quem monta o {label} (main ou notebook). Como corrigir: passe "
                 'Logger([BlobStorageDestination(lake, prefix="logs/<pipeline>"), ...]). Nada foi lido nem gravado.'
+            )
+
+    def require_lineage(self) -> None:
+        """O ``lineage`` do config é o ``Lineage`` da lib, ou ``None``: outro objeto para antes de ler."""
+        label, lineage = type(self.config).__name__, self.config.lineage
+        if lineage is not None and not isinstance(lineage, Lineage):
+            raise PipelineConfigError(
+                f"{label}: lineage deve ser o Lineage da lib, recebeu {type(lineage).__name__}. Onde: quem monta o "
+                f'{label} (main ou notebook). Como corrigir: passe Lineage("<ambiente>", [LineageEndpoint("<url>")]). '
+                "Nada foi lido nem gravado."
             )
 
     def _log_run(self, result: RunResult, exc: Optional[BaseException] = None) -> RunResult:
@@ -813,7 +843,8 @@ class FlowBuilder:
             if args.until:
                 data = flow.run_until(args.until, args.date)
                 print(f"{self.config.name} · {args.date} · até {args.until} (nada gravado)")
-                print(redact_personal(flow._engine.to_pandas(data.target).head(10), target.entity).to_string())
+                shown = redact_personal(flow._engine.head(data.target, 10), target.entity)
+                print(to_pandas(shown).to_string())  # a mesma tabela em texto do daedaluspy run --until
                 return 0
             result = flow.run(args.date, file=args.file)
         except KeyboardInterrupt:

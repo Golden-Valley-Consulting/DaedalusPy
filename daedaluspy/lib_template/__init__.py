@@ -35,11 +35,14 @@ MANAGED_FILES = (
     "data/base/clouds.py",
     "data/base/tables.py",
     "data/base/warehouses.py",
+    "data/base/spark.py",
     "governance/__init__.py",
     "governance/types.py",
     "governance/masks.py",
     "tools/__init__.py",
     "tools/text.py",
+    "tools/frames.py",
+    "tools/lineage.py",
     "tools/logger/__init__.py",
     "tools/logger/core.py",
     "tools/logger/destinations.py",
@@ -73,6 +76,7 @@ PIPELINE_BASE_FILES = (
     "base/step.py",
     "base/cli.py",
     "base/each_file.py",
+    "base/lineage.py",
     "base/flow.py",
 )
 

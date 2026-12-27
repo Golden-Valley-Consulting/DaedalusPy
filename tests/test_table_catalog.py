@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import date, datetime
 from types import SimpleNamespace
 
-import pandas as pd
+import polars as pl
 import pytest
 
 from daedaluspy.lib_template.config.config import (
@@ -64,7 +64,7 @@ def columns(text=DESCRICAO):
 
 
 def frame(ids=(1, 2), nota="ok"):
-    return pd.DataFrame({"id_cliente": list(ids), "cpf": ["529.982.247-25"] * len(ids), "nota": [nota] * len(ids)})
+    return pl.DataFrame({"id_cliente": list(ids), "cpf": ["529.982.247-25"] * len(ids), "nota": [nota] * len(ids)})
 
 
 def published(store):
@@ -135,7 +135,7 @@ def test_failed_swap_keeps_the_old_rows(backend, tmp_path, request, monkeypatch)
     with pytest.raises(StorageError):
         venda.write_data_by_date(frame((9,)), store.client, MASK)
     monkeypatch.setattr(handler, name, original)
-    assert sorted(venda.read_data_by_date(store.client, MASK).id_cliente) == [1, 2, 3]
+    assert sorted(venda.read_data_by_date(store.client, MASK)["id_cliente"]) == [1, 2, 3]
     if backend == "bigquery":  # a tabela de carga não fica para trás
         assert [t for t in store.client.tables if "daedalus_" in t] == []
 

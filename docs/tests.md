@@ -24,7 +24,7 @@ V = VendaCliente.Columns
 
 def test_remove_pedidos_cancelados():
     venda = VendaCliente.fake(rows=4, seed=1)
-    venda.loc[0, V.STATUS] = "cancelado"
+    venda[0, V.STATUS] = "cancelado"
     data = PipelineData.for_test(target=venda)
 
     saida = RemovePedidosCancelados().execute(data)

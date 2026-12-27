@@ -186,7 +186,8 @@ class TestCreatePipelineAndStep:
     def test_pipeline_files(self, shop):
         pipeline = shop / "jobs" / "loja_vendas_clear"
         config = (pipeline / "config.py").read_text(encoding="utf-8")
-        assert "def __init__(self, lake: Any, mask_key: Optional[MaskKey], logger: Logger) -> None:" in config
+        assert ("        self,\n        lake: Any,\n        mask_key: Optional[MaskKey],\n        logger: Logger,\n"
+                "        lineage: Optional[Lineage] = None,\n    ) -> None:") in config
         assert "self.pedidos = Source(Pedido, client=lake)" in config and "self.clientes = Source(Cliente, client=lake)" in config
         assert "self.target = Target(Vendas, client=lake, mode=WriteMode.OVERWRITE_PARTITION)" in config
         assert 'success_message="Success: Processamento de Vendas no loja."' in config and "logger=logger" in config
@@ -267,7 +268,7 @@ class TestCreatePipelineAndStep:
         """O config recebe o lake pronto; o README mostra como o notebook monta o lake e a chave daquela nuvem."""
         _ok(cli_runner(["create-pipeline", "erp", "Nota", "--tier", "raw", "--cloud", cloud, "--lib", "rot"]))
         config = (temp_workspace / "erp_nota_raw" / "config.py").read_text(encoding="utf-8")
-        assert "rot.config" not in config and "def __init__(self, lake: Any," in config
+        assert "rot.config" not in config and "        self,\n        lake: Any,\n" in config
         readme = (temp_workspace / "erp_nota_raw" / "README.md").read_text(encoding="utf-8")
         assert factory in readme
         source = "DOTENV" if cloud == "local" else "SPARK"
@@ -417,7 +418,7 @@ class TestRun:
         _seed_lake(shop)
         steps = shop / "jobs" / "loja_vendas_clear" / "steps.py"
         steps.write_text(steps.read_text(encoding="utf-8").replace(
-            'return data.target.merge(clientes, on="cliente_id", how="left")', "return data.target"), encoding="utf-8")
+            'return data.target.join(clientes, on="cliente_id", how="left")', "return data.target"), encoding="utf-8")
         result = cli_runner(["run", "loja_vendas_clear", "--date", "2026-12-18", "--json"])
         assert result["returncode"] == 3
         data = _json(result)["data"]

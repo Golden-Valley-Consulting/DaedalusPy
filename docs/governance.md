@@ -80,7 +80,7 @@ O `check` sai com 3 quando há erro. Com `--warn-error`, aviso também conta com
 
 | Código | Severidade | Confere |
 | --- | --- | --- |
-| `DPY001` | erro | Arquivos base da lib existem, têm carimbo e estão na versão instalada |
+| `DPY001` | erro | Arquivos base da lib e dos pipelines existem e estão como o DaedalusPy os gerou. Versão antiga ou sem carimbo é aviso |
 | `DPY002` | erro | Toda entidade importa e passa na validação da declaração |
 | `DPY003` | erro | Arquivo da entidade em snake_case e classe em PascalCase |
 | `DPY004` | aviso | Entidade declara `save_by` e `Columns` tipadas |
@@ -141,9 +141,72 @@ daedaluspy freshness --select tier:clear
 
 Mede a idade da partição mais recente e sai com 4 se alguma venceu. Lê só metadado.
 
+## Auditar a nuvem
+
+O `check` olha o código. O `audit cloud` abre cada container, banco e catálogo em que as entidades moram e diz, por
+entidade, se o que está lá é o que o código declara:
+
+```bash
+daedaluspy audit cloud
+```
+
+```text
+corp_data.raw.Cliente         conforme
+corp_data.clear.VendaCliente  não conforme  (1 erro(s), 0 aviso(s))
+corp_data.model.Receita       não verificado
+```
+
+- **conforme**: nenhum erro. **não conforme**: algum erro. **não verificado**: não deu para abrir, ler ou terminar. O que
+  não foi lido nunca conta como conforme.
+- Um container sem acesso não para os outros: vira `CLOUD-01` e a auditoria segue.
+- Sai com 3 quando há erro ou entidade não verificada, e grava `.daedaluspy/audit_cloud.json`.
+
+Ele faz tudo que o [`audit lake`](#auditar-o-lake) faz, e mais:
+
+| Código | Severidade | O que achou |
+| --- | --- | --- |
+| `CLOUD-01` | erro | Container, banco ou catálogo que não abre ou não lista |
+| `CLOUD-02` | aviso | Arquivo fora de `raw/`, `clear/` e `model/` |
+| `CLOUD-03` | aviso | Tabela, no schema das entidades, que nenhuma entidade declara |
+| `CLOUD-04` | erro | Valor pessoal sem a forma da máscara, no clear ou no model |
+| `CLOUD-05` | aviso | Descrição ou marca de dado pessoal do catálogo diferente do código |
+| `CLOUD-06` | aviso | Lib de antes desta versão: tabela sem entidade e catálogo não conferidos |
+
+O `CLOUD-04` lê os valores, e só das colunas pessoais do clear e do model, em Parquet e em tabela. Eles passam pela memória
+de quem roda; só a contagem sai. Isso custa leitura: numa base grande, use `--select`, `--prefix` ou `--max-files`, ou
+`--metadata-only` para não ler valor nenhum. O que `--max-files` deixou de fora sai "não verificado".
+
+A identidade precisa só de leitura e listagem. Com `--publish`, também de gravação em `_control/audit/`: o resultado de cada
+container fica nele mesmo, com a data, o commit e as versões, como trilha de auditoria.
+
+### Rodar sozinho, na nuvem
+
+A auditoria roda onde o código do projeto está: no CI, num job ou num notebook. No GitHub Actions, todo dia, com a
+identidade federada do Azure (sem segredo guardado):
+
+```yaml
+on:
+  schedule: [{cron: "0 9 * * *"}]
+permissions: {id-token: write, contents: read}
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with: {client-id: "${{ vars.AZURE_CLIENT_ID }}", tenant-id: "${{ vars.AZURE_TENANT_ID }}", subscription-id: "${{ vars.AZURE_SUBSCRIPTION_ID }}"}
+      - run: pip install daedaluspy -e "./corp_data[azure]"
+      - run: daedaluspy audit cloud --publish
+        env: {AZURE_STORAGE_ACCOUNT_NAME: corplake, SECRETS_PROVIDER: keyvault, AZURE_KEY_VAULT_URL: "https://cofre-dados.vault.azure.net/"}
+```
+
+O job fica vermelho (saída 3) no dia em que a nuvem deixar de bater com o código. As variáveis de cada nuvem estão em
+[Nuvens](clouds.md). Sem a chave da máscara, a auditoria confere só a forma dos tokens.
+
 ## Auditar o lake
 
-O `check` olha o código. O `audit lake` compara o lake com o código, sem ler linhas nem gravar:
+O `audit lake` é a versão barata: compara os arquivos e as tabelas com o código só pelo metadado, sem ler valor do
+contrato e sem gravar.
 
 ```bash
 daedaluspy audit lake --prefix clear/venda_cliente
@@ -154,9 +217,9 @@ daedaluspy audit lake --prefix clear/venda_cliente
 | `LAKE-01` | aviso | Entidade sem partição, ou com a última velha demais |
 | `LAKE-02` | erro | Arquivo que nenhuma entidade grava (órfão) |
 | `LAKE-03` | erro | Coluna faltando, sobrando ou com outro tipo |
-| `LAKE-04` | aviso | Partição além do prazo de retenção |
+| `LAKE-04` | aviso | Dado além do prazo de retenção, ou regravado depois dela |
 | `LAKE-05` | erro | Coluna pessoal sem o marcador de máscara: gravada sem a lib |
-| `LAKE-06` | aviso | Tokens de chaves diferentes na mesma entidade |
+| `LAKE-06` | aviso | Tokens de chaves diferentes na mesma entidade, ou de uma chave que não é a atual |
 | `LAKE-07` | aviso | Token no formato da 2.0, ou sem identificador da chave |
 | `LAKE-08` | aviso | Formato que não dá para conferir só por metadado, como a máscara dos valores de uma tabela |
 | `LAKE-09` | aviso | Auditoria parcial: chegou ao `--max-files` |
@@ -164,12 +227,15 @@ daedaluspy audit lake --prefix clear/venda_cliente
 | `LAKE-11` | erro | Coluna marcada como mascarada, sem estatística para conferir |
 | `LAKE-12` | erro | CPF, e-mail ou telefone no nome de um arquivo fora do raw |
 | `LAKE-13` | erro | Saída arquivo a arquivo com nome fora do padrão |
+| `LAKE-14` | erro | Arquivo ou tabela que não dá para ler; a auditoria segue nos outros |
+| `LAKE-15` | erro ou aviso | Parte do Spark que a lista `_partes.json` cita e não existe (erro), ou que sobrou fora dela (aviso) |
 
 - Sai com 3 quando há erro, e grava `.daedaluspy/audit_lake.json`.
 - Nomes de arquivo que podem ter dado pessoal aparecem como `pasta/***.<ext>`.
 - Com a chave da máscara disponível, confere também se o token é dela. Sem a chave, confere só a forma.
 - A conferência do `LAKE-10` usa o menor e o maior valor da coluna. Em colunas `PARTIAL`, um valor
-  aberto que fique entre os dois não aparece. A leitura pela lib mascara de qualquer jeito.
+  aberto que fique entre os dois não aparece; o `audit cloud` confere todos. A leitura pela lib mascara de qualquer jeito.
+- `--prefix` que não acha nada sai com 2.
 
 O custo de leitura em cada nuvem está em [Contrato de storage](storage_contract.md#auditoria-do-lake-na-nuvem).
 

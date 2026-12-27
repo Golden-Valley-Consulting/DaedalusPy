@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
+import polars as pl
+
 from corp_data.data.base import (
     AzureStorageProvider,
     BaseEntity,
@@ -162,7 +164,7 @@ class VendaCliente(BaseEntity):
         self.subject_key = self.Columns.CLIENTE_ID
         self.retention = Retention(years=5, after=self.Columns.DATA_PEDIDO, then=Erasure.ANONYMIZE)
 
-    @check(severity="error")
+    @check(severity="error", each_row=True)
     def liquido_nao_passa_bruto(self, df):
         """Valor líquido nunca maior que o valor bruto."""
-        return df[df[self.Columns.VALOR_LIQUIDO] > df[self.Columns.VALOR_BRUTO]]
+        return df.filter(pl.col(self.Columns.VALOR_LIQUIDO) > pl.col(self.Columns.VALOR_BRUTO))

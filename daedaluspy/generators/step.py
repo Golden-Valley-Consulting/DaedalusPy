@@ -170,6 +170,25 @@ class StepGenerator:
                 )
         return names
 
+    @property
+    def _pandas(self) -> bool:
+        """O pipeline declara ``Engine.PANDAS``?"""
+        return "Engine.PANDAS" in (self.pipeline_dir / "config.py").read_text(encoding="utf-8")
+
+    @property
+    def _frame(self) -> str:
+        """O tipo do DataFrame do step, com o apelido que o steps.py importa."""
+        return "pd.DataFrame" if self._pandas else "pl.DataFrame"
+
+    def _with_frame_import(self, code: str) -> str:
+        """O ``import polars as pl`` (ou pandas), quando o steps.py ainda não o tem."""
+        line = "import pandas as pd" if self._pandas else "import polars as pl"
+        if re.search(rf"^{line}$", code, re.M):
+            return code
+        first = re.search(r"^(?:import|from) ", code, re.M)
+        position = first.start() if first else 0
+        return f"{code[:position]}{line}\n{code[position:]}"
+
     def _step_code(self) -> str:
         init_block = ""
         if self.reads:
@@ -183,13 +202,13 @@ class StepGenerator:
             ]
             init_block = "\n".join(lines)
         return render(
-            "step.py.tmpl", step=self.step, description=self.description, init_block=init_block,
+            "step.py.tmpl", frame=self._frame, step=self.step, description=self.description, init_block=init_block,
             return_expr="data.target",
         )
 
     def _steps_file_code(self, code: str) -> str:
         """O steps.py com o step novo; importa ``Source`` da lib quando o step recebe fonte."""
-        code = code.rstrip() + "\n" + self._step_code()
+        code = self._with_frame_import(code).rstrip() + "\n" + self._step_code()
         if not self.reads:
             return code
         match = _PIPELINE_IMPORT.search(code)
@@ -207,7 +226,8 @@ class StepGenerator:
         if not lib or not target or target not in self.spec.imports:
             raise DaedalusError("config.py fora do formato gerado: não achei o import da lib nem o Target(...).")
         imports = {f"from {self.spec.imports[target]} import {target}"}
-        pipeline_names = {"PipelineData"}
+        pipeline_names = {"PipelineData", "Engine"} if self._pandas else {"PipelineData"}
+        engine, fake = ("engine=Engine.PANDAS, ", 'engine="pandas", ') if self._pandas else ("", "")
         sources, adds = [], []
         for seed, name in enumerate(self.reads, start=2):
             source = self.spec.sources[name]
@@ -220,15 +240,15 @@ class StepGenerator:
                 if cls and cls in self.spec.imports:
                     imports.add(f"from {self.spec.imports[cls]} import {cls}")
             if source.kind == "service":
-                imports.add("import pandas as pd")
-                adds.append(f"        .add({name}, pd.DataFrame())  # fonte de serviço: monte aqui o dado de teste")
+                imports.add("import pandas as pd" if self._pandas else "import polars as pl")
+                adds.append(f"        .add({name}, {self._frame}())  # fonte de serviço: monte aqui o dado de teste")
             else:
-                adds.append(f"        .add({name}, {source.entity}.fake(rows=20, seed={seed}))")
+                adds.append(f"        .add({name}, {source.entity}.fake({fake}rows=20, seed={seed}))")
         stdlib = sorted(i for i in imports if i.startswith("import "))
         others = sorted(i for i in imports if not i.startswith("import "))
         ordered = [*stdlib, "", *others] if stdlib else others
         ordered += ["", f"from ..base import {', '.join(sorted(pipeline_names))}"]
-        for_test = f"PipelineData.for_test(target={target}.fake(rows=20, seed=1))"
+        for_test = f"PipelineData.for_test({engine}target={target}.fake({fake}rows=20, seed=1))"
         if adds:
             data = "\n".join(["    data = (", f"        {for_test}", *adds, "    )"])
         else:

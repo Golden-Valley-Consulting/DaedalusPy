@@ -182,9 +182,15 @@ class SimilarEntities(EntityPolicy):
     def run(self, manifest: Any) -> List[Finding]:
         findings = []
         items = sorted(entities(manifest), key=lambda i: (i.lib, i.class_name))
+        names = {id(i): frozenset(i.instance.column_names()) for i in items}
+        reported = set()  # um achado por entidade: a primeira parecida basta
         for left, right in combinations(items, 2):
-            name_ratio = difflib.SequenceMatcher(None, left.class_name.lower(), right.class_name.lower()).ratio()
-            a, b = set(left.instance.column_names()), set(right.instance.column_names())
+            if id(right) in reported or left.class_name == right.class_name:  # a mesma entidade em outra camada
+                continue
+            matcher = difflib.SequenceMatcher(None, left.class_name.lower(), right.class_name.lower())
+            quick = matcher.real_quick_ratio() >= NAME_SIMILARITY and matcher.quick_ratio() >= NAME_SIMILARITY
+            name_ratio = matcher.ratio() if quick else 0.0
+            a, b = names[id(left)], names[id(right)]
             column_ratio = len(a & b) / len(a | b) if len(a | b) >= MIN_COLUMNS_TO_COMPARE else 0.0
             reasons = []
             if name_ratio >= NAME_SIMILARITY:
@@ -192,6 +198,7 @@ class SimilarEntities(EntityPolicy):
             if column_ratio >= COLUMN_SIMILARITY and left.instance.tier == right.instance.tier:
                 reasons.append(f"{column_ratio:.0%} das colunas em comum")
             if reasons:
+                reported.add(id(right))
                 findings.append(self.at(
                     manifest, right, f"parecida com {left.class_name} ({'; '.join(reasons)})",
                     fix=f"reaproveite {left.class_name} ou deixe clara a diferença na docstring e no glossário",

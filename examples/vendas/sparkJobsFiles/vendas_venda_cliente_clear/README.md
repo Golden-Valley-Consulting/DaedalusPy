@@ -46,3 +46,11 @@ result.summary           # RunSummary: total_steps, successful_steps, failed_ste
 
 No fim de cada run o flow entrega ao `logger` o resumo (`success_message` ou `error_message` do
 config, com o `correlation_id` igual ao `invocation_id` do run_results.json). O e-mail sai só em erro.
+
+Para a linhagem de cada run aparecer no DataHub, no OpenMetadata ou no Marquez, passe também `lineage=`:
+
+```python
+from corp_data.tools.lineage import Lineage, LineageEndpoint
+
+lineage = Lineage("<ambiente>", [LineageEndpoint("https://<catálogo>/api/v1/lineage", token="<token do cofre>")])
+```

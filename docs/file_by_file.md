@@ -28,8 +28,8 @@ super().__init__(
 )
 ```
 
-O step gerado para XML usa `pd.read_xml`, que serve para XML plano. Se o arquivo tem níveis aninhados,
-escreva a leitura com `xml.etree.ElementTree`. 
+O step gerado para XML lê com `xml.etree.ElementTree` e serve para XML plano, uma linha por elemento. Se o
+arquivo tem níveis aninhados, troque o corpo do step pela sua leitura.
 Cada arquivo grava o próprio Parquet. Se o alvo não grava por arquivo, use `WriteMode.MERGE`.
 
 ## Rodar e reprocessar

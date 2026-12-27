@@ -8,7 +8,7 @@ import warnings
 from datetime import date, datetime
 from io import BytesIO
 
-import pandas as pd
+import polars as pl
 import pytest
 
 from daedaluspy.governance.retention import anonymize_frame, is_anonymized_row, run_retention
@@ -45,6 +45,8 @@ from daedaluspy.lib_template.governance import (
 from daedaluspy.lib_template.governance import masks as M
 from daedaluspy.lib_template.governance.masks import MaskKeyRotation, apply_masks
 from daedaluspy.lib_template.governance.types import classify
+from daedaluspy.lib_template.tools.frames import frame_attrs, to_pandas, with_attrs
+from tests.frame_helpers import put
 from tests.governance_helpers import TEMPLATE_LIB, cpf
 
 CPF_A, CPF_A_FMT = cpf("529982247"), cpf("529982247", formatted=True)
@@ -214,7 +216,7 @@ class _Cliente(BaseEntity):
 
 
 def _frame():
-    return pd.DataFrame({"id": [1, 2], "cpf": [CPF_A_FMT, CPF_A],
+    return pl.DataFrame({"id": [1, 2], "cpf": [CPF_A_FMT, CPF_A],
                          "email": ["Diana@Empresa.com.br", None], "saude": ["asma", "x"]})
 
 
@@ -244,8 +246,8 @@ class TestMask:
         assert M.is_token(out["cpf"][0], KEY.encode()) and CPF_A not in out["cpf"][0]
         assert out["email"][0] == "D***@Empresa.com.br" and out["email"][1] is None
         assert list(out["saude"]) == ["***", "***"]  # sensível: REDACT por padrão
-        assert out.attrs[M.MASKED_ATTR] == {"cpf": "hmac", "email": "partial", "saude": "redact"}
-        assert out.attrs[M.KEY_ATTR] == M.key_id(KEY.encode())
+        assert frame_attrs(out)[M.MASKED_ATTR] == {"cpf": "hmac", "email": "partial", "saude": "redact"}
+        assert frame_attrs(out)[M.KEY_ATTR] == M.key_id(KEY.encode())
 
     def test_partial_formats_from_proposal(self):
         assert M.partial_mask("123.456.789-01") == "***.456.789-**"
@@ -270,14 +272,14 @@ class TestMask:
         again = entity.read_data_by_date(client, MASK)
         first = apply_masks(_frame(), _Cliente, MASK)
         assert list(again["cpf"]) == list(first["cpf"])
-        assert again.attrs[M.KEY_ATTR] == M.key_id(KEY.encode())
+        assert frame_attrs(again)[M.KEY_ATTR] == M.key_id(KEY.encode())
 
     def test_rotation_warns(self):
         old = apply_masks(_frame(), _Cliente, MASK)
-        extra = old.assign(cpf2=old["cpf"])
+        extra = with_attrs(put(old, cpf2=old["cpf"].to_list(), cpf=[CPF_B, CPF_B]), frame_attrs(old))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            apply_masks(extra.assign(cpf=[CPF_B, CPF_B]).pipe(_drop_marker, "cpf"), _Cliente,
+            apply_masks(_drop_marker(extra, "cpf"), _Cliente,
                         MaskKey(OTHER_KEY, origin="chave nova"))
         assert any(issubclass(w.category, MaskKeyRotation) for w in caught)
 
@@ -287,21 +289,20 @@ class TestMask:
                 ID = Column("id", int)
                 NOME = Column("nome", str, personal=Personal(Category.TODO))
 
-        out = apply_masks(pd.DataFrame({"id": [1], "nome": ["Maria"]}), Rascunho, MASK)
+        out = apply_masks(pl.DataFrame({"id": [1], "nome": ["Maria"]}), Rascunho, MASK)
         assert out["nome"][0] != "Maria"
 
     def test_anonymize_is_irreversible_and_not_hmac(self):
         masked = apply_masks(_frame(), _Cliente, MASK)
-        anonymized = anonymize_frame(masked, _Cliente, TEMPLATE_LIB)
+        anonymized = anonymize_frame(to_pandas(masked), _Cliente, TEMPLATE_LIB)
         assert set(anonymized["cpf"]) == {M.REDACTED} and set(anonymized["saude"]) == {M.REDACTED}
         assert all(is_anonymized_row(row, ["cpf", "email", "saude"]) for _, row in anonymized.iterrows())
 
 
 def _drop_marker(df, column):
-    attrs = dict(df.attrs)
+    attrs = frame_attrs(df)
     attrs[M.MASKED_ATTR] = {k: v for k, v in attrs.get(M.MASKED_ATTR, {}).items() if k != column}
-    df.attrs = attrs
-    return df
+    return with_attrs(df, attrs)
 
 
 # ---------------------------------------------------------------------------
@@ -344,7 +345,7 @@ def lake(tmp_path):
     client = _Cadastro.sample().storage_provider.client()
     for entity in (_Cadastro, _CadastroRetido):
         for day in (datetime(2026, 10, 1), datetime(2026, 12, 18)):
-            entity(day).write_data_by_date(pd.DataFrame({"id": [1, 2], "cpf": [CPF_A, CPF_B]}), client, MASK)
+            entity(day).write_data_by_date(pl.DataFrame({"id": [1, 2], "cpf": [CPF_A, CPF_B]}), client, MASK)
     return client
 
 
@@ -397,4 +398,4 @@ def test_handler_roundtrip_keeps_marker():
     buffer = BytesIO()
     handler.write_data(apply_masks(_frame(), _Cliente, MASK), buffer)
     back = handler.read_data(BytesIO(buffer.getvalue()))
-    assert back.attrs[M.MASKED_ATTR]["saude"] == "redact"
+    assert frame_attrs(back)[M.MASKED_ATTR]["saude"] == "redact"

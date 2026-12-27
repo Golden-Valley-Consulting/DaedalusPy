@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from corp_data.governance.masks import MaskKey
+from corp_data.tools.lineage import Lineage
 from corp_data.tools.logger import Logger
 
 from .base import MissingDateReference, RunResult
@@ -23,6 +24,7 @@ def main(
     logger: Logger,
     run_results_dir: str | Path | None = None,
     file: str | None = None,
+    lineage: Lineage | None = None,
 ) -> RunResult:
     """
     Roda o pipeline para a data que o agendador passa (parâmetro do pipeline no Synapse ou
@@ -40,13 +42,14 @@ def main(
         logger: Logger da lib com os destinos do run (storage em todo run, e-mail só em erro).
         run_results_dir: pasta do run_results.json; sem ela, o resultado só volta no RunResult.
         file: processa só este arquivo da data (nome no raw ou nome da saída); sem ele, todos.
+        lineage: Lineage da lib com o catálogo que recebe a linhagem do run (OpenLineage); sem ele, nada é enviado.
     """
     if date_reference is None:
         raise MissingDateReference(
             "main() pede a data de referência: main(date(2026, 12, 18), lake=..., mask_key=..., logger=...). "
             "Nada foi executado."
         )
-    config = ItemNotaFiscalConfig(lake=lake, mask_key=mask_key, logger=logger)
+    config = ItemNotaFiscalConfig(lake=lake, mask_key=mask_key, logger=logger, lineage=lineage)
     return ItemNotaFiscalFlow(config, run_results_dir=run_results_dir).run(date_reference, file=file)
 
 

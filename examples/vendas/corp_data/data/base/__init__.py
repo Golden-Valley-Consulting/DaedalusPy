@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/__init__.py v2.2.0 sha256:12c423666cb9c0b7
+# daedaluspy-template: data/base/__init__.py v2.2.0 sha256:e3ffbd7843c453da
 """
 Base das entidades da biblioteca, um arquivo por tema.
 
@@ -8,6 +8,7 @@ Base das entidades da biblioteca, um arquivo por tema.
 - ``handlers.py``: arquivo <-> DataFrame (CSV, JSON, Parquet, Excel...).
 - ``storage.py``: ``StorageProvider``, o cliente e o disco local.
 - ``clouds.py``: um provedor por nuvem (Azure, OneLake, AWS, Google, Databricks, Snowflake).
+- ``spark.py``: gravação direta pelo Spark, com o contrato conferido em cada nó.
 - ``tables.py``: tabelas Delta, Iceberg, SQL e T-SQL (handler e provedor).
 - ``warehouses.py``: tabelas no catálogo de cada plataforma (Unity Catalog, Snowflake, BigQuery, Redshift, Glue, Synapse, Fabric).
 
@@ -68,7 +69,9 @@ from .handlers import (
     ZipHandler,
 )
 from .save_by import SaveBy, SaveByDate, SaveByDatetime, SaveByDatetimeLegacy, SaveByFile, SaveBySufix, SaveByTable
+from .spark import DriverCheck, SparkWriter
 from .storage import (
+    DatasetAddress,
     LocalContainer,
     LocalStorageProvider,
     ObjectInfo,
@@ -124,9 +127,11 @@ __all__ = [
     "DataLayerOptions",
     "DatabricksStorageProvider",
     "DatabricksVolume",
+    "DatasetAddress",
     "Decimal",
     "DeltaHandler",
     "Domain",
+    "DriverCheck",
     "EntityDeclarationError",
     "Erasure",
     "ExcelHandler",
@@ -172,6 +177,7 @@ __all__ = [
     "SnowflakeStorageProvider",
     "SparkCatalog",
     "SparkFileSystem",
+    "SparkWriter",
     "StorageClient",
     "StorageClientError",
     "StorageContainerMissing",

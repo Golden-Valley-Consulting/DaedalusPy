@@ -22,7 +22,7 @@ vendas_venda_cliente_clear/
   base/            # base carimbada, um arquivo por tema (o upgrade atualiza):
     errors.py      #   erros do pipeline
     config.py      #   PipelineConfig, Source, Target, Window
-    engines.py     #   pandas e Spark
+    engines.py     #   Polars, pandas e Spark
     data.py        #   PipelineData
     step.py        #   ProcessStep, StepResult
     cli.py         #   argumentos do main
@@ -46,15 +46,23 @@ fonte é um objeto num atributo do config.
 class VendaClienteConfig(PipelineConfig):
     """Monta VendaCliente (clear) a partir dos pedidos, dos clientes e das regiões do ERP."""
 
-    def __init__(self, lake: Any, meuerp: MeuerpService, mask_key: Optional[MaskKey], logger: Logger) -> None:
+    def __init__(
+        self,
+        lake: Any,
+        meuerp: MeuerpService,
+        mask_key: Optional[MaskKey],
+        logger: Logger,
+        lineage: Optional[Lineage] = None,
+    ) -> None:
         super().__init__(
             name="vendas_venda_cliente_clear",
             tags=("vendas", "clear"),
-            engine=Engine.PANDAS,
+            engine=Engine.POLARS,
             logger=logger,
             success_message="Success: Processamento de VendaCliente no vendas.",
             error_message="Error: Processamento de VendaCliente no vendas.",
             mask_key=mask_key,
+            lineage=lineage,
         )
         self.pedidos = Source(PedidoVenda, client=lake)
         self.clientes = Source(Cliente, client=lake)
@@ -78,8 +86,13 @@ class VendaClienteConfig(PipelineConfig):
 - `logger` é o `Logger` da lib (`tools/logger/`): no fim de cada run ele recebe o resultado,
   com `success_message` ou `error_message` e o `invocation_id` do run como `correlation_id`.
   Log que não chega ao destino é `LogNotDelivered` (saída 1).
+- `lineage` é opcional: com o `Lineage` da lib, cada run avisa o início e o fim a um catálogo, no
+  padrão OpenLineage. Veja [Linhagem](lineage.md).
 - O config é validado no `__init__`: nome fora de `<sistema>_<dado>_<camada>`, fonte sem
   entidade, alvo ausente ou modo inválido levantam `PipelineConfigError` na hora.
+
+- `engine` diz em que DataFrame os steps trabalham: `Engine.POLARS` (padrão), `Engine.PANDAS` ou `Engine.SPARK`.
+  Veja [Motores](clouds.md#motores-polars-pandas-e-spark).
 
 Dado pessoal chega aos steps **já mascarado**: a leitura passa pela entidade, que aplica as
 máscaras do contrato com a chave que o config recebeu. Não existe opção de leitura em claro;
@@ -91,11 +104,11 @@ sem a chave, ler uma coluna com HMAC falha com `MaskKeyMissing`.
 class RemovePedidosCancelados(ProcessStep):
     """Tira os pedidos cancelados."""
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
+    def execute(self, data: PipelineData) -> pl.DataFrame:
         venda = data.target
         cancelado = venda[V.STATUS] == "cancelado"
         self.add_metric("itens_cancelados", int(cancelado.sum()))  # vai para o resumo do run e para o log
-        return venda[~cancelado]
+        return venda.filter(~cancelado)
 
 
 class AdicionaCliente(ProcessStep):
@@ -105,9 +118,9 @@ class AdicionaCliente(ProcessStep):
         super().__init__(reads=[clientes])
         self.clientes = clientes
 
-    def execute(self, data: PipelineData) -> pd.DataFrame:
-        clientes = data.read(self.clientes)[[C.ID_CLIENTE, C.NOME, C.UF]]
-        return data.target.merge(clientes, left_on=V.CLIENTE_ID, right_on=C.ID_CLIENTE, how="left")
+    def execute(self, data: PipelineData) -> pl.DataFrame:
+        clientes = data.read(self.clientes).select(C.ID_CLIENTE, C.NOME, C.UF)
+        return data.target.join(clientes, left_on=V.CLIENTE_ID, right_on=C.ID_CLIENTE, how="left")
 ```
 
 - Existe um tipo só de step: `ProcessStep`. O step recebe no `__init__` as fontes que lê

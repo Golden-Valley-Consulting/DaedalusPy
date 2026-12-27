@@ -1,6 +1,7 @@
 """Comandos de empacotamento: build-wheel e install-library."""
 import argparse
 import importlib.util
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -75,6 +76,7 @@ class BuildWheelCommand(Command):
         lib_path = library_path(args.library_path, self.name)
         if importlib.util.find_spec("build") is None:
             raise DaedalusError("O pacote 'build' não está instalado. Rode: pip install build")
+        shutil.rmtree(lib_path / "build" / "lib", ignore_errors=True)  # sobra de outro build: traria módulo já apagado
         result = subprocess.run(
             [sys.executable, "-m", "build", "--wheel", "--outdir", str(lib_path / "dist"), str(lib_path)],
             capture_output=True,

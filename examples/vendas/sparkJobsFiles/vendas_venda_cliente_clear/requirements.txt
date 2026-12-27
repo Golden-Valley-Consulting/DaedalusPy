@@ -1,3 +1,4 @@
 corp_data
+polars>=1.30
 pandas>=1.5
 pyarrow>=14.0.1

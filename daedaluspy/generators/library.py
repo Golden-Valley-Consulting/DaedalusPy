@@ -19,7 +19,7 @@ from daedaluspy._validation import (
     validate_identifier,
 )
 from daedaluspy.generators.plan import PRESERVE, FileChange, plan_files
-from daedaluspy.generators.render import lib_template_source, render, stamped, write_all
+from daedaluspy.generators.render import lib_template_source, render, require_current_base, stamped, write_all
 from daedaluspy.generators.setup_file import MANIFEST_TEMPLATE, render_setup_py
 from daedaluspy.lib_template import MANAGED_FILES, SEED_FILES
 
@@ -125,6 +125,7 @@ class LibraryGenerator:
                 fix=(f"daedaluspy create-lib {self.name} --dry-run (mostra o que mudaria); --force regenera só a base "
                      f"(a governança da empresa e as entidades ficam); para atualizar a base use daedaluspy upgrade"),
             )
+        require_current_base(self.lib_dir, "create-lib")  # só o upgrade ajusta as entidades e os pipelines
         files = self.all_files()
         plan = self._plan(files)
         self.kept = [change.path for change in plan if change.action == PRESERVE]

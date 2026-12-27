@@ -10,6 +10,7 @@ from typing import Any, Iterator, List, Optional, Sequence
 
 from daedaluspy._validation import DaedalusError, describe_exception
 from daedaluspy.lib_template.governance.masks import hide_source_names, shown_entity_path
+from daedaluspy.lib_template.tools.frames import concat_frames, is_frame, is_pandas, to_pandas, to_polars
 from daedaluspy.lib_template.tools.logger.redact import verbose_log, verbose_text
 
 EXIT_FAILURE = 1
@@ -61,8 +62,6 @@ def read_entity(entity: Any, client: Any, mask_key: Any, files: Optional[Sequenc
     já há linhas suficientes. Partição ausente ou chave de máscara ausente: ``DaedalusError``
     com exit 1 e o caminho procurado.
     """
-    import pandas as pd
-
     kind = layout_of(entity)
     current: Optional[str] = None
     try:
@@ -80,20 +79,19 @@ def read_entity(entity: Any, client: Any, mask_key: Any, files: Optional[Sequenc
                 current = name
                 data = entity.read_data_by_file(name, client, mask_key)
                 paths.append(shown_entity_path(entity, str(entity.path_by_file(name))))
-                if not isinstance(data, pd.DataFrame):
+                if not is_frame(data):
                     return EntityRead(None, paths)
                 frames.append(data)
                 if limit is not None and sum(len(f) for f in frames) >= limit:
                     break
-            frame = pd.concat(frames, ignore_index=True)
-            frame.attrs = dict(frames[0].attrs)
-            return EntityRead(frame, paths)
+            frame = concat_frames([to_polars(f) for f in frames])
+            return EntityRead(to_pandas(frame) if is_pandas(frames[0]) else frame, paths)  # lib de antes da 2.2: pandas
         data = getattr(entity, f"read_data_by_{kind}")(client, mask_key)
     except DaedalusError:
         raise
     except Exception as exc:
         raise read_error(exc, entity, current) from exc
-    return EntityRead(data if isinstance(data, pd.DataFrame) else None, [partition_path(entity)])
+    return EntityRead(data if is_frame(data) else None, [partition_path(entity)])
 
 
 def read_error(exc: BaseException, entity: Any, file: Optional[str] = None) -> DaedalusError:
@@ -189,7 +187,7 @@ def masked_preview(frame: Any, entity_cls: Any, limit: Optional[int] = None) -> 
     ``<filename>_<timestamp>.<ext>``: outro valor (lib de antes da 2.1, com o nome de origem) sai ``***``.
     """
     masks = _masks(entity_cls)
-    head = frame.head(limit) if limit is not None else frame
+    head = to_pandas(frame if limit is None else frame.head(limit))
     collected: List[str] = []
     with undeclared_warnings(collected):
         preview = masks.redact_personal(head, entity_cls)

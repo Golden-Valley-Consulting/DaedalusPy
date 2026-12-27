@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-import pandas as pd
+import polars as pl
 import pytest
 
 from daedaluspy.lib_template.data.base import LocalStorageProvider
@@ -34,6 +34,7 @@ from daedaluspy.pipeline_template.base import (
     Window,
     WriteMode,
 )
+from tests.frame_helpers import put
 from tests.lib_fixtures import (
     MASK,
     AdicionaCliente,
@@ -72,13 +73,14 @@ def results_dir(tmp_path):
 
 def _seed(lake, extra_pedido=False):
     Cliente(date_reference=datetime(2026, 12, 17)).write_data_by_date(Cliente.fake(rows=3, seed=1), lake, MASK)
-    pedidos = pd.DataFrame({
+    pedidos = pl.DataFrame({
         "id_pedido": [1, 1, 2, 3], "item": [1, 2, 1, 1], "cliente_id": [1, 1, 2, 3],
         "valor": ["10.00", "20.50", "5", "7"], "desconto": [1, None, 0, 0],
         "status": ["faturado", "aberto", "cancelado", "faturado"], "data_pedido": ["2026-12-18"] * 4,
     })
     if extra_pedido:
-        pedidos.loc[len(pedidos)] = [9, 1, 99, "1", 0, "aberto", "2026-12-18"]
+        pedidos = pl.concat([pedidos, pl.DataFrame([[9, 1, 99, "1", 0, "aberto", "2026-12-18"]], schema=pedidos.schema,
+                                                  orient="row")])
     PedidoVenda(date_reference=datetime(2026, 12, 18)).write_data_by_date(pedidos, lake, MASK)
 
 
@@ -173,30 +175,30 @@ class TestPipelineConfig:
 class TestPipelineData:
     def test_unknown_and_undeclared_source(self):
         pedidos, clientes = Source(PedidoVenda), Source(Cliente)
-        data = PipelineData.for_test().add(pedidos, pd.DataFrame({"a": [1]})).add(clientes, pd.DataFrame())
+        data = PipelineData.for_test().add(pedidos, pl.DataFrame({"a": [1]})).add(clientes, pl.DataFrame())
         with pytest.raises(UnknownSource, match="Fonte PosicaoEstoque não foi coletada. Fontes: PedidoVenda, Cliente."):
             data.read(Source(PosicaoEstoque))
         with pytest.raises(UnknownSource, match="read espera o Source"):
             data.read("pedidos")
         view = data.for_step(CriaVendaPorItem(pedidos=pedidos))
-        assert view.read(pedidos)["a"].tolist() == [1]
+        assert view.read(pedidos)["a"].to_list() == [1]
         with pytest.raises(UnknownSource, match="não recebeu a fonte Cliente"):
             view.read(clientes)
         with pytest.raises(PipelineError, match="não na visão do step"):
-            view.add(clientes, pd.DataFrame())
+            view.add(clientes, pl.DataFrame())
 
     def test_sources_are_read_only(self):
-        df = pd.DataFrame({"a": [1]})
+        df = pl.DataFrame({"a": [1]})
         pedidos = Source(PedidoVenda)
         data = PipelineData.for_test().add(pedidos, df)
         copy = data.read(pedidos)
-        copy["b"] = 2
+        copy.insert_column(1, pl.Series("b", [2]))
         assert "b" not in df.columns
         with pytest.raises(TypeError):
             data._sources["x"] = df
 
     def test_target_starts_empty(self):
-        assert PipelineData.for_test().target.empty
+        assert PipelineData.for_test().target.is_empty()
 
 
 class TestProcessStep:
@@ -243,7 +245,7 @@ class TestProcessStep:
     def test_step_cannot_assign_target(self):
         class Ruim(ProcessStep):
             def execute(self, data):
-                data.target = pd.DataFrame()
+                data.target = pl.DataFrame()
                 return data.target
 
         with pytest.raises(StepFailed, match="não atribua"):
@@ -260,10 +262,10 @@ class TestStepMetrics:
             cancelados = int((data.target["status"] == "cancelado").sum())
             self.add_metric("itens_cancelados", cancelados)
             self.add_metric("taxa_cancelados", cancelados / len(data.target))
-            return data.target[data.target["status"] != "cancelado"]
+            return data.target.filter(data.target["status"] != "cancelado")
 
     def test_metric_goes_to_the_step_result(self):
-        frame = pd.DataFrame({"status": ["aberto", "cancelado", "cancelado", "faturado"]})
+        frame = pl.DataFrame({"status": ["aberto", "cancelado", "cancelado", "faturado"]})
         step = self.ContaCancelados()
         result = step.run(PipelineData.for_test(target=frame))
         assert result.metrics == (StepMetric("ContaCancelados", "itens_cancelados", 2),
@@ -370,8 +372,8 @@ class TestFlowRun:
         assert result.target_path == SAIDA
         saved = VendaCliente(date_reference=datetime(2026, 12, 18)).read_data_by_date(lake, MASK)
         assert list(saved.columns) == VendaCliente.column_names()  # uf (coluna de trabalho) descartada
-        assert saved["status"].tolist() == ["faturado", "aberto", "faturado"]
-        assert saved["nome_cliente"].str.fullmatch("h1:[0-9a-f]{80}").all()
+        assert saved["status"].to_list() == ["faturado", "aberto", "faturado"]
+        assert saved["nome_cliente"].str.contains("^h1:[0-9a-f]{80}$").all()
         payload = json.loads((results_dir / "run_results.json").read_text())
         assert payload["status"] == "success" and payload["target"]["rows"] == 3
         kinds = [r["kind"] for r in payload["results"]]
@@ -478,7 +480,7 @@ class TestFlowRun:
 
         class Quebra(ProcessStep):
             def execute(self, data):
-                return data.target.assign(valor_liquido=data.target["valor"] + 100)
+                return data.target.with_columns(valor_liquido=pl.col("valor") + 100)
 
         config = venda_config(lake)
         flow = FlowBuilder(config, [CriaVendaPorItem(config.pedidos), AdicionaCliente(config.clientes), Quebra()])
@@ -531,7 +533,7 @@ class TestRunLog:
         assert record.message == "Success: Processamento de VendaCliente no vendas."
         assert record.correlation_id == result.invocation_id == flow.invocation_id
         assert record.context == {"pipeline": "vendas_venda_cliente_clear", "date_reference": "2026-12-18",
-                                  "engine": "pandas", "status": "success", "exit_code": 0}
+                                  "engine": "polars", "status": "success", "exit_code": 0}
         assert record.data["summary"] == result.summary.to_dict()
         assert record.data["target"]["path"] == SAIDA
 
@@ -723,14 +725,14 @@ class TestOwnerGate:
         data = self._flow_with_orphan_source(lake).run_until(AdicionaCliente, DIA)
         assert "nome_cliente" in data.target.columns
         pedidos = Source(PedidoVenda)
-        test_data = PipelineData.for_test().add(pedidos, pd.DataFrame({"id_pedido": [1]}))
+        test_data = PipelineData.for_test().add(pedidos, pl.DataFrame({"id_pedido": [1]}))
         assert CriaVendaPorItem(pedidos=pedidos).run(test_data).success
 
 
 class TestSourcesAndModes:
     def test_window_days_and_optional(self, lake):
         for day in (17, 18):
-            pedidos = PedidoVenda.fake(rows=2, seed=day).assign(id_pedido=[day * 10, day * 10 + 1], status="aberto")
+            pedidos = put(PedidoVenda.fake(rows=2, seed=day), id_pedido=[day * 10, day * 10 + 1], status="aberto")
             PedidoVenda(date_reference=datetime(2026, 12, day)).write_data_by_date(pedidos, lake, MASK)
         source = Source(PedidoVenda, window=Window.days(2))
         assert len(source.read(DIA, lake, MASK)) == 4
@@ -738,7 +740,7 @@ class TestSourcesAndModes:
             Source(PedidoVenda, window=Window.days(3)).read(DIA, lake, MASK)
         assert len(Source(PedidoVenda, window=Window.days(3), optional=True).read(DIA, lake, MASK)) == 4
         empty = Source(PedidoVenda, optional=True).read(date(2026, 1, 1), lake, MASK)
-        assert empty.empty and list(empty.columns) == PedidoVenda.column_names()
+        assert empty.is_empty() and list(empty.columns) == PedidoVenda.column_names()
 
     def test_window_latest_and_columns(self, lake):
         Cliente(date_reference=datetime(2026, 12, 10)).write_data_by_date(Cliente.fake(rows=2, seed=1), lake, MASK)
@@ -753,18 +755,18 @@ class TestSourcesAndModes:
     def test_datetime_source_reads_whole_day(self, lake):
         for hour in (9, 14):
             PosicaoEstoque(date_reference=datetime(2026, 12, 18, hour, 5)).write_data_by_datetime(
-                pd.DataFrame({"sku": [f"s{hour}"], "quantidade": [hour]}), lake, MASK)
+                pl.DataFrame({"sku": [f"s{hour}"], "quantidade": [hour]}), lake, MASK)
         df = Source(PosicaoEstoque).read(DIA, lake, MASK)
         assert sorted(df["sku"]) == ["s14", "s9"]
 
     def test_file_source_adds_arquivo(self, lake):
         nota = NotaFiscalCsv(date_reference=datetime(2026, 12, 18))
-        nota.write_data_by_file(pd.DataFrame({"chave": ["a"], "valor": [1.0]}), "n1.csv", lake, MASK)
-        nota.write_data_by_file(pd.DataFrame({"chave": ["b"], "valor": [2.0]}), "n2.csv", lake, MASK)
+        nota.write_data_by_file(pl.DataFrame({"chave": ["a"], "valor": [1.0]}), "n1.csv", lake, MASK)
+        nota.write_data_by_file(pl.DataFrame({"chave": ["b"], "valor": [2.0]}), "n2.csv", lake, MASK)
         given = {"raw/fiscal/nota_fiscal/2026/12/2026.12.18/n1.csv": "nota_20261218T101500123456Z.parquet",
                  "raw/fiscal/nota_fiscal/2026/12/2026.12.18/n2.csv": "nota_20261218T101500123457Z.parquet"}
         df = Source(NotaFiscalCsv).read(DIA, lake, MASK, names=lambda entity, path: given[path])  # o FlowBuilder dá os nomes
-        assert df["_arquivo"].tolist() == list(given.values())
+        assert df["_arquivo"].to_list() == list(given.values())
 
     def test_service_source_masks_model(self):
         @dataclass
@@ -782,8 +784,8 @@ class TestSourcesAndModes:
         source = Source.service(erp.listar_regioes, model=Regiao)
         assert source.client is erp and source.label == "ErpService.listar_regioes"
         df = source.read(DIA, erp, MASK)
-        assert df["regiao"].tolist() == ["Sudeste", "Nordeste"]
-        assert df["gerente_email"].str.fullmatch("h1:[0-9a-f]{80}").all()
+        assert df["regiao"].to_list() == ["Sudeste", "Nordeste"]
+        assert df["gerente_email"].str.contains("^h1:[0-9a-f]{80}$").all()
         with pytest.raises(PipelineConfigError, match="espera o método do serviço"):
             Source.service(ErpService, model=Regiao)
         with pytest.raises(PipelineConfigError, match="sem model"):
@@ -792,7 +794,7 @@ class TestSourcesAndModes:
     def test_append_and_merge(self, lake):
         def write(mode, rows):
             target = Target(PedidoVenda, client=lake, mode=mode)
-            df = PedidoVenda.fake(rows=len(rows), seed=1).assign(id_pedido=rows, item=1, status="aberto")
+            df = put(PedidoVenda.fake(rows=len(rows), seed=1), id_pedido=rows, item=1, status="aberto")
             target.write(df, DIA, lake, MASK)
 
         write(WriteMode.OVERWRITE_PARTITION, [1, 2])
@@ -857,8 +859,8 @@ class TestSourcesAndModes:
         with pytest.raises(PipelineConfigError, match="stop_on_file_error=True ou False"):
             flow(None)
         nota = NotaFiscalCsv(date_reference=datetime(2026, 12, 18))
-        nota.write_data_by_file(pd.DataFrame({"chave": ["a"], "valor": [1.0]}), "n1.csv", lake, MASK)
-        nota.write_data_by_file(pd.DataFrame({"chave": ["b"], "valor": [2.0]}), "n2.csv", lake, MASK)
+        nota.write_data_by_file(pl.DataFrame({"chave": ["a"], "valor": [1.0]}), "n1.csv", lake, MASK)
+        nota.write_data_by_file(pl.DataFrame({"chave": ["b"], "valor": [2.0]}), "n2.csv", lake, MASK)
         result = flow(True).run(DIA)
         names = [f["file"] for f in result.files]
         assert len(names) == 2 and all(re.fullmatch(r"nota_clear_\d{8}T\d{12}Z\.parquet", n) for n in names)
@@ -869,9 +871,9 @@ class TestSourcesAndModes:
         assert lake.exists(f"clear/fiscal/nota_clear/2026/12/2026.12.18/{names[1]}")
         assert lake.exists("_control/fiscal_nota_clear/arquivos.parquet")
         data = flow(True).run_file("n1.csv", DIA)  # pelo nome no raw
-        assert data.target["chave"].tolist() == ["a"]
-        assert flow(True).run_file(names[1], DIA).target["chave"].tolist() == ["b"]  # pela saída
-        nota.write_data_by_file(pd.DataFrame({"chave": ["c"], "valor": [-1.0]}), "n3.csv", lake, MASK)
+        assert data.target["chave"].to_list() == ["a"]
+        assert flow(True).run_file(names[1], DIA).target["chave"].to_list() == ["b"]  # pela saída
+        nota.write_data_by_file(pl.DataFrame({"chave": ["c"], "valor": [-1.0]}), "n3.csv", lake, MASK)
         with pytest.raises(PipelineFailed, match="1 arquivo\\(s\\) falharam: nota_clear_") as info:
             flow(False).run(DIA)
         # n1 e n2 já passaram com o mesmo etag: só o n3 roda
