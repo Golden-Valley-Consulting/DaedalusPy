@@ -355,7 +355,7 @@ MOSTRA="--help" caso 2 "E2E-00 sem comando sai com 2 e aponta o --help" -- "$DAE
 HELP_DIR="$OUT/ajuda"
 HELP_CMDS=(create-lib discover create-data create-service create-pipeline create-step build-wheel install-library check run
     test doctor path upgrade ls lineage build backfill freshness show docs "docs generate" "docs serve" privacy
-    "privacy ropa" "privacy subject" retention governance "governance export" audit "audit lake")
+    "privacy ropa" "privacy subject" "privacy erase" "privacy incident" "privacy ripd" retention governance "governance export" audit "audit lake")
 apoio ajuda "$HELP_DIR" "${HELP_CMDS[@]}"
 ajuda_ok() {  # ajuda_ok <comando>: --help saiu com 0 e tem "Exemplos:"
     local file="$HELP_DIR/${1// /_}" code why=""

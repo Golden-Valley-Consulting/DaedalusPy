@@ -1,5 +1,5 @@
 """
-Comandos de privacidade: ``privacy ropa``, ``privacy subject`` e ``retention``.
+Comandos de privacidade: ``privacy`` (ropa, subject, erase, incident, ripd) e ``retention``.
 
 Desenho técnico, não parecer jurídico: bases, prazos e finalidades são validados pelo
 encarregado (DPO). Nenhum comando mostra valor pessoal, token HMAC de titular ou segredo.
@@ -7,6 +7,7 @@ encarregado (DPO). Nenhum comando mostra valor pessoal, token HMAC de titular ou
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from collections import Counter
 from datetime import date
@@ -25,12 +26,14 @@ from daedaluspy.commands.base import (
     arg,
 )
 from daedaluspy.commands.common import add_select_arguments, load_project, parse_date, parse_optional_date
+from daedaluspy.commands.privacy_records import IncidentCommand, RipdCommand
 from daedaluspy.governance.artifacts import artifacts_dir, header, write_json
+from daedaluspy.governance.erase import ANONYMIZE, DELETE, EraseReport, SubjectErasure
 from daedaluspy.governance.lake import LakeAccess, select_entities
 from daedaluspy.governance.project import LibGovernance, consumers, lib_module, producers, relative
 from daedaluspy.governance.retention import RetentionJob
 from daedaluspy.governance.subject import SubjectSearch
-from daedaluspy.lib_template.tools.logger.redact import shown_path
+from daedaluspy.lib_template.tools.logger.redact import scrub_text, shown_path
 from daedaluspy.policies import ERROR, default_registry
 from daedaluspy.policies.registry import PolicyRegistry
 from daedaluspy.project.discovery import importable
@@ -54,6 +57,13 @@ de cada entidade (CPF com dígito verificador, e-mail nome@dominio.tld, o format
 rules.identifier("ssn", ...) para outro país, ou texto livre para matrícula e nome): identificador que não vale para nenhum tipo do escopo sai com 2
 e nada é pesquisado. O e-mail só é aceito se alguma entidade declara subject_key de e-mail;
 aí ele é procurado em toda coluna de e-mail.
+"""
+EXAMPLES_ERASE = """Exemplos:
+  printf '%s' "$CPF" | daedaluspy privacy erase                                        # só o plano
+  printf '%s' "$CPF" | daedaluspy privacy erase --keep NotaFiscal="guarda fiscal de 5 anos"
+  printf '%s' "$CPF" | daedaluspy privacy erase --apply --request SAC-2026-0142
+
+O identificador entra só pelo stdin e nunca é ecoado nem gravado. --apply não tem volta: leia o plano antes.
 """
 EXAMPLES_RETENTION = """Exemplos:
   daedaluspy retention --date 2026-12-20                      # só o plano
@@ -332,22 +342,149 @@ class SubjectCommand(Command):
         return CommandResult(message="\n".join(lines), data=data)
 
 
+# ---------------------------------------------------------------------------
+# privacy erase
+# ---------------------------------------------------------------------------
+_REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+
+
+class EraseCommand(Command):
+    name = "erase"
+    help = "Elimina um titular a pedido dele: mostra o plano por padrão; --apply executa"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--apply", action="store_true", help="Executa o plano (sem isso, nada é alterado)")
+        parser.add_argument("--request", help="Protocolo do pedido, sem dado pessoal: obrigatório com --apply")
+        parser.add_argument("--then", choices=(DELETE, ANONYMIZE),
+                            help="Ação em todas as entidades (padrão: a do Retention de cada uma, ou apagar)")
+        parser.add_argument("--keep", action="append", metavar="ENTIDADE=MOTIVO",
+                            help="Não mexe nesta entidade, com o motivo no registro (repita para outras)")
+        parser.add_argument("--lib", help="Só esta lib")
+        parser.add_argument("--root", default=".", help="Pasta do projeto (padrão: a atual)")
+        parser.add_argument("--cpf", "--email", "--identifier", "--id", "--value", dest="forbidden",
+                            help=argparse.SUPPRESS)  # recusado sem eco, como no privacy subject
+        parser.add_argument("leftover", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+        parser.epilog = EXAMPLES_ERASE
+
+    def execute(self, args: Any) -> CommandResult:
+        if arg(args, "forbidden") is not None or arg(args, "leftover"):
+            raise DaedalusError("o identificador entra só pelo stdin; argumento recusado sem eco. Nada foi alterado.",
+                                exit_code=EXIT_USAGE)
+        apply, request = bool(arg(args, "apply", False)), arg(args, "request")
+        if apply and not request:
+            raise DaedalusError("--apply precisa do protocolo do pedido.", exit_code=EXIT_USAGE, where="--request",
+                                fix="--request <protocolo do atendimento>", not_done="Nada foi alterado.", code="REQUEST_REQUIRED")
+        if request and (not _REQUEST.match(request) or scrub_text(request) != request or re.search(r"\d{11}", request)):
+            raise DaedalusError("protocolo inválido (não repetido aqui, pode ser dado pessoal).", exit_code=EXIT_USAGE,
+                                where="--request", fix="use até 64 letras, números, '.', '_' e '-', sem CPF nem e-mail",
+                                not_done="Nada foi alterado.", code="REQUEST_INVALID")
+        identifier = read_identifier()
+        project = load_project(args, libs_required=True)
+        manifest = project.manifest
+        infos = select_entities(project, None, None, arg(args, "lib"))
+        keep = self._keep(arg(args, "keep") or [], {i.class_name for i in infos})
+        reports: Dict[str, EraseReport] = {}
+        with importable(*lib_folders(manifest)):
+            access = LakeAccess(manifest)
+            plans = SubjectCommand._plans(manifest, infos, identifier, access, None, None)
+            jobs = {}
+            outside: List[Tuple[str, str]] = []
+            for lib, search, plan in plans:
+                if plan.declared and not plan.compatible:
+                    outside.extend(plan.incomplete)
+                    continue
+                jobs[lib] = SubjectErasure(search.entities, access.client_for, access.mask_key(lib),
+                                           lib_governance(manifest, lib), then=arg(args, "then"), keep=keep)
+            try:
+                for lib, job in jobs.items():  # o plano de todas antes de mexer na primeira
+                    reports[lib] = job.plan(identifier)
+            except Exception as exc:
+                if is_mask_key_missing(exc):
+                    raise DaedalusError("sem a chave da máscara (DATA_MASK_KEY ou cofre): o titular não pode ser procurado. "
+                                        "Nada foi alterado.", exit_code=EXIT_FAILURE) from None
+                raise DaedalusError(f"a busca do titular falhou: {type(exc).__name__}. Nada foi alterado.") from None
+            if apply:
+                for lib, job in jobs.items():
+                    job.apply(identifier, str(request), reports[lib])
+                    if reports[lib].error:
+                        break
+        del identifier  # nunca guardado no resultado
+        return self._result(manifest, reports, outside, apply, request)
+
+    @staticmethod
+    def _keep(items: Sequence[str], names: Any) -> Dict[str, str]:
+        keep: Dict[str, str] = {}
+        for item in items:
+            name, _, reason = item.partition("=")
+            if name not in names or not reason.strip():
+                raise DaedalusError("--keep precisa de uma entidade da lib e do motivo.", exit_code=EXIT_USAGE, where="--keep",
+                                    fix='--keep Entidade="motivo legal para manter"', not_done="Nada foi alterado.",
+                                    code="KEEP_INVALID")
+            keep[name] = scrub_text(reason.strip())
+        return keep
+
+    @staticmethod
+    def _result(manifest: Manifest, reports: Dict[str, EraseReport], outside: List[Tuple[str, str]], apply: bool,
+                request: Optional[str]) -> CommandResult:
+        items = [(lib, item) for lib, report in reports.items() for item in report.items]
+        incomplete = [*outside, *(pair for report in reports.values() for pair in report.incomplete)]
+        errors = [f"{lib}: {report.error}" for lib, report in reports.items() if report.error]
+        failed = bool(errors or incomplete) or not all(report.ok for report in reports.values())
+        stopped = apply and any(item.changes and item.status == "não feito" for _, item in items)
+        status = ("falhou" if errors or stopped else "incompleto" if failed else "concluído") if apply else "planejado"
+        lines = [f"eliminação a pedido do titular · {request or 'sem protocolo'} · {status}"]
+        for lib, item in items:
+            state = f" [{item.status}]" if apply and item.action not in ("retido",) else ""
+            reason = f" ({item.reason})" if item.reason else ""
+            lines.append(f"  {item.action:<18} {item.rows:>6} linha(s)  {lib}.{item.entity}  {item.path}{reason}{state}")
+        if not items:
+            lines.append("  O titular não aparece no que foi lido.")
+        bases = {f"{lib}.{name}": found for lib, report in reports.items() for name, found in report.bases.items()}
+        if items and not apply:
+            lines.append("Base legal do que foi achado (obrigação legal pode exigir a guarda: use --keep ou legal_hold):")
+            lines.extend(f"  - {name}: {'; '.join(found) or 'nenhuma finalidade declarada'}" for name, found in sorted(bases.items()))
+        skipped = {f"{lib}.{name}": reason for lib, report in reports.items() for name, reason in report.skipped.items()}
+        if skipped:
+            lines.append("Não procurado:")
+            lines.extend(f"  - {name}: {reason}" for name, reason in sorted(skipped.items()))
+        if incomplete:
+            lines.append("Busca incompleta: o titular ainda pode estar em:")
+            lines.extend(f"  - {shown_path(where)}: {reason}" for where, reason in incomplete)
+        lines.extend(f"FALHOU: {error}. Corrija e rode de novo: o que já foi feito não se repete." for error in errors)
+        if apply:
+            lines.append("Elimine também no sistema de origem e nas cópias fora do lake: a próxima carga traria o titular de volta.")
+        elif items:
+            lines.append("Plano apenas: nada foi alterado. Rode de novo com --apply --request <protocolo> para executar.")
+        data: Dict[str, Any] = {
+            **header(manifest), "request": request, "applied": apply, "status": status,
+            "libs_result": {lib: report.to_dict() for lib, report in reports.items()},
+        }
+        if apply:
+            stamp = re.sub(r"[^0-9TZ]", "", str(data["generated_at"]))
+            path = write_json(artifacts_dir(manifest.root) / "erase" / f"{request}_{stamp}.json", data)
+            lines.append(f"Registro (sem dado pessoal): {relative(manifest, path)}. Guarde-o no processo do pedido.")
+        return CommandResult(message="\n".join(lines), data=data, exit_code=EXIT_FAILURE if failed else EXIT_OK)
+
+
 class PrivacyCommand(CommandGroup):
-    """Grupo ``privacy``: ``ropa`` e ``subject``. ``lgpd`` é o nome antigo e continua valendo."""
+    """Grupo ``privacy``: ``ropa``, ``subject``, ``erase``, ``incident`` e ``ripd``. ``lgpd`` é o nome antigo e continua valendo."""
 
     name = "privacy"
     aliases = ("lgpd",)
-    help = "Privacidade (LGPD, GDPR, CCPA...): registro das operações (ropa) e busca de titular (subject)"
+    help = "Privacidade (LGPD, GDPR, CCPA...): registro das operações, titular, incidente e RIPD"
     description = ("Privacidade, pelas leis que a empresa declara em governance/organization.py: ropa grava o registro\n"
-                   "das operações de tratamento a partir do código; subject procura um titular no lake, com o\n"
-                   "identificador só pelo stdin.")
+                   "das operações de tratamento a partir do código; subject procura um titular no lake e erase o elimina,\n"
+                   "com o identificador só pelo stdin; incident registra um incidente e seus prazos; ripd gera o relatório\n"
+                   "de impacto.")
     examples = (
         "daedaluspy privacy ropa",
         "daedaluspy privacy ropa --select owner:vendas --json",
         "printf '%s' \"$CPF\" | daedaluspy privacy subject --from 2026-01-01 --to 2026-12-31",
-        "daedaluspy privacy subject --help",
+        "printf '%s' \"$CPF\" | daedaluspy privacy erase --apply --request SAC-2026-0142",
+        "daedaluspy privacy incident --id INC-2026-01 --discovered 2026-12-20T14:30 --entities Cliente",
+        "daedaluspy privacy ripd",
     )
-    subcommands = (RopaCommand, SubjectCommand)
+    subcommands = (RopaCommand, SubjectCommand, EraseCommand, IncidentCommand, RipdCommand)
 
 
 # ---------------------------------------------------------------------------
