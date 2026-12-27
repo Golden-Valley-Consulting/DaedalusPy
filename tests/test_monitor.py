@@ -241,7 +241,7 @@ def test_output_writes_a_page_that_opens_alone(shop_model, art, cli_runner, tmp_
     page = (folder / "index.html").read_text(encoding="utf-8")
     assert "http://" not in page and "https://" not in page and "<style" not in page  # nada de fora, e o CSP vale
     assert "innerHTML" not in (folder / "app.js").read_text(encoding="utf-8")  # texto do projeto nunca vira HTML
-    data = json.loads(re.search(r"window\.DAEDALUSPY_MONITOR = (.*);\n", (folder / "data.js").read_text(encoding="ascii")).group(1))
+    data = json.loads(re.search(r"window\.DAEDALUSPY_MONITOR = (.*);\n", (folder / "data.js").read_text(encoding="ascii")).group(1))["test"]
     assert data["meta"]["live"] is False and any(r["ok"] for p in data["pipelines"] for r in p["runs"])
     blocked = tmp_path / "arquivo"
     blocked.write_text("x", encoding="utf-8")
@@ -262,7 +262,7 @@ def test_server_serves_only_the_page_on_loopback(shop_model, art, monkeypatch, c
                 assert response.headers["Content-Type"].startswith(kind) and "default-src 'self'" in response.headers["Content-Security-Policy"]
         with urllib.request.urlopen(base + "/data.json") as response:  # noqa: S310
             body = json.loads(response.read())
-        assert body["version"] and body["data"]["meta"]["live"]
+        assert body["version"] and body["data"]["local"]["meta"]["live"] and "collector" not in body
 
         def status(request):
             with pytest.raises(urllib.error.HTTPError) as error:
@@ -276,7 +276,7 @@ def test_server_serves_only_the_page_on_loopback(shop_model, art, monkeypatch, c
         def boom():
             raise ValueError("artefato quebrado")
 
-        monkeypatch.setattr(monitor, "snapshot", boom)
+        monkeypatch.setattr(monitor, "page", boom)
         assert status(base + "/data.json") == 500 and "artefato quebrado" in capsys.readouterr().err
     finally:
         server.shutdown()

@@ -25,12 +25,13 @@ from daedaluspy._validation import DaedalusError, describe_exception
 from daedaluspy.governance import records, retention
 from daedaluspy.governance.artifacts import artifacts_dir, git_commit, read_json, run_results_dir, safe_text
 from daedaluspy.governance.glossary import build_glossary
+from daedaluspy.governance.indicators import INDICATORS, SCORE, TARGETS_FILE, build_indicators, load_targets
 from daedaluspy.governance.project import entity_laws, organization
 from daedaluspy.governance.quality import FAILED, NOT_MEASURED, average, build_scores, score_history
 from daedaluspy.governance.ropa import build_ropa
 from daedaluspy.lib_template.tools.text import plural
 from daedaluspy.policies import default_registry
-from daedaluspy.project.artifacts import iso, utc_now
+from daedaluspy.project.artifacts import iso, reading, utc_now
 from daedaluspy.project.discovery import purge_modules
 from daedaluspy.project.monitoring import pipeline_history
 from daedaluspy.project.project import Project
@@ -39,6 +40,11 @@ SCHEMA_VERSION = "1"
 CRITICAL, WARNING, INFO = "critical", "warning", "info"
 RUNS_PER_PIPELINE = 90
 REFRESH_AFTER = 60  # segundos: sem mudança em arquivo, as idades são recalculadas depois disto
+# A nuvem de cada provedor da lib: é por ela que a página separa o projeto multicloud.
+CLOUDS = {"azure": "Azure", "synapse_sql": "Azure", "onelake": "Microsoft Fabric", "fabric_warehouse": "Microsoft Fabric",
+          "aws": "AWS", "redshift": "AWS", "glue": "AWS", "google": "Google Cloud", "bigquery": "Google Cloud", "databricks": "Databricks",
+          "unity": "Databricks", "snowflake": "Snowflake", "snowflake_db": "Snowflake", "local": "Local"}
+_STAGES = (("prod", "prd"), ("pre", "stag", "stg", "homolog", "hml", "hom", "qa"), ("ci", "test"), ("dev", "local"))  # a ordem dos ambientes na página
 _ORDER = {CRITICAL: 0, WARNING: 1, INFO: 2}
 _ENGINEERING = "engenharia de dados"
 _PRIVACY = "encarregado"
@@ -480,14 +486,28 @@ def _evidence(root: Path, now: datetime) -> Tuple[List[Dict[str, Any]], Dict[str
         folder = run_results_dir(root) if key == "quality" else artifacts_dir(root)
         document = documents[key] = read_json(folder / name)
         at = _measured_at(document)
+        if key == "audit_lake" and document is None and documents.get("audit_cloud") is not None:
+            continue  # a auditoria da nuvem já faz tudo o que a do lake faz
         age = _hours(at, now)
         state = "ausente" if document is None else "velha" if age is None or age > limit * 24 else "em dia"
         found.append({"id": key, "title": title, "command": command, "at": at, "age_hours": age, "max_age_days": limit, "state": state})
     return found, documents
 
 
-def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Optional[Path] = None) -> Dict[str, Any]:
-    """O retrato inteiro, pronto para virar JSON. ``given`` é o nome pelo qual a pasta do projeto foi aberta."""
+def _targets(root: Path) -> Tuple[Dict[str, Tuple[float, float]], Optional[str]]:
+    """As metas do projeto; arquivo quebrado deixa as de fábrica e diz o erro na página."""
+    try:
+        return load_targets(root), None
+    except DaedalusError as exc:
+        return {i.id: (i.target, i.tolerance) for i in (*INDICATORS, SCORE)}, exc.message
+
+
+def cloud_of(entity: Mapping[str, Any]) -> str:
+    return CLOUDS.get(str((entity.get("storage") or {}).get("provider")), "Outro banco")
+
+
+def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Optional[Path] = None, environment: str = "local") -> Dict[str, Any]:
+    """O retrato inteiro de um ambiente, pronto para virar JSON. ``given`` é o nome pelo qual a pasta do projeto foi aberta."""
     now = now or utc_now()
     manifest = code.project.manifest
     root = Path(manifest.root)
@@ -510,7 +530,7 @@ def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Option
             "id": key, "name": name, "lib": entity.get("lib"), "tier": entity.get("tier"), "description": entity.get("description"),
             "domain": domain.get("name"), "owner": _owner(entity), "owner_contact": (domain.get("owner") or {}).get("contact"),
             "steward": (domain.get("steward") or {}).get("role"), "steward_contact": (domain.get("steward") or {}).get("contact"),
-            "format": entity.get("format"), "layout": entity.get("layout"), "storage": entity.get("storage"), "file": entity.get("file"),
+            "format": entity.get("format"), "layout": entity.get("layout"), "storage": entity.get("storage"), "file": entity.get("file"), "home": cloud_of(entity),
             "classification": entity.get("classification"), "primary_key": entity.get("primary_key") or [], "columns": _columns(entity),
             "personal": sum(1 for c in entity.get("columns") or [] if c.get("personal")), "error": safe_text(entity.get("error")),
             "produced_by": entity.get("produced_by") or [], "consumed_by": entity.get("consumed_by") or [],
@@ -531,12 +551,13 @@ def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Option
         for run in runs:
             run["redone"] = not run["ok"] and (run["pipeline"], run["date"]) not in pending
     broken = Counter(str(run["pipeline"]) for run in failures)
+    homes = {e["id"]: e["home"] for e in entities}
     pipelines = []
     for name in sorted(set(code.artifact["pipelines"]) | set(kept)):
         info, node = code.artifact["pipelines"].get(name) or {}, nodes.get(name) or {}
         pipelines.append({
             "id": name, "description": info.get("description"), "domain": node.get("domain"), "owner": node.get("owner"),
-            "tags": info.get("tags") or [], "engine": info.get("engine"), "target": info.get("target"), "in_code": bool(info),
+            "tags": info.get("tags") or [], "engine": info.get("engine"), "target": info.get("target"), "home": homes.get(str(info.get("target"))), "in_code": bool(info),
             "sources": [str(s.get("node")) for s in (info.get("sources") or {}).values()],
             "steps": [{"n": s.get("n"), "name": s.get("name"), "description": s.get("description")} for s in info.get("steps") or []],
             "open_failures": broken[name], "runs": kept.get(name, []),
@@ -545,6 +566,8 @@ def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Option
     findings = [_finding("Código", f) for f in code.artifact.get("findings") or []]
     for source, key in (("Nuvem", "audit_cloud"), ("Lake", "audit_lake")):
         findings += [_finding(source, f) for f in (documents[key] or {}).get("findings") or []]
+    targets, targets_error = _targets(root)
+    published = read_json(artifacts_dir(root) / "environment.json") or {}
     snapshot: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "meta": {
@@ -552,6 +575,8 @@ def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Option
             "generated_at": iso(now), "daedaluspy_version": __version__, "git_commit": code.commit, "live": False, "code_error": None,
             "libs": [{"name": lib["name"], "version": lib.get("template_version")} for lib in code.artifact["project"]["libs"]],
             "laws": [law.code() for law in code.company_laws()], "warnings": warnings,
+            "environment": environment, "published_at": published.get("published_at"), "published_commit": published.get("git_commit"),
+            "targets_error": targets_error,
         },
         "entities": entities, "pipelines": pipelines, "open_failures": failures,
         "nodes": [{"id": n["id"], "type": n["type"], "tier": n.get("tier"), "domain": n.get("domain"), "pii": bool(n.get("pii"))}
@@ -559,6 +584,7 @@ def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Option
         "edges": [{"source": e["source"], "target": e["target"]} for e in code.artifact["edges"]],
         "privacy": {"incidents": _incidents(root, code, now), "ripd": _ripd(root), "erasures": _erasures(root)},
         "retention": _retention(documents["retention"]), "findings": findings, "evidence": evidence, "glossary": code.glossary,
+        "indicators": build_indicators(entities, pipelines, targets),
     }
     snapshot = dict(_portable(snapshot, root, given))
     snapshot["attention"] = _Attention(snapshot).build()
@@ -638,7 +664,8 @@ def _summary(snapshot: Mapping[str, Any], scores: List[Any]) -> Dict[str, Any]:
 class Monitor:
     """O retrato sempre atual de um projeto. Pode ser chamado por várias conexões ao mesmo tempo."""
 
-    def __init__(self, root: Path, live: bool = False, clock: Callable[[], datetime] = utc_now) -> None:
+    def __init__(self, root: Path, live: bool = False, clock: Callable[[], datetime] = utc_now,
+                 environment: str = "local") -> None:
         self.given = Path(root).absolute()
         self.root = self.given.resolve()
         self.live = live
@@ -647,11 +674,11 @@ class Monitor:
         self._code_mark = _fingerprint(CodeView.files(self.root))
         self._code = CodeView(self.root)
         self._code_error: Optional[str] = None
-        self._data_mark = ""
-        self._built: Optional[datetime] = None
-        self._body: Tuple[str, Dict[str, Any]] = ("", {})
+        self.environments: Dict[str, Optional[Path]] = {environment: None}  # None: os artefatos deste computador
+        self._built: Dict[str, Tuple[str, datetime, str, Dict[str, Any]]] = {}  # ambiente → marca, quando, versão, retrato
 
     def _data_files(self) -> List[Path]:
+        """O que alimenta o retrato do ambiente em leitura."""
         folders = {artifacts_dir(self.root), run_results_dir(self.root)}
         found = [p for folder in folders for pattern in ("*.json", "erase/*.json", "pipelines/*/*.json", "pipelines/*/history/*.json")
                  for p in folder.glob(pattern)]
@@ -669,20 +696,40 @@ class Monitor:
             self._code_error = None
         except Exception as exc:  # noqa: BLE001  (qualquer erro do código do usuário: a página segue de pé)
             self._code_error = _portable(safe_text(describe_exception(exc)), self.root, self.given)
-        self._data_mark = ""
+        self._built.clear()
 
-    def snapshot(self) -> Tuple[str, Dict[str, Any]]:
-        """``(versão, retrato)``. A versão só muda quando algo além do horário muda."""
+    def _of(self, name: str, folder: Optional[Path]) -> Tuple[str, Dict[str, Any]]:
+        with reading(folder):
+            now, mark = self.clock(), _fingerprint([*self._data_files(), self.root / TARGETS_FILE])
+            known = self._built.get(name)
+            if known is not None and known[0] == mark and (now - known[1]).total_seconds() < REFRESH_AFTER:
+                return known[2], known[3]
+            snapshot = build_snapshot(self._code, now, self.given, name)
+        snapshot["meta"].update(live=self.live, code_error=self._code_error)
+        stable = json.dumps(_without_age(snapshot), sort_keys=True, default=str)
+        version = hashlib.sha256(stable.encode("utf-8")).hexdigest()[:16]
+        self._built[name] = (mark, now, version, snapshot)
+        return version, snapshot
+
+    def page(self) -> Tuple[str, Dict[str, Dict[str, Any]]]:
+        """``(versão, {ambiente: retrato})``, com a produção primeiro. A versão só muda quando algo além do horário muda."""
         with self._lock:
             self._reload()
-            now, mark = self.clock(), _fingerprint(self._data_files())
-            if mark != self._data_mark or self._built is None or (now - self._built).total_seconds() >= REFRESH_AFTER:
-                snapshot = build_snapshot(self._code, now, self.given)
-                snapshot["meta"].update(live=self.live, code_error=self._code_error)
-                stable = json.dumps(_without_age(snapshot), sort_keys=True, default=str)
-                self._body = (hashlib.sha256(stable.encode("utf-8")).hexdigest()[:16], snapshot)
-                self._data_mark, self._built = mark, now
-            return self._body
+            names = sorted(self.environments, key=lambda n: (next((i for i, start in enumerate(_STAGES) if n.startswith(start)), len(_STAGES)), n))
+            built = {name: self._of(name, self.environments[name]) for name in names}
+            version = "-".join(f"{name}.{built[name][0]}" for name in names)
+            return hashlib.sha256(version.encode("utf-8")).hexdigest()[:16], {name: built[name][1] for name in names}
+
+    def snapshot(self) -> Tuple[str, Dict[str, Any]]:
+        """A versão e o retrato do primeiro ambiente."""
+        version, found = self.page()
+        return version, next(iter(found.values()))
+
+    def show(self, folders: Mapping[str, Path]) -> None:
+        """Troca os ambientes da página pelos que o ``--from`` trouxe."""
+        with self._lock:
+            self.environments = dict(folders)
+            self._built = {name: built for name, built in self._built.items() if name in folders}
 
 
 __all__ = ["CRITICAL", "INFO", "WARNING", "CodeView", "Monitor", "build_snapshot", "compact_run", "freshness_now", "open_failures"]

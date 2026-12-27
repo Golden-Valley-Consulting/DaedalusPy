@@ -7,7 +7,9 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Adicionado
 - **`daedaluspy monitor`**: página de governança ao vivo, com o que pede ação e de quem é, execuções por data, qualidade,
-  catálogo, linhagem, privacidade e conformidade. Os gráficos filtram as listas. Uma falha fica à vista até a mesma data ser refeita. `--output` grava a
+  catálogo, linhagem, privacidade e conformidade. Os gráficos filtram as listas, e as
+  cores vêm da meta de cada indicador, por área do DAMA-DMBOK. Mostra os ambientes e as nuvens lado a lado: cada ambiente mede e publica com
+  `--collect --publish`, e a página busca com `--from`, pelo botão ou sozinha com `--every`. Uma falha fica à vista até a mesma data ser refeita. `--output` grava a
   página, e `--check` sai com 3 se há problema crítico.
 - **`daedaluspy privacy erase`**: elimina um titular a pedido dele, em arquivo e tabela, com plano, protocolo e conferência no
   fim. Respeita `legal_hold` e `--keep`.

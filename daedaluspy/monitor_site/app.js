@@ -3,10 +3,11 @@
 // picks[tela] e a lista mostra só o que foi escolhido.
 (function () {
   "use strict";
-  var DATA = window.DAEDALUSPY_MONITOR || null;
+  var PAGE = window.DAEDALUSPY_MONITOR || {};  // ambiente: retrato
+  var DATA = null;  // o retrato do ambiente escolhido
   var POLL = 15000;
-  var version = null, lost = false, waiting = false;
-  var filters = {}, opened = {}, picks = {}, scope = { domain: "", days: 14 };
+  var version = null, lost = false, waiting = false, collector = null, token = "";
+  var filters = {}, opened = {}, picks = {}, scope = { env: "", domain: "", cloud: "", days: 14 };
   var main = document.getElementById("conteudo");
   var tip = document.getElementById("tip");
   var SVG = "http://www.w3.org/2000/svg";
@@ -85,6 +86,8 @@
    OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
   */
   var LUCIDE = {
+    target: [["circle", { cx: 12, cy: 12, r: 10 }], ["circle", { cx: 12, cy: 12, r: 6 }], ["circle", { cx: 12, cy: 12, r: 2 }]],
+    layers: [["path", { d: "m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" }], ["path", { d: "m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" }], ["path", { d: "m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" }]],
     compass: [["path", { d: "m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z" }], ["circle", { cx: 12, cy: 12, r: 10 }]],
     workflow: [["rect", { width: 8, height: 8, x: 3, y: 3, rx: 2 }], ["path", { d: "M7 11v4a2 2 0 0 0 2 2h4" }], ["rect", { width: 8, height: 8, x: 13, y: 13, rx: 2 }]],
     gauge: [["path", { d: "m12 14 4-4" }], ["path", { d: "M3.34 19a10 10 0 1 1 17.32 0" }]],
@@ -201,15 +204,29 @@
     var key = view + "." + name, value = filters[key] || options[0][0];
     return { value: value, control: segmented(name, options, value, function (v) { filters[key] = v; }) };
   }
-  // use: "domain" e "days" ligam os controles que valem para a tela inteira
+  function picker(name, options, value, all, change) {
+    var select = h("select", { "data-key": "scope:" + name }, all && h("option", { value: "" }, all), options.map(function (o) { return h("option", { value: o, selected: o === value }, o); }));
+    select.addEventListener("input", function () { change(select.value); redraw("scope:" + name); });
+    return h("label", null, name, select);
+  }
+  function enter(name) {  // troca de ambiente; o que não existe lá sai do filtro
+    scope.env = name;
+    DATA = PAGE[name];
+    if (scope.domain && !DATA.entities.some(function (e) { return e.domain === scope.domain; })) { scope.domain = ""; }
+    if (scope.cloud && !DATA.entities.some(function (e) { return e.home === scope.cloud; })) { scope.cloud = ""; }
+    try { localStorage.setItem("daedaluspy-ambiente", name); } catch (error) { /* navegador sem armazenamento */ }
+  }
+  function within(name, read) { var now = DATA; DATA = PAGE[name]; try { return read(); } finally { DATA = now; } }
+  // use: "domain" (com a nuvem) e "days" ligam os controles que valem para a tela inteira
   function top(title, text, use, back) {
-    var domains = unique(DATA.entities.concat(DATA.pipelines).map(function (e) { return e.domain; })).sort(), controls = [];
+    var domains = unique(DATA.entities.concat(DATA.pipelines).map(function (e) { return e.domain; })).sort(), clouds = unique(DATA.entities.map(function (e) { return e.home; })).sort(), controls = [], names = Object.keys(PAGE);
+    if (names.length > 1 && names.length < 5) { controls.push(h("div", { "class": "field" }, "Ambiente", segmented("Ambiente", names.map(function (n) { return [n, n]; }), scope.env, enter))); }
+    else if (names.length > 4) { controls.push(picker("Ambiente", names, scope.env, null, enter)); }
     if (/domain/.test(use || "") && domains.length > 1) {
-      var select = h("select", { "data-key": "domain" }, h("option", { value: "" }, "Todos"), domains.map(function (d) { return h("option", { value: d, selected: d === scope.domain }, d); }));
-      select.addEventListener("input", function () { scope.domain = select.value; redraw("domain"); });
-      controls.push(h("label", null, "Domínio", select));
+      controls.push(picker("Domínio", domains, scope.domain, "Todos", function (v) { scope.domain = v; }));
     }
-    if (/days/.test(use || "")) { controls.push(segmented("Período", [[7, "7 dias"], [14, "14 dias"], [30, "30 dias"], [90, "90 dias"]], scope.days, function (v) { scope.days = v; })); }
+    if (/domain/.test(use || "") && clouds.length > 1) { controls.push(picker("Nuvem", clouds, scope.cloud, "Todas", function (v) { scope.cloud = v; })); }
+    if (/days/.test(use || "")) { controls.push(h("div", { "class": "field" }, "Período", segmented("Período", [[7, "7 dias"], [14, "14 dias"], [30, "30 dias"], [90, "90 dias"]], scope.days, function (v) { scope.days = v; }))); }
     return h("header", { "class": "top" }, h("div", null, back && h("p", { "class": "crumb" }, h("a", { href: back[0] }, back[1])), h("h1", null, title), text && h("p", { "class": "soft" }, text)), controls.length > 0 && h("div", { "class": "controls" }, controls));
   }
   function panel() { return h("div", { "class": "bento" }, [].slice.call(arguments)); }
@@ -247,6 +264,10 @@
   }
 
   // --- gráficos: todos usam as tintas do cartão ----------------------------------------------------
+  // A cor de situação sai da meta e da tolerância do indicador, e nunca do gosto de quem desenhou a tela.
+  function grade(value, target, tolerance) { return value === null || value === undefined ? "none" : value >= target ? "good" : value >= tolerance ? "warn" : "bad"; }
+  function scoreGrade(value) { return grade(value, DATA.indicators.score[0], DATA.indicators.score[1]); }
+  function tint(node, kind) { node.classList.add("t-" + kind); return node; }
   var COLOR = { good: "var(--good)", warn: "var(--warn)", bad: "var(--bad)", none: "var(--none)", series: "var(--series)" };
   var watcher = new ResizeObserver(function (entries) {
     entries.forEach(function (entry) {
@@ -358,15 +379,15 @@
       days.forEach(function (d, i) { if (i % every === (days.length - 1) % every) { put(svg, [s("text", { x: X(i), y: H - 6, "text-anchor": i === days.length - 1 ? "end" : "middle" }, day(d).slice(0, 5))]); } });
       var drawn = {}, focus = options.focus || (series.some(function (one) { return one.fixed; }) ? "" : undefined), ordered = series.slice().sort(function (a, b) { return (a.key === focus) - (b.key === focus); });
       ordered.forEach(function (one) {
-        var strong = series.length === 1 || one.key === focus, color = strong ? "var(--series)" : "var(--axis)", path = "", pen = "M", dots = [], first = null, last = null;
+        var strong = series.length === 1 || one.key === focus, color = strong ? "var(--focal)" : "var(--axis)", path = "", pen = "M", dots = [], first = null, last = null;
         days.forEach(function (d, i) {
           var v = one.points[d];
           if (v === undefined || v === null) { return; }
           path += pen + X(i) + " " + Y(v); pen = "L"; first = first === null ? X(i) : first; last = X(i);
-          dots.push((color === "var(--series)") && s("circle", { cx: X(i), cy: Y(v), r: days.length > 45 ? 2 : 4, fill: color, stroke: "var(--card)", "stroke-width": 1.5 }));
+          dots.push(strong && s("circle", { cx: X(i), cy: Y(v), r: days.length > 45 ? 2 : 4, fill: color, stroke: "var(--card)", "stroke-width": 1.5 }));
         });
-        put(svg, [strong && color === "var(--series)" && dots.length > 1 && s("path", { d: path + "L" + last + " " + Y(low) + "L" + first + " " + Y(low) + "z", fill: "var(--series)", opacity: 0.12 }),
-          s("path", { d: path, fill: "none", stroke: color, "stroke-width": color === "var(--series)" ? 3 : 1.5, opacity: color === "var(--series)" ? 1 : 0.55, "stroke-linejoin": "round" }), dots]);
+        put(svg, [strong && dots.length > 1 && s("path", { d: path + "L" + last + " " + Y(low) + "L" + first + " " + Y(low) + "z", fill: color, opacity: 0.12 }),
+          s("path", { d: path, fill: "none", stroke: color, "stroke-width": strong ? 3 : 1.5, opacity: strong ? 1 : 0.55, "stroke-linejoin": "round" }), dots]);
         if (one.key !== undefined) { drawn[one.key] = path; }
       });
       var near = s("path", { fill: "none", stroke: "var(--ink)", "stroke-width": 3, "stroke-linejoin": "round", visibility: "hidden" }), closest = null;
@@ -399,19 +420,19 @@
     DIMENSIONS.forEach(function (d, i) {
       var v = values[d], radius = 102 - i * 13;
       put(svg, [s("circle", { cx: 110, cy: 110, r: radius, fill: "none", stroke: "var(--track)", "stroke-width": 9, "stroke-dasharray": v === null || v === undefined ? "2 5" : null })]);
-      if (v) { var ring = hint(arc(radius, 9, v < 100 && view === undefined ? "var(--series)" : "var(--series)", 0, v / 100), capital(d) + "\n" + number(v, 1) + " de 100"); if (view && dim(view, "dimension", d)) { ring.classList.add("dim"); } put(svg, [ring]); }
+      if (v) { var ring = hint(arc(radius, 9, COLOR[scoreGrade(v)], 0, v / 100), capital(d) + "\n" + number(v, 1) + " de 100"); if (view && dim(view, "dimension", d)) { ring.classList.add("dim"); } put(svg, [ring]); }
     });
     put(svg, [s("text", { "class": "mid", x: 110, y: 120, "text-anchor": "middle" }, middle)]);
     return h("div", { "class": "round" }, svg, h("div", { "class": "key" }, DIMENSIONS.map(function (d) {
       var v = values[d], none = v === null || v === undefined, dot = h("i");
-      dot.style.background = none ? "var(--track)" : "var(--series)";
+      dot.style.background = none ? "var(--track)" : COLOR[scoreGrade(v)];
       var node = h("button", { type: "button", "class": "pick" + (view && dim(view, "dimension", d) ? " dim" : ""), "aria-pressed": view ? String(has(view, "dimension", d)) : null, "data-key": "dimension:" + d, disabled: !view }, dot, h("span", null, capital(d)), h("b", null, none ? "sem regra" : number(v, 1)));
       return view ? press(node, function () { toggle(view, "dimension", d, capital(d)); }) : node;
     }), under && h("p", { "class": "small soft" }, under)));
   }
 
   // --- o que os dados dizem ------------------------------------------------------------------------
-  function inScope(item) { return !scope.domain || item.domain === scope.domain; }
+  function inScope(item) { return (!scope.domain || item.domain === scope.domain) && (!scope.cloud || item.home === scope.cloud); }
   function entities() { return DATA.entities.filter(inScope); }
   function pipelines() { return DATA.pipelines.filter(inScope); }
   function iso(date) { return date.toISOString().slice(0, 10); }
@@ -432,8 +453,9 @@
   function runKind(run) { return run.ok ? "ok" : run.redone ? "redone" : "open"; }
   var GROUPS = { "Guarda": "Privacidade", "Código": "Conformidade", "Nuvem": "Conformidade", "Lake": "Conformidade" };
   function groupOf(item) { return GROUPS[item.area] || item.area; }
-  function domainOf(item) { var t = item.target && (entity(item.target.id) || pipeline(item.target.id)); return t ? t.domain : null; }
-  function attention() { return DATA.attention.filter(function (i) { return !scope.domain || domainOf(i) === scope.domain; }); }
+  function belongs(id) { var item = entity(id) || pipeline(id); return !!item && inScope(item); }
+  function scoped() { return !!(scope.domain || scope.cloud); }
+  function attention() { return DATA.attention.filter(function (i) { return !scoped() || (i.target && belongs(i.target.id)); }); }
   function byDomain(e) { return e.domain || "sem domínio"; }
   function qualityState(e) {
     var q = e.quality;
@@ -628,14 +650,93 @@
     var now = chosen(view).severity, pickLevel = h("div", { "class": "seg", role: "group", "aria-label": "Gravidade" }, levels.map(function (l) {
       return press(h("button", { type: "button", "aria-pressed": String(!!now && now.value === l[0]), "data-key": "severity:" + l[0] }, l[1]), function () { toggle(view, "severity", l[0], LEVEL[l[0]][1]); });
     }));
-    return [top(title, many(mine.length, "entidade") + " e " + many(flows.length, "pipeline") + (scope.domain ? " no domínio " + scope.domain : " em " + many(DATA.domains.length, "domínio")) + ".", "domain days"),
+    return [top(title, many(mine.length, "entidade") + " e " + many(flows.length, "pipeline") + (scope.domain ? " no domínio " + scope.domain : " em " + many(DATA.domains.length, "domínio")) + (scope.cloud ? ", em " + scope.cloud : "") + ".", "domain days"),
       panel(card("navy w4", "Situação das entidades", "Clique numa fatia para ver quais são", donut("Situação das entidades", healthParts(mine), good + "/" + mine.length, "em ordem", null, "health", function (p) { go("catalogo", "health", p.key, p.label); })),
         card("w8", "Onde estão os problemas", "Clique numa área para filtrar a lista", [problemBars(view, items), legend([["Crítico", COLOR.bad], ["Atenção", COLOR.warn], ["Aviso", COLOR.none]])], pickLevel),
+        card("w8", "Governança por área do DAMA-DMBOK", "Quantos indicadores estão na meta. Clique para ver quais", [areaBars(indicators(), null, function (r) { go("governanca", "area", r.key, r.name); }), gradeLegend()], h("a", { href: "#/governanca" }, "Abrir")),
+        h("div", { "class": "side w4" }, card("", "Nota média de qualidade", "Meta " + number(DATA.indicators.score[0]) + ", tolerância " + number(DATA.indicators.score[1]), [h("p", { "class": "big g-" + scoreGrade(score) }, number(score, 1), h("small", null, "de 100")), lines("Nota média por data", days, [{ key: "media", name: "Nota média", points: mean }], 190, { high: 100, low: function (v) { return v >= 100 ? 90 : Math.max(0, Math.floor((v - 2) / 10) * 10); }, format: function (v) { return number(v, 1); } })], h("a", { href: "#/qualidade" }, "Abrir")),
+          card("", "Validade das medições", "Depois do traço, a medição está velha", proofBars(true))),
         card("w8", "Execuções por data do dado", "Clique num dia para abrir as execuções dele", [dateColumns(flows, days, 210, null, function (g) { go("execucoes", "date", g.key, g.name); }), legend([["Concluída", COLOR.series], ["Falha por refazer", COLOR.bad]])]),
-        card("sun w4", "Nota média de qualidade", null, [h("p", { "class": "big" }, number(score, 1), h("small", null, "de 100")), lines("Nota média por data", days, [{ key: "media", name: "Nota média", points: mean }], 130, { high: 100, low: function (v) { return v >= 100 ? 90 : Math.max(0, Math.floor((v - 2) / 10) * 10); }, format: function (v) { return number(v, 1); } })], h("a", { href: "#/qualidade" }, "Abrir")),
-        card("w6", "Idade do dado contra o prazo", "O traço forte é o limite de atraso", freshBars(mine)),
-        card("w6", "Validade das medições", "Depois do traço, a medição está velha", proofBars(true))),
+        card("w4", "Idade do dado contra o prazo", "O traço forte é o limite de atraso", freshBars(mine))),
       below(view, "O que fazer agora", todo(found))];
+  }
+  // Os indicadores recalculados para o domínio e a nuvem escolhidos: o servidor manda quem passou e quem não passou.
+  function indicators(domain) {
+    function mine(id) { var x = entity(id) || pipeline(id); return !!x && inScope(x) && (domain === undefined || byDomain(x) === domain); }
+    return DATA.indicators.items.map(function (i) {
+      var ok = i.ok.filter(mine), bad = i.bad.filter(mine), value = ok.length + bad.length ? 100 * ok.length / (ok.length + bad.length) : null;
+      return { id: i.id, area: i.area, title: i.title, how: i.how, unit: i.unit, target: i.target, tolerance: i.tolerance, ok: ok, bad: bad, value: value, level: grade(value, i.target, i.tolerance) };
+    });
+  }
+  var GRADES = [["good", "Na meta"], ["warn", "Na tolerância"], ["bad", "Abaixo da tolerância"], ["none", "Sem medição"]];
+  function gradeName(kind) { return GRADES.filter(function (g) { return g[0] === kind; })[0][1]; }
+  function gradeLegend() { return legend(GRADES.map(function (g) { return [g[1], COLOR[g[0]]]; })); }
+  function areaBars(items, view, run) {
+    return bars("Indicadores por área", DATA.indicators.areas.map(function (a) {
+      var own = items.filter(function (i) { return i.area === a.id; }), n = GRADES.map(function (g) { return own.filter(function (i) { return i.level === g[0]; }).length; });
+      return { key: a.id, label: a.name, name: a.name, never: !!a.why, open: !a.why, value: a.why ? h("span", { "class": "soft plain" }, "não medida") : n[0] + " de " + own.length, max: 3, parts: GRADES.map(function (g, k) { return [n[k], COLOR[g[0]]]; }),
+        tip: a.name + "\n" + (a.why ? "Fora da medição: " + a.why : own.map(function (i) { return i.title + ": " + (i.value === null ? "sem medição" : number(i.value) + "%"); }).join("\n")) };
+    }), view, "area", run, true);
+  }
+  function governancePage() {
+    var view = "governanca", items = indicators(), measured = items.filter(function (i) { return i.level !== "none"; }), good = items.filter(function (i) { return i.level === "good"; }).length;
+    var domains = unique(entities().map(byDomain)).sort(), cells = {};
+    domains.forEach(function (d) { cells[d] = {}; indicators(d).forEach(function (i) { cells[d][i.id] = i; }); });
+    var areas = {}, tests = { area: function (i, v) { return i.area === v; }, level: function (i, v) { return i.level === v; }, indicator: function (i, v) { return i.id === v; } };
+    DATA.indicators.areas.forEach(function (a) { areas[a.id] = a.name; });
+    function box(i, d) {
+      var text = i.title + (d ? ", " + d : "") + "\n" + (i.value === null ? "Não se aplica ou sem medição" : number(i.ok.length) + " de " + number(i.ok.length + i.bad.length) + " " + (i.unit === "pipeline" ? "pipelines" : "entidades")) + "\nMeta " + number(i.target) + "%, tolerância " + number(i.tolerance) + "%";
+      var on = has(view, "indicator", i.id) && (d ? scope.domain === d : true);
+      return hint(press(tint(h("button", { type: "button", "class": "cell" + (dim(view, "indicator", i.id) || dim(view, "area", i.area) || dim(view, "level", i.level) ? " dim" : ""), "aria-pressed": String(on), "aria-label": text.replace(/\n/g, ", "), "data-key": "ind:" + i.id + (d || "") }, i.value === null ? "–" : number(i.value) + "%"), i.level), function () { toggle(view, "indicator", i.id, i.title, "ind:" + i.id + (d || "")); }), text);
+    }
+    var found = items.filter(function (i) { return passes(view, i, tests); });
+    return [top("Governança", good + " de " + many(measured.length, "indicador medido", "indicadores medidos") + " na meta. As áreas são as do DAMA-DMBOK 2; as metas são do projeto.", "domain"),
+      panel(card("navy w4", "Indicadores", "Clique para filtrar tudo", donut("Indicadores por situação", GRADES.map(function (g) { return { key: g[0], label: g[1], color: COLOR[g[0]], value: items.filter(function (i) { return i.level === g[0]; }).length }; }), good + "/" + items.length, "na meta", view, "level")),
+        card("w8", "Áreas do DAMA-DMBOK", "Um bloco por indicador. As riscadas o projeto não tem como provar", [areaBars(items, view), gradeLegend()]),
+        card("", "Cada indicador por domínio", "A cor compara com a meta de cada linha", h("div", { "class": "heat" }, h("table", null, h("thead", null, h("tr", null, h("th", { scope: "col" }, "Indicador"), h("th", { scope: "col" }, "Meta"), h("th", { scope: "col" }, "Total"), domains.map(function (d) { return h("th", { scope: "col" }, d); }))),
+          h("tbody", null, items.filter(function (i) { return passes(view, i, { area: tests.area, level: tests.level }); }).map(function (i) { return h("tr", null, h("th", { scope: "row" }, i.title, h("div", { "class": "soft plain" }, areas[i.area])), h("td", { "class": "goal" }, number(i.target) + "%"), h("td", null, box(i)), domains.map(function (d) { return h("td", null, box(cells[d][i.id], d)); })); })))))),
+      below(view, "O que falta em cada indicador", table([["Indicador", "name"], ["Situação"], ["Resultado", "num"], ["Meta", "num"], ["Tolerância", "num"], ["O que conta", "wrap"], ["Falta em", "wrap"]], found.map(function (i) {
+        return [[i.title, h("div", { "class": "small soft plain" }, areas[i.area])], state(i.level, gradeName(i.level)), i.value === null ? "–" : number(i.value) + "%", number(i.target) + "%", number(i.tolerance) + "%", capital(i.how), i.bad.length ? [list(i.bad.slice(0, 12), nodeLink), i.bad.length > 12 ? " e mais " + (i.bad.length - 12) : ""] : i.value === null ? "–" : "nada"];
+      }), "Nenhum indicador com este filtro."))];
+  }
+  function environmentsPage() {
+    var view = "ambientes", names = Object.keys(PAGE), rows = names.map(function (name) {
+      return within(name, function () {
+        var flows = pipelines(), mine = entities(), days = daysOf(flows), runs = runsOf(flows).filter(function (r) { return !r.date || !days.length || r.date >= days[0]; }), done = runs.filter(function (r) { return r.ok || r.redone; }).length, points = {};
+        var late = mine.filter(function (e) { return e.freshness && e.freshness.status !== "none"; }), seen = mine.filter(function (e) { return e.cloud; }), items = indicators(), known = items.filter(function (i) { return i.level !== "none"; });
+        days.forEach(function (d) { points[d] = average(mine.map(function (e) { var p = e.quality_history.filter(function (q) { return q.date === d; })[0]; return p ? p.score : null; })); });
+        function of(id) { return DATA.indicators.items.filter(function (i) { return i.id === id; })[0]; }
+        function share(part, whole) { return whole ? 100 * part / whole : null; }
+        var critical = attention().filter(function (i) { return i.severity === "critical"; }).length, score = average(mine.map(function (e) { return scoreOf(e); })), fresh = share(late.filter(function (e) { return e.freshness.status === "ok"; }).length, late.length), same = share(seen.filter(function (e) { return e.cloud === "conforme"; }).length, seen.length), ran = share(done, runs.length);
+        function cell(value, kind, text) { return { text: value, kind: kind, tip: text }; }
+        return { name: name, meta: DATA.meta, points: points, mine: mine, days: days, proofs: DATA.evidence, cells: [
+          cell(number(critical), critical ? "bad" : "good", "Problemas críticos abertos. A meta é zero"),
+          cell(ran === null ? "–" : number(ran) + "%", grade(ran, of("carga").target, of("carga").tolerance), "Execuções concluídas ou já refeitas no período"),
+          cell(number(score, 1), scoreGrade(score), "Nota média de qualidade"),
+          cell(fresh === null ? "–" : number(fresh) + "%", grade(fresh, of("prazo").target, of("prazo").tolerance), "Entidades dentro do prazo de atualização"),
+          cell(same === null ? "–" : number(same) + "%", grade(same, of("nuvem").target, of("nuvem").tolerance), "Entidades auditadas em que a nuvem é igual ao código"),
+          cell(items.filter(function (i) { return i.level === "good"; }).length + "/" + known.length, known.some(function (i) { return i.level === "bad"; }) ? "bad" : known.some(function (i) { return i.level === "warn"; }) ? "warn" : "good", "Indicadores de governança na meta")] };
+      });
+    });
+    var heads = ["Críticos", "Execuções", "Qualidade", "No prazo", "Nuvem conforme", "Governança"], clouds = unique(DATA.entities.map(function (e) { return e.home; })).sort(), allDays = unique(rows.reduce(function (all, r) { return all.concat(r.days); }, [])).sort().slice(-scope.days);
+    var found = DATA.entities.filter(function (e) { return (!scope.domain || e.domain === scope.domain) && passes(view, e, { cloud: function (x, v) { return x.home === v; }, health: function (x, v) { return health(x) === v; } }); });
+    return [top("Ambientes e nuvens", many(names.length, "ambiente") + " e " + many(clouds.length, "nuvem", "nuvens") + ". As cores comparam com as metas do projeto.", "domain days"),
+      panel(card("", "Os ambientes lado a lado", names.length > 1 ? "Clique num ambiente para a página inteira mostrar só ele" : "Para comparar ambientes, publique cada um: a aba Como o dado chega diz como", h("div", { "class": "heat wide" }, h("table", null, h("thead", null, h("tr", null, h("th", { scope: "col" }, "Ambiente"), heads.map(function (t) { return h("th", { scope: "col" }, t); }))),
+          h("tbody", null, rows.map(function (r) {
+            function open() { enter(r.name); redraw("env:" + r.name); }
+            return h("tr", null, h("th", { scope: "row" }, press(h("button", { type: "button", "class": "pick", "aria-pressed": String(r.name === scope.env), "data-key": "env:" + r.name }, r.name), open)), r.cells.map(function (c, k) { return h("td", null, hint(tint(press(h("button", { type: "button", "class": "cell tall", "aria-label": r.name + ", " + heads[k] + ": " + c.text }, c.text), open), c.kind), r.name + "\n" + c.tip)); }));
+          }))))),
+        card("w6", "Situação por nuvem", "Em " + scope.env + ". Clique para filtrar a lista", [bars("Situação por nuvem", clouds.map(function (c) { var own = DATA.entities.filter(function (e) { return e.home === c && (!scope.domain || e.domain === scope.domain); }); return { key: c, label: c, open: true, value: many(own.length, "entidade"), parts: healthParts(own).map(function (p) { return [p.value, p.color]; }), tip: c + "\n" + healthParts(own).map(function (p) { return p.label + ": " + p.value; }).join("\n") }; }), view, "cloud"), legend(HEALTH.map(function (x) { return [x[1], COLOR[x[0]]]; }))]),
+        card("navy w6", "Qualidade em cada ambiente", "Nota média por data. Em destaque, " + scope.env, lines("Nota média por ambiente", allDays, rows.map(function (r) { return { key: r.name, name: r.name, points: r.points }; }), 230, { focus: scope.env, pick: function (x) { enter(x.key); redraw(); }, high: 100, low: function (v) { return v >= 100 ? 90 : Math.max(0, Math.floor((v - 2) / 10) * 10); }, format: function (v) { return number(v, 1); } }))),
+      below(view, "Detalhe", tabs(view, [["Ambientes", names.length, function () {
+        return table([["Ambiente"], ["Chegou"], ["Versão do código"], ["Nuvens"], ["Medições"]], rows.map(function (r) {
+          return [r.name, r.meta.published_at ? [ago(r.meta.published_at), h("div", { "class": "small soft" }, moment(r.meta.published_at))] : "medido neste computador", r.meta.published_commit ? [h("code", null, r.meta.published_commit), r.meta.git_commit && r.meta.published_commit !== r.meta.git_commit && h("div", null, state("warn", "diferente deste código"))] : "–", unique(r.mine.map(function (e) { return e.home; })).join(", "), h("div", { "class": "states" }, r.proofs.map(function (p) { return state(p.state === "em dia" ? "good" : p.state === "velha" ? "warn" : "none", p.title + ", " + ago(p.at)); }))];
+        }), "Nenhum ambiente.");
+      }], ["Entidades de " + scope.env, found.length, function () {
+        return searchable(view, found, "entidade", function (e) { return e.id; }, function (items) { return table([["Entidade"], ["Nuvem"], ["Onde fica"], ["Situação"]], items.map(function (e) { return [entityLink(e.id), e.home, h("code", null, (e.storage || {}).container), healthCell(e)]; }), "Nenhuma entidade com este filtro."); });
+      }], ["Como o dado chega", null, function () {
+        return h("ol", { "class": "how" }, h("li", null, h("b", null, "Cada ambiente mede e publica. "), "No job, depois das cargas, com a identidade daquele ambiente:", action("daedaluspy monitor --collect --publish azure:governanca/monitor --env prod")), h("li", null, h("b", null, "O monitor lê todos. "), "Quem acompanha só precisa de leitura nesse lugar:", action("daedaluspy monitor --from azure:governanca/monitor --every 15")), h("li", null, h("b", null, "Só saem resultados. "), "Contagens, donos, nomes de coluna e mensagens de erro sem dado pessoal. Linha de dado nunca sai do ambiente."));
+      }]]))];
   }
   function runsPage() {
     var view = "execucoes", flows = pipelines(), days = daysOf(flows), mode = choice(view, "Mostrar", [["situação", "Situação"], ["linhas", "Linhas"], ["duração", "Duração"]]), trend = choice(view, "Medida", [["linhas", "Linhas"], ["duração", "Duração"]]);
@@ -659,9 +760,9 @@
     var found = ranked.map(function (r) { return r[0]; }).filter(function (e) { return passes(view, e, { entity: function (x, v) { return x.id === v; }, dimension: function (x, v) { var s1 = scoreOf(x, v); return s1 !== null && s1 !== undefined; } }); });
     return [top("Qualidade e atualização", measured.length + " de " + many(mine.length, "entidade") + (measured.length === 1 ? " medida." : " medidas."), "domain days"),
       panel(card("navy w5", focus ? focus.id : "Nota por dimensão", "Clique numa dimensão para comparar as entidades", rings(values, number(score, 1), null, view)),
-        card("w7", dimension ? "Entidades em " + dimension.label.toLowerCase() : "Nota de cada entidade", "Da pior para a melhor. Clique para destacar", bars("Nota por entidade", ranked.map(function (r) {
+        card("w7", dimension ? "Entidades em " + dimension.label.toLowerCase() : "Nota de cada entidade", "Da pior para a melhor. O traço é a meta, " + number(DATA.indicators.score[0]), bars("Nota por entidade", ranked.map(function (r) {
           var none = r[1] === null || r[1] === undefined, st = qualityState(r[0]);
-          return { key: r[0].id, label: r[0].id, never: none, value: none ? "–" : number(r[1], 1), max: 100, parts: [[none ? 0 : r[1], st[0] === "bad" ? COLOR.bad : st[0] === "warn" ? COLOR.warn : COLOR.series]], tip: r[0].id + "\n" + st[1] + (none ? "" : ", nota " + number(r[1], 1)) + ((r[0].quality || {}).failing || []).map(function (f) { return "\n" + f; }).join("") };
+          return { key: r[0].id, label: r[0].id, never: none, value: none ? "–" : number(r[1], 1), max: 100, parts: [[none ? 0 : r[1], COLOR[st[0] === "bad" ? "bad" : scoreGrade(r[1])]]], ticks: [[DATA.indicators.score[0] / 100, ""]], tip: r[0].id + "\n" + st[1] + (none ? "" : ", nota " + number(r[1], 1)) + ((r[0].quality || {}).failing || []).map(function (f) { return "\n" + f; }).join("") };
         }), view, "entity")),
         card("w7", "Nota ao longo do tempo", focus ? focus.id : "Em destaque, a média. Passe o mouse e clique numa linha para destacar a entidade", scoreLines(mine, days, one && one.value, 330, function (x) { toggle(view, "entity", x.key); })),
         card("w5", "Idade do dado contra o prazo", "O traço forte é o limite de atraso", freshBars(mine, view))),
@@ -679,7 +780,7 @@
         var kind = health(e), strong = mode === "camada" ? { raw: 18, clear: 55, model: 100 }[e.tier] || 18 : e.personal ? 100 : 10;
         var note = mode === "situação" ? (troubles(e)[0] || [0, healthName(kind)])[1] : mode === "camada" ? tier(e) : e.personal ? many(e.personal, "coluna pessoal", "colunas pessoais") : "sem dado pessoal";
         var node = h("a", { "class": "tile" + (dim(view, "health", kind) || dim(view, "tier", e.tier) ? " dim" : ""), href: "#/dado/" + encodeURIComponent(e.id) }, h("span", null, e.id), h("small", null, note));
-        if (mode === "situação") { node.style.background = kind === "none" ? "var(--track)" : kind === "good" ? "color-mix(in srgb, var(--good) 24%, var(--card))" : COLOR[kind]; node.style.color = kind === "none" ? "var(--ink)" : kind === "good" ? "var(--good-ink)" : kind === "warn" ? "#0d1c2c" : "#fff"; }
+        if (mode === "situação") { tint(node, kind); }
         else { node.style.background = "color-mix(in srgb, var(--series) " + strong + "%, var(--card))"; node.style.color = strong >= 55 ? "var(--on-series)" : "var(--ink)"; }
         return hint(node, e.id + "\n" + e.description + "\n" + (e.owner || "sem dono") + "\n" + (troubles(e).map(function (t) { return t[1]; }).join(", ") || healthName(kind)));
       })));
@@ -708,8 +809,8 @@
   function neighbours(ids) { return { nodes: DATA.nodes.filter(function (n) { return ids[n.id]; }), edges: DATA.edges.filter(function (e) { return ids[e.source] && ids[e.target]; }) }; }
   function lineagePage() {
     var view = "linhagem", ids = {}, one = chosen(view).node;
-    DATA.nodes.forEach(function (n) { if (inScope(n)) { ids[n.id] = true; } });
-    if (scope.domain) { DATA.edges.forEach(function (e) { if (DATA.nodes.some(function (n) { return n.domain === scope.domain && (n.id === e.source || n.id === e.target); })) { ids[e.source] = ids[e.target] = true; } }); }
+    DATA.nodes.forEach(function (n) { if (!scoped() || belongs(n.id)) { ids[n.id] = true; } });
+    if (scoped()) { DATA.edges.forEach(function (e) { if (belongs(e.source) || belongs(e.target)) { ids[e.source] = ids[e.target] = true; } }); }
     var part = neighbours(ids), on = one && ids[one.value] ? reach(one.value, part.edges) : null, e = one && entity(one.value), p = one && pipeline(one.value);
     var found = part.edges.filter(function (x) { return !on || (on[x.source] && on[x.target]); });
     return [top("Linhagem", "Passe o mouse para ver o caminho de um dado. Clique para fixar. A borda vermelha marca um problema crítico.", "domain"),
@@ -752,7 +853,7 @@
       }))));
   }
   function privacyPage() {
-    var view = "privacidade", p = DATA.privacy, treated = entities().filter(function (e) { return e.treatment; }), r = DATA.retention, plans = r.plans.filter(function (i) { return !scope.domain || (entity(i.entity) || {}).domain === scope.domain; });
+    var view = "privacidade", p = DATA.privacy, treated = entities().filter(function (e) { return e.treatment; }), r = DATA.retention, plans = r.plans.filter(function (i) { return !scoped() || belongs(i.entity); });
     var bases = unique(treated.reduce(function (all, e) { return all.concat(e.treatment.bases); }, [])), late = p.incidents.filter(function (i) { return i.state === "prazo vencido"; }).length;
     function count(rows) { return rows.length; }
     var found = treated.filter(function (e) { return passes(view, e, { entity: function (x, v) { return x.id === v; }, category: function (x, v) { return x.treatment.categorias.indexOf(v) >= 0; }, base: function (x, v) { return x.treatment.bases.indexOf(v) >= 0; } }); });
@@ -777,7 +878,7 @@
       }]]))];
   }
   function compliancePage() {
-    var view = "conformidade", mine = entities(), all = DATA.findings.filter(function (f) { return !scope.domain || ((entity(f.entity) || pipeline(f.pipeline) || {}).domain === scope.domain); }), errors = all.filter(function (f) { return f.severity === "error"; }).length;
+    var view = "conformidade", mine = entities(), all = DATA.findings.filter(function (f) { return !scoped() || belongs(f.entity) || belongs(f.pipeline); }), errors = all.filter(function (f) { return f.severity === "error"; }).length;
     var clouds = [["conforme", "Conforme", "good"], ["não conforme", "Não conforme", "bad"], ["outra", "Sem auditoria", "none"]].map(function (c) { return { key: c[0], label: c[1], color: COLOR[c[2]], value: mine.filter(function (e) { return cloudKey(e) === c[0]; }).length }; });
     function cloudKey(e) { return e.cloud === "conforme" || e.cloud === "não conforme" ? e.cloud : "outra"; }
     var codes = unique(all.map(function (f) { return f.code; })).map(function (code) { var own = all.filter(function (f) { return f.code === code; }), bad = own.filter(function (f) { return f.severity === "error"; }).length; return { key: code, label: code, value: number(own.length), open: true, parts: [[bad, COLOR.bad], [own.length - bad, COLOR.warn]], tip: code + "\n" + own[0].message, bad: bad, n: own.length }; }).sort(function (a, b) { return b.bad - a.bad || b.n - a.n; });
@@ -788,7 +889,7 @@
         card("w4", "Validade das medições", "Depois do traço, a medição está velha", proofBars())),
       below(view, "Detalhe", tabs(view, [["Achados", found.length, function () { return searchable(view, found, "código, entidade ou texto", function (f) { return [f.code, f.entity, f.pipeline, f.message].join(" "); }, function (items) { return findingTable(items, "Nenhum achado."); }); }],
         ["Nuvem contra o código", null, function () { return table([["Entidade"], ["Veredito"], ["Domínio"]], mine.filter(function (e) { return passes(view, e, { cloud: function (x, v) { return cloudKey(x) === v; } }); }).map(function (e) { return [entityLink(e.id), show(cloudState(e)), byDomain(e)]; }), "Nenhuma entidade com este filtro."); }],
-        ["Medições", null, function () { return [h("p", { "class": "soft" }, "O monitor mostra o que estes comandos mediram por último. Agende-os para a tela refletir o dia."), table([["Medição"], ["Situação"], ["Última"], ["Vale por"], ["Comando"]], DATA.evidence.filter(function (e) { return passes(view, e, { proof: function (x, v) { return x.id === v; } }); }).map(function (e) { return [e.title, e.state === "em dia" ? state("good", "Em dia") : e.state === "velha" ? state("warn", "Antiga") : state("none", "Nunca medido"), e.at ? moment(e.at) : "–", many(e.max_age_days, "dia"), action(e.command)]; }), "Nenhuma medição com este filtro.")]; }]]))];
+        ["Medições", null, function () { return [h("p", { "class": "soft" }, "O botão Atualizar, no alto, traz as medições de novo. O automático faz isso sozinho."), table([["Medição"], ["Situação"], ["Última"], ["Vale por"], ["Comando"]], DATA.evidence.filter(function (e) { return passes(view, e, { proof: function (x, v) { return x.id === v; } }); }).map(function (e) { return [e.title, e.state === "em dia" ? state("good", "Em dia") : e.state === "velha" ? state("warn", "Antiga") : state("none", "Nunca medido"), e.at ? moment(e.at) : "–", many(e.max_age_days, "dia"), action(e.command)]; }), "Nenhuma medição com este filtro.")]; }]]))];
   }
   function entityPage(id) {
     var e = entity(id);
@@ -803,7 +904,7 @@
         card("w8", "De onde vem e para onde vai", "Clique num bloco para abrir", h("div", { "class": "fit" }, graph(part.nodes, part.edges, null, function (n) { if (n !== e.id && (entity(n) || pipeline(n))) { location.hash = "#/" + (entity(n) ? "dado/" : "pipeline/") + encodeURIComponent(n); } }))),
         card("w4", "Situação agora", null, facts([["Qualidade", show(qualityState(e))], ["Atualização", show(freshState(e))], ["Nuvem", show(cloudState(e))], ["Carga", show(loadState(e))], ["Idade do dado", hours((e.freshness || {}).age_hours)], ["Dono", e.owner || state("warn", "definir")]]))),
       below(view, "Detalhe", tabs("dado", [["Colunas", e.columns.length, function () { return columnTable(e); }],
-        ["Responsáveis e lugar", null, function () { return facts([["Domínio", byDomain(e)], ["Dono", [e.owner || state("warn", "definir"), e.owner_contact && h("div", { "class": "small soft" }, e.owner_contact)]], ["Steward", [e.steward, e.steward_contact && h("div", { "class": "small soft" }, e.steward_contact)]], ["Onde fica", h("code", null, [storage.container, e.layout].filter(Boolean).join("/"))], ["Provedor", storage.provider], ["Formato", e.format], ["Chave", e.primary_key.join(", ")], ["Gravada por", list(e.produced_by, nodeLink)], ["Lida por", list(e.consumed_by, nodeLink)], ["Código", h("code", null, e.file)]]); }],
+        ["Responsáveis e lugar", null, function () { return facts([["Domínio", byDomain(e)], ["Dono", [e.owner || state("warn", "definir"), e.owner_contact && h("div", { "class": "small soft" }, e.owner_contact)]], ["Steward", [e.steward, e.steward_contact && h("div", { "class": "small soft" }, e.steward_contact)]], ["Onde fica", h("code", null, [storage.container, e.layout].filter(Boolean).join("/"))], ["Nuvem", e.home], ["Provedor", storage.provider], ["Formato", e.format], ["Chave", e.primary_key.join(", ")], ["Gravada por", list(e.produced_by, nodeLink)], ["Lida por", list(e.consumed_by, nodeLink)], ["Código", h("code", null, e.file)]]); }],
         t && ["Dado pessoal", e.personal, function () { return facts([["Titulares", t.titulares], ["Colunas", t.colunas.join(", ")], ["Sensíveis", t.sensiveis.join(", ") || "nenhuma"], ["Finalidade", t.finalidades.join("; ")], ["Base legal", t.bases.join("; ")], ["Compartilhamento", t.compartilhamento.join("; ")], ["Transferência internacional", t.transferencia.join(", ") || "nenhuma"], ["Proteção", t.protecao.join(", ")], ["Guarda", e.retention]]); }],
         e.quality_history.length > 0 && ["Medições", e.quality_history.length, function () { return table([["Dado de"], ["Situação"], ["Nota", "num"], ["Linhas", "num"]], e.quality_history.slice().reverse().filter(function (p) { return passes(view, p, { date: function (x, v) { return x.date === v; } }); }).map(function (p) { return [day(p.date), state(p.status === "reprovada" ? "bad" : "good", capital(p.status || "–")), number(p.score, 1), number(p.rows)]; }), "Nenhuma medição nesta data."); }],
         found.length > 0 && ["Achados", found.length, function () { return findingTable(found); }]]))];
@@ -837,9 +938,9 @@
   function missing(text) { return [top("Não encontrado", text, "", ["#/", "Visão geral"])]; }
 
   // --- navegação -------------------------------------------------------------------------------
-  var VIEWS = [["", "Visão geral", overview, "compass"], ["execucoes", "Execuções", runsPage, "workflow"], ["qualidade", "Qualidade", qualityPage, "gauge"], ["catalogo", "Catálogo", catalogPage, "database"],
+  var VIEWS = [["", "Visão geral", overview, "compass"], ["governanca", "Governança", governancePage, "target"], ["ambientes", "Ambientes", environmentsPage, "layers"], ["execucoes", "Execuções", runsPage, "workflow"], ["qualidade", "Qualidade", qualityPage, "gauge"], ["catalogo", "Catálogo", catalogPage, "database"],
     ["linhagem", "Linhagem", lineagePage, "branch"], ["privacidade", "Privacidade", privacyPage, "user"], ["conformidade", "Conformidade", compliancePage, "shield"]];
-  var AREAS = { "Execuções": "execucoes", "Qualidade": "qualidade", "Atualização": "qualidade", "Privacidade": "privacidade", "Conformidade": "conformidade", "Medições": "conformidade", "Responsáveis": "catalogo" };
+  var AREAS = { "Execuções": "execucoes", "Qualidade": "qualidade", "Atualização": "qualidade", "Privacidade": "privacidade", "Conformidade": "conformidade", "Medições": "conformidade", "Responsáveis": "governanca" };
   var PARENT = { dado: "catalogo", pipeline: "execucoes" };
 
   function decode(text) { try { return decodeURIComponent(text); } catch (error) { return text; } }
@@ -854,6 +955,8 @@
     main.textContent = "";
     main.classList.toggle("enter", !keep);
     if (DATA.meta.code_error) { put(main, [h("div", { "class": "notice", role: "alert" }, h("strong", null, "O código do projeto não carregou. "), "A tela mostra a última versão boa. ", DATA.meta.code_error)]); }
+    if (DATA.meta.targets_error) { put(main, [h("div", { "class": "notice", role: "alert" }, h("strong", null, "As metas do projeto não valeram. "), DATA.meta.targets_error + " A tela usa as metas de fábrica.")]); }
+    if (collector && collector.errors.length) { put(main, [h("div", { "class": "notice", role: "alert" }, h("strong", null, "A última atualização não trouxe tudo. "), collector.errors.join(" "))]); }
     put(main, page);
     var counts = {}, nav = document.getElementById("nav");
     DATA.attention.forEach(function (item) { if (item.severity === "critical") { var a = AREAS[groupOf(item)]; counts[a] = (counts[a] || 0) + 1; } });
@@ -870,23 +973,51 @@
     clock();
   }
   function clock() {
-    var text = !DATA.meta.live ? "Retrato de " + moment(DATA.meta.generated_at) : lost ? "Sem conexão. Dados de " + moment(DATA.meta.generated_at) : "Ao vivo, conferido às " + new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    var text = !DATA.meta.live ? "Retrato de " + moment(DATA.meta.generated_at) : lost ? "Sem conexão. Dados de " + moment(DATA.meta.generated_at) : "Ao vivo. " + (DATA.meta.published_at ? capital(scope.env) + " publicou " + ago(DATA.meta.published_at) : "Medido " + ago(newest()));
     var live = document.getElementById("live");
     live.className = !DATA.meta.live ? "" : lost ? "off" : "on";
     if (live.textContent !== text) { live.textContent = text; }
   }
+  function newest() { return DATA.evidence.map(function (e) { return e.at; }).filter(Boolean).sort().pop(); }
+  // O botão e o automático. Só existem ao vivo, no próprio computador; o servidor decide o que roda.
+  var EVERY = [[0, "Desligado"], [5, "A cada 5 min"], [15, "A cada 15 min"], [60, "A cada hora"], [360, "A cada 6 horas"], [1440, "Uma vez por dia"]];
+  var button = document.getElementById("collect"), every = document.getElementById("every"), box = document.getElementById("refresh");
+  function send(path, body) {
+    return fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Daedaluspy-Token": token }, body: JSON.stringify(body) }).then(function () { look(); });
+  }
+  function control() {
+    box.hidden = !collector;
+    if (!collector) { return; }
+    var step = collector.step;
+    button.disabled = collector.running;
+    button.textContent = step ? step.title + (step.total > 1 ? " (" + step.number + " de " + step.total + ")" : "") : "Atualizar";
+    button.title = collector.kind === "buscar" ? "Busca o que cada ambiente publicou. Não mede nada." : "Mede agora com a sua identidade: atualização, qualidade das partições novas, nuvem e guarda. Numa nuvem, a leitura pode ter custo.";
+    if (document.activeElement !== every) { every.value = String(collector.minutes); }
+    every.title = collector.next ? "Próxima às " + new Date(collector.next).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : "";
+  }
+  function takeControl() {
+    put(every, EVERY.map(function (e) { return h("option", { value: e[0] }, e[1]); }));
+    button.addEventListener("click", function () { button.disabled = true; send("collect", {}); });
+    every.addEventListener("change", function () { send("every", { minutes: Number(every.value) }); });
+  }
   // Quem está digitando não perde o campo: a tela nova espera a pessoa sair dele.
   function busy() { var at = document.activeElement; return at && main.contains(at) && /^(INPUT|SELECT)$/.test(at.tagName); }
   function refresh() { if (busy()) { waiting = true; } else { waiting = false; render(true); } }
+  var timer = null;
+  function look() { clearTimeout(timer); poll(); }
   function poll() {
-    fetch("data.json", { cache: "no-store" }).then(function (response) {
+    fetch("data.json?version=" + encodeURIComponent(version), { cache: "no-store" }).then(function (response) {
       if (!response.ok) { throw new Error(response.status); }
       return response.json();
     }).then(function (body) {
       lost = false;
-      DATA.meta.generated_at = body.data.meta.generated_at;
-      if (body.version !== version) { version = body.version; DATA = body.data; refresh(); }
-    }).catch(function () { lost = true; }).then(function () { clock(); setTimeout(poll, POLL); });
+      DATA.meta.generated_at = body.at;
+      var errors = collector ? collector.errors.join() : "", next = body.collector || null;
+      collector = next;
+      token = next ? next.token : "";
+      if (body.data) { version = body.version; PAGE = body.data; enter(PAGE[scope.env] ? scope.env : Object.keys(PAGE)[0]); refresh(); }
+      else if (next && next.errors.join() !== errors) { refresh(); }
+    }).catch(function () { lost = true; }).then(function () { clock(); control(); clearTimeout(timer); timer = setTimeout(poll, collector && collector.running ? 1000 : POLL); });
   }
   function theme() {
     var select = document.getElementById("theme"), saved = "";
@@ -898,6 +1029,11 @@
   }
 
   theme();
+  (function () {
+    var names = Object.keys(PAGE), saved = "";
+    try { saved = localStorage.getItem("daedaluspy-ambiente") || ""; } catch (error) { saved = ""; }
+    if (names.length) { scope.env = PAGE[saved] ? saved : names[0]; DATA = PAGE[scope.env]; }
+  })();
   if (!DATA) { main.textContent = "Os dados não carregaram. Rode daedaluspy monitor de novo."; return; }
   var rail = document.getElementById("rail"), menu = document.getElementById("menu");
   function openMenu(open) { rail.classList.toggle("open", open); menu.setAttribute("aria-expanded", open ? "true" : "false"); }
@@ -905,5 +1041,5 @@
   window.addEventListener("hashchange", function () { openMenu(false); render(false); });
   main.addEventListener("focusout", function () { setTimeout(function () { if (waiting && !busy()) { refresh(); } }, 0); });
   render(false);
-  if (DATA.meta.live) { version = window.DAEDALUSPY_MONITOR_VERSION; setTimeout(poll, POLL); }
+  if (DATA.meta.live) { version = window.DAEDALUSPY_MONITOR_VERSION; takeControl(); poll(); }
 })();

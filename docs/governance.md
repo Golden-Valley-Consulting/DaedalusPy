@@ -268,15 +268,16 @@ comando sai com 3 se alguma entidade ficar abaixo, reprovada ou sem medição.
 daedaluspy monitor
 ```
 
-Abre em `http://127.0.0.1:8090` a página que a TI usa para governar os dados. Ela confere os resultados a cada 15 segundos e
-muda sozinha quando um pipeline roda, uma medição é refeita ou o código do projeto muda.
+Abre em `http://127.0.0.1:8090` a página que a TI usa para governar os dados. Ela confere os resultados a cada 15 segundos.
 
 Cada tela tem os gráficos em cima e a lista embaixo. Clique num gráfico para filtrar a lista; clique de novo para soltar.
-O domínio e o período, no alto, valem para a tela inteira.
+O ambiente, o domínio, a nuvem e o período, no alto, valem para a tela inteira.
 
 | Tela | O que mostra |
 | --- | --- |
-| Visão geral | O que pede ação, de quem é e o comando que resolve; a situação de cada área e de cada domínio |
+| Visão geral | O que pede ação, de quem é e o comando que resolve |
+| Governança | Os indicadores por área e por domínio, contra a meta |
+| Ambientes | Os ambientes e as nuvens lado a lado |
 | Execuções | Cada pipeline por data do dado, com o erro, a duração e as linhas |
 | Qualidade | A nota de cada entidade por dimensão e a idade do dado |
 | Catálogo | Entidades, colunas, donos e glossário, com busca |
@@ -285,21 +286,86 @@ O domínio e o período, no alto, valem para a tela inteira.
 | Conformidade | O resultado do `check` e das auditorias, e a data de cada medição |
 
 - Uma falha fica na lista até a **mesma data** ser refeita. O sucesso do dia seguinte não a esconde.
-- O monitor mostra o que os comandos gravaram na pasta `.daedaluspy/`. Ele não lê o lake. Agende `freshness`, `audit cloud`, `audit lake` e
-  `retention` para as medições não envelhecerem; medição antiga ou ausente vira aviso.
-- Ele só lê: não roda pipeline nem altera nada.
+- O monitor não roda pipeline nem altera o lake.
 - Não mostra quem tem acesso a cada storage.
-- **Não tem senha.** Por padrão só abre no próprio computador. Com `--host 0.0.0.0`, quem alcança a porta vê a página; ponha
-  atrás do login da empresa.
+- **Não tem senha.** Por padrão só abre no próprio computador. Com `--host 0.0.0.0`, quem alcança a porta vê a página, e o
+  botão de atualizar some; ponha atrás do login da empresa.
 
-Para publicar a página ou avisar pelo agendador:
+### Como os dados chegam
+
+1. **Medir.** Cada ambiente mede a si mesmo, com a própria identidade: atualização, qualidade da partição nova, nuvem contra o
+   código e prazos de guarda.
+2. **Publicar.** Só os resultados vão para um lugar comum. Nenhuma linha do lake nem exemplo de valor é enviado.
+3. **Mostrar.** O monitor busca os ambientes nesse lugar. Ele precisa de leitura só ali, e não em cada lake.
+
+No agendador de cada ambiente, depois dos pipelines:
+
+```bash
+daedaluspy monitor --collect --publish lake:governanca/monitor --env prod
+```
+
+Na máquina da TI, buscando a cada 15 minutos:
+
+```bash
+daedaluspy monitor --from lake:governanca/monitor --every 15
+```
+
+O lugar é uma pasta, `lake:<container>/<prefixo>` ou `<nuvem>:<container>/<prefixo>`, com `azure`, `aws`, `google`, `onelake`,
+`databricks` ou `snowflake`. A nuvem precisa ser uma das que o projeto usa.
+
+O botão **Atualizar** faz o mesmo na hora, e **Automático** escolhe o intervalo, de 5 minutos a um dia. Com `--from`, eles buscam
+o que foi publicado. Sem `--from`, medem o ambiente deste computador.
+
+> Medir lê o lake: numa nuvem paga, isso gera leitura cobrada. A qualidade só é relida quando há partição nova ou regravada. No
+> automático, a auditoria da nuvem e a guarda são medidas uma vez por dia.
+
+### Metas e cores
+
+A cor vem da meta, e não do gosto: verde atingiu a **meta**, âmbar está entre a meta e a **tolerância**, vermelho está abaixo da
+tolerância e cinza não foi medido. O azul mostra quantidade. O amarelo da marca marca o que você escolheu.
+
+As áreas seguem o DAMA-DMBOK, com a privacidade à parte. O DAMA-DMBOK não fixa números: estas metas são o padrão do DaedalusPy.
+
+| Indicador | Área | O que conta | Meta (%) | Tolerância (%) |
+| --- | --- | --- | --- | --- |
+| `dono` | Governança de dados | Dono definido: entidades com um papel responsável | 100 | 90 |
+| `steward` | Governança de dados | Steward definido: entidades com quem cuida do dia a dia | 90 | 70 |
+| `dominio` | Arquitetura de dados | Domínio definido: entidades ligadas a um domínio de negócio | 100 | 90 |
+| `origem` | Arquitetura de dados | Origem conhecida: entidades tratadas e de modelo com o pipeline que as grava | 100 | 90 |
+| `chave` | Modelagem e desenho | Chave primária: entidades com chave primária declarada | 95 | 80 |
+| `regras` | Modelagem e desenho | Regra de contrato: entidades com pelo menos uma regra em coluna | 90 | 70 |
+| `carga` | Armazenamento e operações | Carga sem falha aberta: pipelines que já rodaram e não têm data por refazer | 100 | 95 |
+| `prazo` | Armazenamento e operações | Dado no prazo: entidades com prazo de atualização medidas dentro dele | 95 | 85 |
+| `classificacao` | Segurança de dados | Classificação definida: entidades com o nível de sigilo declarado | 100 | 90 |
+| `nuvem` | Segurança de dados | Nuvem conforme: entidades auditadas em que a nuvem é igual ao código | 100 | 95 |
+| `ligacoes` | Integração e interoperabilidade | Entrada e saída declaradas: pipelines com fontes e destino no código | 100 | 90 |
+| `descricao` | Metadados | Entidade descrita: entidades com descrição de negócio | 100 | 90 |
+| `colunas` | Metadados | Colunas descritas: entidades com todas as colunas descritas | 90 | 70 |
+| `termos` | Metadados | Ligada ao glossário: entidades com alguma coluna ligada a um termo de negócio | 80 | 50 |
+| `medida` | Qualidade de dados | Qualidade medida: entidades com nota de qualidade | 95 | 80 |
+| `aprovada` | Qualidade de dados | Aprovada no contrato: entidades medidas sem regra obrigatória quebrada | 95 | 85 |
+| `base_legal` | Privacidade | Base legal: entidades com dado pessoal e base legal declarada | 100 | 90 |
+| `finalidade` | Privacidade | Finalidade: entidades com dado pessoal e finalidade declarada | 100 | 90 |
+| `guarda` | Privacidade | Prazo de guarda: entidades com dado pessoal e prazo de guarda | 100 | 90 |
+| `nota` | Qualidade de dados | Nota de qualidade: nota média das regras, por dimensão | 95 | 85 |
+
+Para mudar, crie `monitor_targets.json` na raiz do projeto, com a meta e a tolerância:
+
+```json
+{"dono": [100, 90], "nota": [98, 90]}
+```
+
+O que o monitor não mede aparece como não medido, com o motivo: documentos e conteúdo, dados mestres e de referência, e BI. A
+**acurácia** também fica de fora, porque exige comparar o dado com uma fonte de verdade.
+
+### Publicar a página ou avisar
 
 ```bash
 daedaluspy monitor --output ./monitor
 daedaluspy monitor --check
 ```
 
-O primeiro grava um retrato, que não se atualiza. O segundo sai com 3 se há problema crítico.
+O primeiro grava um retrato, que não se atualiza. O segundo sai com 3 se há problema crítico. Os dois aceitam `--from`.
 
 ## Relatório do comitê
 
