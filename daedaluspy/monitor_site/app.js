@@ -488,7 +488,7 @@
   function heat(view, items, days, metric) {
     if (!days.length) { return nothing("Nenhuma execução guardada. Rode daedaluspy run <pipeline> --date <data>."); }
     var measure = metric === "linhas" ? function (r) { return r.rows || 0; } : function (r) { return r.duration_s || 0; };
-    return h("div", { "class": "heat" + (items.length > 9 ? " dense" : "") }, h("table", null, h("thead", null, h("tr", null, h("th", { scope: "col" }, "Pipeline"), days.map(function (d) {
+    return h("div", { "class": "heat days" + (items.length > 9 ? " dense" : "") }, h("table", null, h("thead", null, h("tr", null, h("th", { scope: "col" }, "Pipeline"), days.map(function (d) {
       return h("th", { scope: "col" }, press(h("button", { type: "button", "class": "pick", "aria-pressed": String(has(view, "date", d)), "data-key": "date:" + d }, day(d).slice(0, 5)), function () { toggle(view, "date", d, "Dado de " + day(d)); }));
     }))), h("tbody", null, items.map(function (p) {
       var most = Math.max.apply(null, p.runs.map(measure).concat(1e-9));  // a cor compara os dias do mesmo pipeline
@@ -967,7 +967,7 @@
     document.getElementById("project").textContent = DATA.meta.project;
     document.getElementById("org").textContent = DATA.meta.organization ? ", " + DATA.meta.organization : "";
     document.title = (DATA.summary.critical ? "(" + DATA.summary.critical + ") " : "") + main.querySelector("h1").textContent + " · " + DATA.meta.project;
-    [].slice.call(main.querySelectorAll(".heat, .flow")).forEach(function (n, i) { n.scrollLeft = keep && shifts[i] !== undefined ? shifts[i] : n.classList.contains("heat") ? n.scrollWidth : 0; });  // o dia mais novo à vista
+    [].slice.call(main.querySelectorAll(".heat, .flow")).forEach(function (n, i) { n.scrollLeft = keep && shifts[i] !== undefined ? shifts[i] : n.classList.contains("days") ? n.scrollWidth : 0; });  // o dia mais novo à vista
     window.scrollTo(0, keep ? scroll : 0);
     if (keep) { requestAnimationFrame(function () { requestAnimationFrame(function () { main.style.minHeight = ""; }); }); }
     clock();
