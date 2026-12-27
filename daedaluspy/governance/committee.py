@@ -17,6 +17,7 @@ from daedaluspy.governance import records
 from daedaluspy.governance.artifacts import artifacts_dir, read_json, safe_text
 from daedaluspy.governance.quality import DIMENSIONS, FAILED, NOT_MEASURED, EntityScore, average
 from daedaluspy.governance.roles import role_pair
+from daedaluspy.lib_template.tools.text import plural
 
 NO_DOMAIN = "sem domínio"
 _TOP = 10
@@ -213,7 +214,7 @@ def _headline(report: Committee) -> str:
     if not measured:
         first = "Nenhuma entidade foi medida ainda."
     else:
-        first = (f"A nota média é {_number(report.score)} de 100, em {measured} de {len(report.scores)} entidades medidas. "
+        first = (f"A nota média é {_number(report.score)} de 100. Há medição em {measured} de {plural(len(report.scores), 'entidade')}. "
                  + (f"{failed} {'está reprovada' if failed == 1 else 'estão reprovadas'}." if failed else "Nenhuma está reprovada."))
     count = len(report.decisions)
     return f"{first} " + ("Não há assunto para decidir." if not count else
