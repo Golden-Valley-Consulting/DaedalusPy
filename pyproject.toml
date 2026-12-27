@@ -68,6 +68,14 @@ cloud-tests = [
     "sqlalchemy>=2.0",
     "psycopg[binary]>=3.1",
     "pyodbc>=5.1",
+    # tabelas nas plataformas (tests/warehouse_fixtures.py): o fakesnow traz o duckdb e o sqlglot, usados também no BigQuery
+    "databricks-sql-connector>=4.0",
+    "databricks-sqlalchemy>=2.0",
+    "fakesnow>=0.10",
+    "google-cloud-bigquery>=3.20",
+    "moto[glue]>=5.0",
+    "psycopg2-binary>=2.9.9",
+    "sqlalchemy-redshift>=1.0",
 ]
 
 [project.urls]
@@ -111,7 +119,7 @@ disallow_untyped_defs = false
 # Bibliotecas sem tipos publicados, usadas pela base da lib gerada e pelas fábricas de conexão.
 # databricks: SDK opcional (extra cloud-tests); o job lint instala só o extra dev.
 module = ["pandas.*", "pyarrow.*", "azure.*", "boto3.*", "google.*", "pyspark.*", "requests.*", "msal.*", "databricks.*",
-          "pyiceberg.*", "sqlalchemy.*"]
+          "pyiceberg.*", "sqlalchemy.*", "psycopg2.*", "pyodbc.*"]
 ignore_missing_imports = true
 
 # Pytest configuration

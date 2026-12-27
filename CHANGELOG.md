@@ -3,6 +3,22 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/);
 versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+- **Tabela no catálogo de cada plataforma.** `create-data --cloud unity` (Databricks), `snowflake_db`, `bigquery`,
+  `redshift`, `glue`, `synapse_sql` e `fabric_warehouse` gravam direto numa tabela, com o mesmo contrato, a mesma
+  máscara e os mesmos métodos da entidade. Cada gravação troca a parte da tabela de uma vez.
+- **Catálogo integrado.** A docstring da entidade, a descrição das colunas e a marca de dado pessoal vão para o catálogo no
+  Unity Catalog, no Snowflake, no BigQuery, no Redshift, no Glue e em todo catálogo Iceberg.
+- `OneLakeStorageProvider(..., schema="dbo")` grava a tabela Delta em `Tables/`, que o lakehouse do Fabric registra sozinho.
+- O engine Spark lê a tabela do Unity Catalog direto, sem passar pelo driver.
+- Configs `UnityCatalogConfig`, `SnowflakeDatabaseConfig`, `BigQueryConfig`, `RedshiftConfig`, `GlueConfig`,
+  `SynapseConfig` e `FabricWarehouseConfig`, e os extras `[unity]`, `[bigquery]`, `[redshift]` e `[glue]` na lib gerada.
+
+Nenhuma plataforma foi testada numa conta real: veja os limites em `docs/tables.md`.
+Libs que já existem ganham tudo isso com `daedaluspy upgrade`.
+
 ## [2.1.1] - 2026-12-24
 
 ### Corrigido

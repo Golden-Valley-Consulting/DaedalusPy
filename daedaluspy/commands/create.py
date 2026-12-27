@@ -156,6 +156,9 @@ class CreateDataCommand(Command):
         "daedaluspy create-data VendaCliente --tier clear --cloud azure --extension delta",
         "daedaluspy create-data VendaCliente --tier clear --cloud tsql --container dw --schema vendas",
         "daedaluspy create-data VendaCliente --tier model --cloud iceberg --container corp --schema vendas --save-by table",
+        "daedaluspy create-data VendaCliente --tier clear --cloud unity --container main --schema vendas",
+        "daedaluspy create-data VendaCliente --tier clear --cloud snowflake_db --container DW --schema vendas",
+        "daedaluspy create-data VendaCliente --tier clear --cloud onelake --container corp-dados --lakehouse vendas --extension delta --schema dbo",
     )
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -174,10 +177,12 @@ class CreateDataCommand(Command):
         parser.add_argument(
             "--container", default=None,
             help="Container ou bucket (azure, aws, google; padrão: datalake), workspace (onelake), "
-                 "catalogo.schema.volume (databricks), banco.schema.stage (snowflake), banco (sql, tsql) ou "
-                 "catálogo (iceberg)",
+                 "catalogo.schema.volume (databricks), banco.schema.stage (snowflake), banco (sql, tsql, "
+                 "snowflake_db, redshift, synapse_sql), catálogo (iceberg, unity), projeto (bigquery), "
+                 "bucket das tabelas (glue) ou Warehouse (fabric_warehouse)",
         )
-        parser.add_argument("--schema", help="Schema do banco ou namespace do catálogo (só com --cloud sql, tsql ou iceberg)")
+        parser.add_argument("--schema", help="Schema do banco, namespace do catálogo, dataset (bigquery) ou banco do Glue; no "
+                                             "onelake com --extension delta, o schema do lakehouse que registra a tabela")
         parser.add_argument("--lakehouse", help="Lakehouse do Fabric (só com --cloud onelake)")
         parser.add_argument("--path-prefix", dest="path_prefix", help="Pasta da entidade na camada (padrão: nome em snake_case)")
         parser.add_argument("--primary-key", dest="primary_key", nargs="*", default=[], help="Colunas da chave")

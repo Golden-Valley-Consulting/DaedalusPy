@@ -33,8 +33,9 @@ from daedaluspy.lib_template.data.base import (
 from daedaluspy.lib_template.governance import Category, Personal
 from tests.cloud_fixtures import azurite_container
 from tests.lib_fixtures import FATURAMENTO, Domains
+from tests.warehouse_fixtures import WAREHOUSES, warehouse_store
 
-BACKENDS = ("delta", "delta-azurite", "delta-s3", "iceberg", "sqlite", "postgres", "mssql")
+BACKENDS = ("delta", "delta-azurite", "delta-s3", "iceberg", "sqlite", "postgres", "mssql", *WAREHOUSES)
 LAYOUTS = {"date": SaveByDate, "datetime": SaveByDatetime}
 
 
@@ -101,6 +102,9 @@ def _tree(root: Path) -> bytes:
 
 
 def make_store(name: str, tmp_path: Path, request: Any) -> TableStore:
+    if name in WAREHOUSES:
+        return warehouse_store(name, request, lambda extension, provider, client, schema, raw=lambda: b"": TableStore(
+            name, extension, provider, client, raw, schema))
     if name.startswith("delta"):
         pytest.importorskip("deltalake")
     if name == "delta":

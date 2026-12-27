@@ -25,6 +25,7 @@ from daedaluspy._validation import (
     validate_class_name,
     validate_identifier,
 )
+from daedaluspy.generators.entity import PROVIDERS, TABLE_STORES
 from daedaluspy.generators.render import indent, pipeline_base, render, write_all
 from daedaluspy.lib_template import PIPELINE_BASE_FILES
 from daedaluspy.lib_template.config.config import CONFIG_BY_PROVIDER
@@ -45,16 +46,25 @@ _LAKE_KINDS = {
     "sql": "Engine do SQLAlchemy",
     "tsql": "Engine do SQLAlchemy",
     "iceberg": "Catalog do pyiceberg",
+    "unity": "SparkCatalog, ou o Engine do SQL warehouse",
+    "snowflake_db": "conexão do snowflake-connector-python",
+    "bigquery": "Client do google-cloud-bigquery",
+    "redshift": "Engine do SQLAlchemy",
+    "glue": "Catalog do pyiceberg",
+    "synapse_sql": "Engine do SQLAlchemy",
+    "fabric_warehouse": "Engine do SQLAlchemy",
 }
 # provider que só guarda tabela → a nuvem dele; o parâmetro do config é o do ``_CLIENTS``
-_TABLE_PROVIDERS = {"SQLStorageProvider": "sql", "TSQLStorageProvider": "tsql", "IcebergStorageProvider": "iceberg"}
+_TABLE_PROVIDERS = {PROVIDERS[store]: store for store in TABLE_STORES}
 # parâmetro do config e do main → (o que ele é, na docstring)
 _CLIENTS = {
     "lake": "cliente do storage das entidades",
     "banco": "conexão com o banco das entidades",
-    "catalogo": "catálogo das tabelas Iceberg",
+    "catalogo": "catálogo das tabelas",
 }
-_CLIENT_OF = {"sql": "banco", "tsql": "banco", "iceberg": "catalogo"}  # as outras nuvens: lake
+_CATALOGS = ("iceberg", "glue", "unity")
+_CLIENT_OF = {store: "catalogo" if store in _CATALOGS else "banco" for store in TABLE_STORES}  # as outras nuvens: lake
+_NO_SECRET = ("unity", "bigquery", "glue")  # a identidade do job basta: a conexão não lê o cofre
 DEFAULT_LIB_NAME = "corp_data"
 
 # camada do alvo → camada padrão das fontes
@@ -89,7 +99,7 @@ class EntityRef:
         return "SaveByFile(" in self.file(lib_dir).read_text(encoding="utf-8")
 
     def table_store(self, lib_dir: Optional[Path]) -> Optional[str]:
-        """``sql``, ``tsql`` ou ``iceberg`` se a entidade mora lá (lê o código, sem importar)."""
+        """A nuvem de tabela (``sql``, ``unity``, ``glue``...) se a entidade mora numa (lê o código, sem importar)."""
         if lib_dir is None or not self.exists_in(lib_dir):
             return None
         match = _TABLE_PROVIDER_RE.search(self.file(lib_dir).read_text(encoding="utf-8"))
@@ -97,9 +107,11 @@ class EntityRef:
 
     def table_place(self, lib_dir: Optional[Path]) -> Optional[str]:
         """O banco ou o catálogo declarado no provider da entidade (lê o código, sem importar)."""
-        if self.table_store(lib_dir) is None or lib_dir is None:
+        store = self.table_store(lib_dir)
+        if store is None or lib_dir is None:
             return None
-        match = _TABLE_PLACE_RE.search(self.file(lib_dir).read_text(encoding="utf-8"))
+        pattern = rf"storage_provider = \w+\([^)]*?\b{TABLE_STORES[store][1]}=[\"'](?P<place>[^\"']+)[\"']"
+        match = re.search(pattern, self.file(lib_dir).read_text(encoding="utf-8"))
         return match["place"] if match else None
 
     def extension(self, lib_dir: Optional[Path]) -> Optional[str]:
@@ -130,7 +142,6 @@ _HANDLER_RE = re.compile(r"get_file_handler\(\s*[\"'](?P<ext>\w+)[\"']")
 
 
 _TABLE_PROVIDER_RE = re.compile(r"storage_provider = (?P<provider>" + "|".join(_TABLE_PROVIDERS) + r")\(")
-_TABLE_PLACE_RE = re.compile(r"storage_provider = \w+\([^)]*?\b(?:database|catalog)=[\"'](?P<place>[^\"']+)[\"']")
 _CLASS_RE = re.compile(r"^class (?P<cls>[A-Za-z_][A-Za-z0-9_]*)\(", re.MULTILINE)
 
 
@@ -195,9 +206,13 @@ def _lake_snippet(client: _Client, name: str, lib: str) -> "tuple[str, str]":
     """Como o notebook ou o job monta o cliente do lake, do banco ou do catálogo, no README do pipeline: (imports, montagem)."""
     cloud = client.store
     if cloud in _CLIENT_OF:
-        what = "catalog" if cloud == "iceberg" else "database"
+        place = f'{TABLE_STORES[cloud][1]}="{client.place or "<nome>"}"'
+        if cloud == "unity":
+            return (f"from {lib}.config.config import {CONNECTIONS[cloud]}",
+                    f"{name} = {CONNECTIONS[cloud]}.from_spark(spark, {place})  # sem Spark: from_env, por um SQL warehouse")
+        vault = "" if cloud in _NO_SECRET else ", secrets=cofre"
         return (f"import os\n\nfrom {lib}.config.config import {CONNECTIONS[cloud]}",
-                f'{name} = {CONNECTIONS[cloud]}.from_env(os.environ, {what}="{client.place or "<nome>"}", secrets=cofre)')
+                f"{name} = {CONNECTIONS[cloud]}.from_env(os.environ, {place}{vault})")
     if cloud == "local":
         return (f"from {lib}.data.base import LocalContainer",
                 'lake = LocalContainer(root="/caminho/do/lake", container_name="datalake")')
@@ -221,6 +236,8 @@ _VAULTS = {
     "databricks": ("DatabricksSecretsProvider", 'cofre = DatabricksSecretsProvider("<escopo>", dbutils=dbutils)'),
     "snowflake": ("KeyVaultSecretProvider", 'cofre = KeyVaultSecretProvider("https://<cofre>.vault.azure.net")'),
 }
+_VAULTS.update(unity=_VAULTS["databricks"], bigquery=_VAULTS["google"], redshift=_VAULTS["aws"], glue=_VAULTS["aws"],
+               fabric_warehouse=_VAULTS["onelake"])
 # nuvem → o destino do log no lake (todo run): classe e como monta
 _LOG_DESTINATIONS = {
     "azure": ("BlobStorageDestination", 'BlobStorageDestination(lake, prefix="logs/{name}")'),
@@ -409,7 +426,7 @@ class PipelineGenerator:
         runtime = _runtime_snippet(home, self.lib, self.name, imported=home == "azure")
         call = ", ".join(f"{name}=..." for name in clients)
         cofre = [line for line in runtime[1].split("\n") if line.startswith("cofre = ")]
-        needs_vault = any(client.store in _CLIENT_OF for client in clients.values())  # o cofre vem antes da conexão
+        needs_vault = any(client.store in _CLIENT_OF and client.store not in _NO_SECRET for client in clients.values())  # o cofre vem antes da conexão
         runtime_build = "\n".join(line for line in runtime[1].split("\n") if not needs_vault or line not in cofre)
         return {
             "client_params": ", ".join(f"{name}: Any" for name in clients),

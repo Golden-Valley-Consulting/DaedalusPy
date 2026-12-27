@@ -1,4 +1,4 @@
-# daedaluspy-template: tools/text.py v2.1.0 sha256:470866b620dc1015
+# daedaluspy-template: tools/text.py v2.2.0 sha256:470866b620dc1015
 """
 Regras de texto que a lib gerada e o CLI do daedaluspy dividem, para nunca divergirem:
 

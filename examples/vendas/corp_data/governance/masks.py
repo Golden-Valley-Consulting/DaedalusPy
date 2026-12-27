@@ -1,4 +1,4 @@
-# daedaluspy-template: governance/masks.py v2.1.0 sha256:11a8da77d45e2b73
+# daedaluspy-template: governance/masks.py v2.2.0 sha256:11a8da77d45e2b73
 """
 Máscara de dado pessoal aplicada em toda leitura pela lib.
 

@@ -12,6 +12,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    ClassVar,
     Dict,
     Iterator,
     List,
@@ -25,6 +26,7 @@ from .storage import (
     _SPARK_SCHEMES,
     LocalContainer,
     ObjectInfo,
+    SparkFileSystem,
     StorageClient,
     StorageClientError,
     StorageError,
@@ -475,25 +477,60 @@ class AzureStorageProvider(StorageProvider):
 
 
 class OneLakeStorageProvider(AzureStorageProvider):
-    """OneLake do Microsoft Fabric, que fala o mesmo Blob/ADLS API."""
+    """
+    OneLake do Microsoft Fabric, que fala o mesmo Blob/ADLS API. Com ``schema``, a tabela Delta da entidade vai para
+    ``Tables/<schema>/<tabela>``, que o lakehouse registra sozinho no catálogo; sem ele, fica em ``Files``.
+    """
+
+    TABLES: ClassVar[str] = "Tables/"
 
     provider_name = "onelake"
     client_description = "o ContainerClient do workspace no OneLake (OneLakeConfig.from_env(environ, workspace)) ou SparkFileSystem abfss://"
 
-    def __init__(self, workspace: str, lakehouse: str):
+    def __init__(self, workspace: str, lakehouse: str, schema: Optional[str] = None):
         super().__init__(container=workspace)
         if not isinstance(lakehouse, str) or not re.match(r"^[A-Za-z0-9_-]+$", lakehouse):
             raise StorageError(f"Lakehouse inválido: {lakehouse!r}. Use o nome do item, sem '.Lakehouse'.")
         self.lakehouse = lakehouse
+        if schema is not None and (not isinstance(schema, str) or not re.match(r"^[A-Za-z0-9_]+$", schema)):
+            raise StorageError(f"Schema inválido: {schema!r}. Use letras, números e '_' (ex.: dbo).")
+        self.schema = schema
         self.root = f"{lakehouse}.Lakehouse/Files"
 
     def describe(self) -> Dict[str, Any]:
-        return {**super().describe(), "workspace": self.container, "lakehouse": self.lakehouse}
+        info = {**super().describe(), "workspace": self.container, "lakehouse": self.lakehouse}
+        return {**info, "schema": self.schema} if self.schema else info
+
+    def table_path(self, path: str, name: str) -> str:
+        return f"{self.TABLES}{self.schema}/{name}" if self.schema else path
+
+    def table_client(self, storage_client: Any) -> Any:
+        """O cliente do Spark começa em ``Files``; ``Tables`` é a pasta ao lado."""
+        if not self.schema or not isinstance(storage_client, SparkFileSystem) or storage_client.scheme == "file":
+            return storage_client
+        return SparkFileSystem(storage_client._spark, storage_client.base_uri.removesuffix("/Files"))
+
+    def _key(self, path: str) -> str:
+        if self.schema and path.startswith(self.TABLES):
+            return f"{self.lakehouse}.Lakehouse/{path}"
+        return super()._key(path)
+
+    def _unkey(self, key: str) -> str:
+        home = f"{self.lakehouse}.Lakehouse/"
+        return key[len(home):] if self.schema and key.startswith(home + self.TABLES) else super()._unkey(key)
+
+    def spark_uri(self, path: str, storage_client: Any) -> str:
+        if self.schema and path.startswith(self.TABLES):
+            self.validate_client(storage_client)
+            storage_client = self.table_client(storage_client)
+            if isinstance(storage_client, SparkFileSystem):
+                return storage_client.spark_uri(path)
+        return super().spark_uri(path, storage_client)
 
     def _permission_hint(self) -> str:
         return (
             "Dê à identidade o papel Contributor no workspace (gravar) ou Viewer com acesso ao item "
-            "(ler), ou uma regra de OneLake security que cubra a pasta Files."
+            "(ler), ou uma regra de OneLake security que cubra as pastas Files e Tables."
         )
 
     def __repr__(self) -> str:

@@ -84,7 +84,7 @@ def local_place(provider: Any, client: Any, path: str) -> str:
     """Onde o dado está em disco: o arquivo no container local, ou a tabela dentro de ``_sql`` ou ``_iceberg``."""
     if getattr(provider, "stores_files", True):
         return f"{client.base.as_posix()}/{path}"
-    folder = Path(os.environ[LOCAL_ROOT_ENV]).resolve() / ("_iceberg" if provider.provider_name == "iceberg" else "_sql")
+    folder = Path(os.environ[LOCAL_ROOT_ENV]).resolve() / ("_iceberg" if provider.provider_name in ("iceberg", "glue") else "_sql")
     return f"{folder.as_posix()} (tabela {path})"
 
 

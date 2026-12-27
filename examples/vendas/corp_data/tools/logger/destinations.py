@@ -1,4 +1,4 @@
-# daedaluspy-template: tools/logger/destinations.py v2.1.0 sha256:e541ef1cb97a8a44
+# daedaluspy-template: tools/logger/destinations.py v2.2.0 sha256:e541ef1cb97a8a44
 """
 Destinos do Logger. Todos gravam ``result.to_dict()``, que já sai limpo de segredo e
 de dado pessoal. Os destinos de storage usam o ``StorageProvider`` da lib (Azure, AWS,

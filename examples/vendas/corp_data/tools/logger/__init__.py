@@ -1,4 +1,4 @@
-# daedaluspy-template: tools/logger/__init__.py v2.1.0 sha256:962c7a01d9335854
+# daedaluspy-template: tools/logger/__init__.py v2.2.0 sha256:962c7a01d9335854
 """
 Logger da biblioteca: registros sem segredo e sem dado pessoal (SEC-06).
 

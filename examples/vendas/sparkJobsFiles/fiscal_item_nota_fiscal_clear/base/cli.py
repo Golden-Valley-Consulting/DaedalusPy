@@ -1,4 +1,4 @@
-# daedaluspy-template: base/cli.py v2.1.0 sha256:57b55e3ded6bc959
+# daedaluspy-template: base/cli.py v2.2.0 sha256:57b55e3ded6bc959
 """A linha de comando do main: argparse em português e saída que não quebra fora de UTF-8."""
 
 from __future__ import annotations

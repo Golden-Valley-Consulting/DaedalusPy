@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/save_by.py v2.1.0 sha256:c8bd38eba2ee2c56
+# daedaluspy-template: data/base/save_by.py v2.2.0 sha256:c8bd38eba2ee2c56
 """Layout de gravação da entidade (``save_by``): a pasta e o nome do arquivo, ou a parte da tabela."""
 from __future__ import annotations
 

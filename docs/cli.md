@@ -89,21 +89,21 @@ Cria `<lib>/data/<camada>/<entidade>.py` e o teste que trava o caminho dela no l
 
 | Opção | Padrão | O que faz |
 | --- | --- | --- |
-| `--cloud` | obrigatório | `azure`, `aws`, `google`, `onelake`, `databricks` ou `snowflake`; em tabela, `sql`, `tsql` ou `iceberg` |
+| `--cloud` | obrigatório | `azure`, `aws`, `google`, `onelake`, `databricks` ou `snowflake`; em tabela, `sql`, `tsql`, `iceberg`, `unity`, `snowflake_db`, `bigquery`, `redshift`, `glue`, `synapse_sql` ou `fabric_warehouse` |
 | `--domain` | nenhum | Domínio criado com `create-domain`. Sem ele, `run` e `build` saem com 3 até você apontar o dono |
 | `--columns nome[:tipo] ...` | `id`, `name`, `created_at` | Tipos: `str`, `int`, `float`, `bool`, `date`, `datetime`, `decimal`. Sem tipo vira `str` |
 | `--primary-key` | nenhuma | Colunas da chave |
 | `--save-by` | `date` | `date`, `datetime`, `sufix`, `file` (só arquivo) ou `table` (só tabela: ela inteira) |
-| `--extension` | `csv` na raw, `parquet` nas outras | Clear e model aceitam `parquet` e `delta`. Omita com `--cloud sql`, `tsql` ou `iceberg` |
-| `--container` | `datalake` | Container ou bucket. Obrigatório em `onelake` (workspace), `databricks` (`catalogo.schema.volume`), `snowflake` (`BANCO.SCHEMA.STAGE`), `sql` e `tsql` (banco) e `iceberg` (catálogo) |
-| `--schema` | nenhum | Só em `sql`, `tsql` e `iceberg`, onde é obrigatório: o schema do banco ou o namespace do catálogo |
+| `--extension` | `csv` na raw, `parquet` nas outras | Clear e model aceitam `parquet` e `delta`. Omita quando o `--cloud` é de tabela |
+| `--container` | `datalake` | Container ou bucket. Obrigatório em `onelake` (workspace), `databricks` (`catalogo.schema.volume`), `snowflake` (`BANCO.SCHEMA.STAGE`), `sql`, `tsql`, `snowflake_db`, `redshift` e `synapse_sql` (banco), `iceberg` e `unity` (catálogo), `bigquery` (projeto), `glue` (bucket) e `fabric_warehouse` (Warehouse) |
+| `--schema` | nenhum | Obrigatório quando o `--cloud` é de tabela: o schema, o namespace, o dataset (`bigquery`) ou o banco do Glue. Opcional em `onelake` com `--extension delta`: registra a tabela no lakehouse |
 | `--lakehouse` | nenhum | Só no `onelake`, onde é obrigatório |
 | `--path-prefix` | nome em snake_case | Pasta da entidade dentro da camada |
 | `--lib` | a lib achada na pasta atual | Para projetos com mais de uma lib |
 
 Colunas com nome de dado pessoal (`cpf`, `nome`, `email`, `telefone`...) saem marcadas com
 `Personal(Category.TODO)`. Troque pela categoria certa: veja [Dado pessoal](personal_data.md). Exemplos em
-Delta, Iceberg e SQL estão em [Tabelas](tables.md).
+Delta, Iceberg, SQL e as tabelas de cada plataforma estão em [Tabelas](tables.md).
 
 ### `create-pipeline`
 

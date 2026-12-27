@@ -17,7 +17,7 @@ Comece pelo que você quer fazer.
 | Criar uma entidade ou um serviço | [Entidades e serviços](entities_and_services.md) |
 | Montar um pipeline | [Pipelines](pipeline_system.md) |
 | Processar um arquivo por vez (XML, PDF, extratos) | [Pipeline arquivo a arquivo](file_by_file.md) |
-| Gravar em Delta, Iceberg, SQL ou T-SQL | [Tabelas](tables.md) |
+| Gravar em tabela: Unity Catalog, Snowflake, BigQuery, Redshift, Glue, Synapse, Fabric, Delta, Iceberg ou SQL | [Tabelas](tables.md) |
 | Marcar e mascarar dado pessoal | [Dado pessoal](personal_data.md) |
 | Seguir LGPD, GDPR, CCPA ou outra lei | [Leis de privacidade](privacy_laws.md) |
 | Testar steps e o dado gravado | [Testes](tests.md) |

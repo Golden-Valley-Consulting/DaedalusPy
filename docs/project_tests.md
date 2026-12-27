@@ -39,7 +39,11 @@ de verdade sempre que existe emulador:
 | Databricks Files API, Snowflake, Key Vault, GCP Secret Manager, `dbutils.secrets` | dublês com a assinatura dos SDKs (`tests/cloud_fixtures.py`) | nada |
 | Delta e Iceberg | Os SDKs reais (`deltalake`, `pyiceberg`) em disco; Delta também no Azurite e no servidor do moto | o extra `cloud-tests` |
 | SQL e T-SQL | sqlite sempre; PostgreSQL e SQL Server reais quando a URL é dada | `DAEDALUS_TEST_POSTGRES_URL` e `DAEDALUS_TEST_MSSQL_URL` |
-| Delta no Spark | Spark local com o Delta Lake | `DAEDALUS_TEST_DELTA_SPARK`, com as coordenadas do pacote |
+| Snowflake e BigQuery (tabelas) | fakesnow, e um cliente falso do BigQuery sobre o DuckDB (`tests/warehouse_fixtures.py`) | o extra `cloud-tests` |
+| Glue | O servidor do moto, com o `pyiceberg` real | o extra `cloud-tests` |
+| Redshift | PostgreSQL com as views `svv_*` | `DAEDALUS_TEST_POSTGRES_URL` |
+| Synapse e Fabric Warehouse | SQL Server; o Fabric pede o servidor em UTF-8 (`MSSQL_COLLATION=Latin1_General_100_CI_AS_SC_UTF8`) | `DAEDALUS_TEST_MSSQL_URL` |
+| Delta e Unity Catalog no Spark | Spark local com o Delta Lake | `DAEDALUS_TEST_DELTA_SPARK`, com as coordenadas do pacote |
 
 Instalação, uma vez:
 
@@ -56,7 +60,8 @@ python -m pytest -rs                                  # tudo; -rs mostra o motiv
 python -m pytest tests/test_cloud_storage.py -rs      # contrato de storage em cada provedor
 python -m pytest -m integration -rs                   # só os que precisam do Azurite (e o da lib sem daedaluspy)
 python -m pytest -m "not integration"                 # sem Azurite
-python -m pytest tests/test_table_formats.py -rs      # tabelas: Delta, Iceberg e SQL
+python -m pytest tests/test_table_formats.py -rs      # tabelas: todos os destinos
+python -m pytest tests/test_table_catalog.py -rs      # tabelas: catálogo e conexão de cada plataforma
 # Delta no Spark roda sozinho: a sessão do Spark é uma só por processo
 DAEDALUS_TEST_DELTA_SPARK=io.delta:delta-spark_4.3_2.13:4.5.0 python -m pytest tests/test_table_spark.py -rs
 ```

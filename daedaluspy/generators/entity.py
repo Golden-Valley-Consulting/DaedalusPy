@@ -42,12 +42,26 @@ PROVIDERS = {
     "sql": "SQLStorageProvider",
     "tsql": "TSQLStorageProvider",
     "iceberg": "IcebergStorageProvider",
+    "unity": "UnityCatalogStorageProvider",
+    "snowflake_db": "SnowflakeStorageProvider",
+    "bigquery": "BigQueryStorageProvider",
+    "redshift": "RedshiftStorageProvider",
+    "glue": "GlueStorageProvider",
+    "synapse_sql": "SynapseStorageProvider",
+    "fabric_warehouse": "FabricWarehouseStorageProvider",
 }
 # destino que só guarda tabela → (formato do file_handler, nome do --container e nome do --schema no provider)
 TABLE_STORES = {
     "sql": ("sql", "database", "schema"),
     "tsql": ("sql", "database", "schema"),
     "iceberg": ("iceberg", "catalog", "namespace"),
+    "unity": ("sql", "catalog", "schema"),
+    "snowflake_db": ("sql", "database", "schema"),
+    "bigquery": ("sql", "project", "dataset"),
+    "redshift": ("sql", "database", "schema"),
+    "glue": ("iceberg", "bucket", "database"),
+    "synapse_sql": ("sql", "database", "schema"),
+    "fabric_warehouse": ("sql", "warehouse", "schema"),
 }
 # nuvem → o que o --container é ali e um exemplo (só as três primeiras têm padrão: o nome é da empresa)
 CONTAINER_HELP = {
@@ -60,6 +74,13 @@ CONTAINER_HELP = {
     "sql": ("banco", "dw"),
     "tsql": ("banco", "dw"),
     "iceberg": ("catálogo", "corp"),
+    "unity": ("catálogo do Unity Catalog", "main"),
+    "snowflake_db": ("banco", "DW"),
+    "bigquery": ("projeto do GCP", "corp-dados"),
+    "redshift": ("banco", "dw"),
+    "glue": ("bucket do S3 das tabelas", "corp-tabelas"),
+    "synapse_sql": ("banco (SQL pool dedicado)", "dw"),
+    "fabric_warehouse": ("Warehouse", "dw"),
 }
 
 # --save-by → (classe, parâmetro do __init__, tipo do parâmetro, valor de exemplo no teste)
@@ -160,7 +181,7 @@ class EntityGenerator:
         self.save_by = save_by
         self.extension = self._extension(extension, tier, cloud)
         self._check_save_by()
-        self.schema = self._schema(cloud, schema)
+        self.schema = self._schema(cloud, schema, self.extension)
         self.container, self.lakehouse = self._storage_names(cloud, container, lakehouse, self.schema)
         self.path_prefix = path_prefix or self.module
         self.columns = self._columns(columns)
@@ -185,19 +206,19 @@ class EntityGenerator:
         """``table`` só para tabela e ``file`` só para arquivo."""
         if self.save_by == "table" and not self.is_table:
             raise usage("--save-by table vale só para tabela (Delta, Iceberg ou SQL).", "--save-by",
-                        "--extension delta, --cloud sql|tsql|iceberg ou --save-by date", "SAVE_BY_TABLE")
+                        f"--extension delta, --cloud {'|'.join(TABLE_STORES)} ou --save-by date", "SAVE_BY_TABLE")
         if self.save_by == "file" and self.is_table:
             raise usage(f"--save-by file grava arquivos; uma tabela {self.extension} não tem arquivo para nomear.",
                         "--save-by", "--save-by date|datetime|sufix|table", "SAVE_BY_FILE")
 
     @staticmethod
-    def _schema(cloud: str, schema: Optional[str]) -> Optional[str]:
-        """O schema do banco ou o namespace do catálogo: obrigatório neles e recusado no lake."""
+    def _schema(cloud: str, schema: Optional[str], extension: str) -> Optional[str]:
+        """O schema do banco ou o namespace do catálogo: obrigatório neles, opcional no Delta do OneLake e recusado no lake."""
         if cloud not in TABLE_STORES:
-            if schema is not None:
-                raise usage("--schema vale só com --cloud sql, tsql ou iceberg.", "--schema", "tire --schema",
-                            "SCHEMA_ONLY_TABLES")
-            return None
+            if schema is not None and not (cloud == "onelake" and extension == "delta"):
+                raise usage(f"--schema vale só com --cloud {', '.join(TABLE_STORES)} ou onelake com --extension delta.",
+                            "--schema", "tire --schema", "SCHEMA_ONLY_TABLES")
+            return schema
         if not schema:
             raise usage(f"--cloud {cloud} pede --schema com o {TABLE_STORES[cloud][2]} da tabela.", "--schema",
                         "--schema vendas", "SCHEMA_REQUIRED")
@@ -216,10 +237,11 @@ class EntityGenerator:
         if lakehouse is not None and cloud != "onelake":
             raise usage("--lakehouse vale só com --cloud onelake.", "--lakehouse",
                         "tire --lakehouse ou use --cloud onelake", "LAKEHOUSE_ONLY_ONELAKE")
-        if cloud in ("azure", "aws", "google"):
+        if cloud in ("azure", "aws", "google", "glue"):
             if not _CONTAINER_RE.match(container):
                 raise usage(f"Container '{container}' inválido: use letras minúsculas, números, '-' ou '.'.",
-                            "--container", f"--container {DEFAULT_CONTAINER}", "CONTAINER_INVALID")
+                            "--container", f"--container {example}", "CONTAINER_INVALID")
+        if cloud in ("azure", "aws", "google"):
             return container, None
         if cloud == "onelake":
             if not _WORKSPACE_RE.match(container):
@@ -230,9 +252,9 @@ class EntityGenerator:
                             "--lakehouse vendas", "LAKEHOUSE_REQUIRED")
         try:  # volume e stage: a regra é a do provider da própria lib (a mesma que roda em produção)
             if cloud == "onelake":
-                lib_base.OneLakeStorageProvider(workspace=container, lakehouse=str(lakehouse))
+                lib_base.OneLakeStorageProvider(workspace=container, lakehouse=str(lakehouse), schema=schema)
             elif cloud in TABLE_STORES:
-                if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_\-]*$", container):  # vai entre aspas no código gerado
+                if cloud != "glue" and not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_\-]*$", container):  # vai entre aspas no código gerado
                     raise usage(f"Nome do {what} '{container}' inválido: use letras, números, '_' ou '-'.", "--container",
                                 f"--container {example}", "CONTAINER_INVALID")
                 getattr(lib_base, PROVIDERS[cloud])(container, schema)
@@ -246,7 +268,7 @@ class EntityGenerator:
     def _provider(self) -> Any:
         provider_cls = getattr(lib_base, PROVIDERS[self.cloud])
         if self.cloud == "onelake":
-            return provider_cls(workspace=self.container, lakehouse=self.lakehouse)
+            return provider_cls(workspace=self.container, lakehouse=self.lakehouse, schema=self.schema)
         if self.cloud in TABLE_STORES:
             return provider_cls(self.container, self.schema)
         return provider_cls(container=self.container)
@@ -254,7 +276,8 @@ class EntityGenerator:
     def provider_code(self) -> str:
         """A linha do provider na entidade gerada (nomes já conferidos: sem aspas nem barra)."""
         if self.cloud == "onelake":
-            return f'{PROVIDERS[self.cloud]}(workspace="{self.container}", lakehouse="{self.lakehouse}")'
+            schema = f', schema="{self.schema}"' if self.schema else ""
+            return f'{PROVIDERS[self.cloud]}(workspace="{self.container}", lakehouse="{self.lakehouse}"{schema})'
         if self.cloud in TABLE_STORES:
             _, database, schema = TABLE_STORES[self.cloud]
             return f'{PROVIDERS[self.cloud]}({database}="{self.container}", {schema}="{self.schema}")'

@@ -1,4 +1,4 @@
-# daedaluspy-template: base/step.py v2.1.0 sha256:6b46f38f2e0a435a
+# daedaluspy-template: base/step.py v2.2.0 sha256:6b46f38f2e0a435a
 """``ProcessStep``: o step faz uma coisa só; ``run()`` cronometra, mede e fecha o erro sem valor do dado."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# daedaluspy-template: base/flow.py v2.1.0 sha256:f0a8b00927e98262
+# daedaluspy-template: base/flow.py v2.2.0 sha256:f0a8b00927e98262
 """
 ``FlowBuilder``: lê as fontes, roda os steps na ordem e grava o alvo; ``RunResult`` e ``RunSummary`` contam o
 que houve.

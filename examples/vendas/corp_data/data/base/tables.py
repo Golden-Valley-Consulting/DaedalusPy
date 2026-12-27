@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/tables.py v2.1.0 sha256:eb5fdd3706d486d0
+# daedaluspy-template: data/base/tables.py v2.2.0 sha256:98993270211ff8b2
 """
 Tabelas: Delta, Iceberg e bancos SQL (PostgreSQL e outros, SQL Server), com o handler e o provedor de cada
 uma.
@@ -9,9 +9,10 @@ from __future__ import annotations
 import importlib
 import re
 import uuid
+import warnings
 from abc import abstractmethod
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
@@ -78,6 +79,10 @@ class _TableStoreProvider(StorageProvider):
     def url(self, path: str, storage_client: Any) -> str:
         self.validate_client(storage_client)
         return path
+
+    def table_handler(self, client: Any) -> Optional["TableHandler"]:
+        """O handler próprio da plataforma; ``None`` usa o do ``file_handler`` da entidade."""
+        return None
 
     def _native(self, operation: str, client: Any, path: str, func: Callable[[], T]) -> T:
         try:
@@ -168,6 +173,9 @@ class IcebergStorageProvider(_TableStoreProvider):
         return f"Dê à identidade leitura e escrita nas tabelas do namespace {self.schema} do catálogo {self.container}."
 
 
+ICEBERG_PROVIDERS = ("iceberg", "glue")  # provedores que guardam tabela Iceberg num catálogo
+
+
 WRITTEN_AT = "_written_at"  # coluna da lib em toda tabela que ela grava: o instante (UTC), para o freshness
 
 
@@ -192,6 +200,8 @@ class TableRef:
     contract: Tuple[str, ...]
     personal: Tuple[str, ...]
     partition: Optional[str]  # coluna da lib que separa as partes; None: a tabela inteira (SaveByTable)
+    about: str = ""  # a descrição da entidade, para o catálogo
+    notes: Dict[str, str] = field(default_factory=dict)  # coluna → descrição e marca de dado pessoal, para o catálogo
 
     def part_name(self, value: Any) -> str:
         return self.name if value is None else f"{self.name}/{self.partition}={SaveBy.partition_text(value)}"
@@ -250,8 +260,13 @@ class TableHandler(FileExtensionHandler):
         return provider.stores_files
 
     def table_name(self, entity: "BaseEntity") -> str:
-        """Onde a tabela mora no container: ``<camada>/<path_prefix>/<filename>``."""
-        return f"{entity.data_layer.value}/{entity.path_prefix}/{entity.filename}"
+        """Onde a tabela mora no container: ``<camada>/<path_prefix>/<filename>``, ou o lugar que o provedor dá a ela."""
+        path = f"{entity.data_layer.value}/{entity.path_prefix}/{entity.filename}"
+        return str(entity.storage_provider.table_path(path, str(entity.filename)))
+
+    def for_client(self, provider: StorageProvider, client: Any) -> "TableHandler":
+        """Quem lê e grava com este cliente: o próprio handler, ou o da plataforma quando o provedor traz um."""
+        return self
 
     # --- operações que a entidade chama ---------------------------------------------
     def load(self, t: TableRef, part: Any) -> pd.DataFrame:
@@ -371,7 +386,7 @@ class TableHandler(FileExtensionHandler):
             code = code if re.fullmatch(r"[0-9A-Z]{5}", code) else ""
             detail = f"{type(exc).__name__}{f', SQLSTATE {code}' if code else ''}"
             message = f"Falha ao {operation} {t.name} ({detail}); rode com --verbose para ver o texto do erro."
-            denied = re.search(r"\b(401|403)\b|unauthorized|forbidden|access ?denied|permission", str(exc), re.I)
+            denied = re.search(r"\b(401|403)\b|unauthorized|forbidden|access ?denied|permission|insufficient privilege", str(exc), re.I)
             if denied or code == "42501" or code.startswith("28"):
                 raise StoragePermissionError(
                     f"Sem permissão para {operation} {t.name} ({detail}). {t.provider._permission_hint()}") from None
@@ -410,6 +425,22 @@ class TableHandler(FileExtensionHandler):
             TablePart(_part_value(value), len(group), _moment(group[WRITTEN_AT].max()))
             for value, group in frame.groupby(t.partition, sort=True)
         ]
+
+
+class CatalogWarning(UserWarning):
+    """O dado foi gravado, mas algo do catálogo da plataforma não pôde ser feito."""
+
+
+def publish_notes(handler: Any, t: TableRef) -> None:
+    """Leva as descrições ao catálogo depois da gravação. Falha aqui vira aviso: o dado já está gravado e certo."""
+    try:
+        with handler._session(t) as session:
+            handler._publish_notes(session, t)
+    except Exception as exc:
+        verbose_log.debug("%s ao descrever %s: %s", type(exc).__name__, t.name, verbose_text(str(exc)))
+        warnings.warn(f"{t.name}: o dado foi gravado, mas a descrição não foi para o catálogo ({type(exc).__name__}). "
+                      "Confira se a identidade pode alterar a tabela; rode com --verbose para ver o texto do erro.",
+                      CatalogWarning, stacklevel=2)
 
 
 def _moment(value: Any) -> Optional[datetime]:
@@ -546,6 +577,7 @@ class _SparkDelta:
 
     def __init__(self, t: TableRef):
         self._t = t
+        self._files = t.provider.table_client(t.client)
         self._spark = t.client._spark
         self._uri = t.provider.spark_uri(t.name, t.client)
         self._sql_name = f"delta.`{self._uri}`"
@@ -565,7 +597,7 @@ class _SparkDelta:
         return self._spark.createDataFrame(rows, from_arrow_schema(data.schema, prefer_timestamp_ntz=True))
 
     def columns(self) -> Optional[Dict[str, str]]:
-        if not self._t.client.list_paths(f"{self._t.name}/_delta_log"):
+        if not self._files.list_paths(f"{self._t.name}/_delta_log"):
             return None
         fields = self._spark.read.format("delta").load(self._uri).schema.fields
         return {f.name: self.KINDS.get(f.dataType.simpleString(), f.dataType.simpleString()) for f in fields}
@@ -618,7 +650,7 @@ class _SparkDelta:
 class IcebergHandler(TableHandler):
     """Tabela Iceberg num catálogo (REST, Glue, Hive ou SQL), pelo pyiceberg."""
 
-    provider_names = ("iceberg",)
+    provider_names = ICEBERG_PROVIDERS
 
     @property
     def extension(self) -> str:
@@ -631,7 +663,7 @@ class IcebergHandler(TableHandler):
     def _session(self, t: TableRef) -> Iterator[Any]:
         t.provider.validate_client(t.client)
         _table_package("pyiceberg", "iceberg", "pyiceberg[pyarrow]")
-        yield tuple(t.name.split(".")[1:])  # (namespace, tabela): o primeiro nome é o do catálogo
+        yield tuple(t.name.rsplit(".", 2)[1:])  # (namespace, tabela): antes deles vem o catálogo ou o bucket
 
     @staticmethod
     def _where(t: TableRef, part: Any) -> Any:
@@ -661,6 +693,26 @@ class IcebergHandler(TableHandler):
 
         with t.client.load_table(session).update_schema() as update:
             update.union_by_name(pa.schema(list(new)))
+
+    def save(self, t: TableRef, data: Any, part: Any, mode: str = "overwrite", keys: Sequence[str] = ()) -> None:
+        super().save(t, data, part, mode, keys)
+        publish_notes(self, t)
+
+    def _publish_notes(self, session: Any, t: TableRef) -> None:
+        """Descrição no ``doc`` das colunas e na propriedade que cada catálogo mostra como descrição da tabela."""
+        table = t.client.load_table(session)
+        key = "Description" if t.provider.provider_name == "glue" else "comment"
+        changed = {f.name: t.notes[f.name] for f in table.schema().fields if t.notes.get(f.name, f.doc) != f.doc}
+        about = {key: t.about} if t.about and table.properties.get(key) != t.about else {}
+        if not changed and not about:
+            return
+        with table.transaction() as transaction:
+            if about:
+                transaction.set_properties(about)
+            if changed:
+                with transaction.update_schema() as update:
+                    for name, text in changed.items():
+                        update.update_column(name, doc=text)
 
     def _read(self, session: Any, t: TableRef, columns: Sequence[str], part: Any) -> pd.DataFrame:
         scan = t.client.load_table(session).scan(row_filter=self._where(t, part), selected_fields=tuple(columns))
@@ -705,9 +757,12 @@ class IcebergHandler(TableHandler):
 
 
 class SQLHandler(TableHandler):
-    """Tabela de banco relacional, pelo SQLAlchemy: SQL Server e Azure SQL (T-SQL), PostgreSQL e outros."""
+    """
+    Tabela que se lê e grava com SQL. Aqui ficam os bancos relacionais, pelo SQLAlchemy: SQL Server e Azure SQL
+    (T-SQL), PostgreSQL e outros. As plataformas com catálogo próprio estão em ``warehouses.py``.
+    """
 
-    provider_names = ("sql", "tsql")
+    provider_names = ("sql", "tsql", "unity", "snowflake_db", "bigquery", "redshift", "synapse_sql", "fabric_warehouse")
     BATCH_ROWS = 5000
 
     @property
@@ -716,6 +771,10 @@ class SQLHandler(TableHandler):
 
     def table_name(self, entity: "BaseEntity") -> str:
         return str(entity.storage_provider.table_name(entity.filename))  # type: ignore[attr-defined]
+
+    def for_client(self, provider: StorageProvider, client: Any) -> TableHandler:
+        handler: Optional[TableHandler] = provider.table_handler(client)  # type: ignore[attr-defined]
+        return handler or self
 
     @contextmanager
     def _session(self, t: TableRef) -> Iterator[Any]:

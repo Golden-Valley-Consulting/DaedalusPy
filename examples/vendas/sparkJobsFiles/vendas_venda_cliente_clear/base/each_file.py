@@ -1,4 +1,4 @@
-# daedaluspy-template: base/each_file.py v2.1.0 sha256:7e371a4db176b057
+# daedaluspy-template: base/each_file.py v2.2.0 sha256:7e371a4db176b057
 """Arquivo a arquivo (``Source.each_file``): uma saída por arquivo de origem e o controle em ``_control/``."""
 
 from __future__ import annotations
