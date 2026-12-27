@@ -7,6 +7,7 @@
   var DATA = null;  // o retrato do ambiente escolhido
   var POLL = 15000;
   var version = null, lost = false, waiting = false, collector = null, token = "";
+  var origin = null, asked = false, draft = null, trial = null;  // a fonte dos dados: a atual, o que se digita no cadastro e a resposta do teste
   var filters = {}, opened = {}, picks = {}, scope = { env: "", domain: "", cloud: "", days: 14 };
   var main = document.getElementById("conteudo");
   var tip = document.getElementById("tip");
@@ -220,6 +221,7 @@
   // use: "domain" (com a nuvem) e "days" ligam os controles que valem para a tela inteira
   function top(title, text, use, back) {
     var domains = unique(DATA.entities.concat(DATA.pipelines).map(function (e) { return e.domain; })).sort(), clouds = unique(DATA.entities.map(function (e) { return e.home; })).sort(), controls = [], names = Object.keys(PAGE);
+    if (use === "alone") { names = []; }
     if (names.length > 1 && names.length < 5) { controls.push(h("div", { "class": "field" }, "Ambiente", segmented("Ambiente", names.map(function (n) { return [n, n]; }), scope.env, enter))); }
     else if (names.length > 4) { controls.push(picker("Ambiente", names, scope.env, null, enter)); }
     if (/domain/.test(use || "") && domains.length > 1) {
@@ -735,7 +737,7 @@
       }], ["Entidades de " + scope.env, found.length, function () {
         return searchable(view, found, "entidade", function (e) { return e.id; }, function (items) { return table([["Entidade"], ["Nuvem"], ["Onde fica"], ["Situação"]], items.map(function (e) { return [entityLink(e.id), e.home, h("code", null, (e.storage || {}).container), healthCell(e)]; }), "Nenhuma entidade com este filtro."); });
       }], ["Como o dado chega", null, function () {
-        return h("ol", { "class": "how" }, h("li", null, h("b", null, "Cada ambiente mede e publica. "), "No job, depois das cargas, com a identidade daquele ambiente:", action("daedaluspy monitor --collect --publish azure:governanca/monitor --env prod")), h("li", null, h("b", null, "O monitor lê todos. "), "Quem acompanha só precisa de leitura nesse lugar:", action("daedaluspy monitor --from azure:governanca/monitor --every 15")), h("li", null, h("b", null, "Só saem resultados. "), "Contagens, donos, nomes de coluna e mensagens de erro sem dado pessoal. Linha de dado nunca sai do ambiente."));
+        return h("ol", { "class": "how" }, h("li", null, h("b", null, "Cada ambiente mede e publica. "), "No job, depois das cargas, com a identidade daquele ambiente:", action("daedaluspy monitor --collect --publish --env prod")), h("li", null, h("b", null, "O monitor lê todos. "), "Quem acompanha só precisa de leitura no lugar cadastrado em ", h("a", { href: "#/fonte" }, "Fonte"), "."), h("li", null, h("b", null, "Só saem resultados. "), "Contagens, donos, nomes de coluna e mensagens de erro sem dado pessoal. Linha de dado nunca sai do ambiente."));
       }]]))];
   }
   function runsPage() {
@@ -938,6 +940,43 @@
   function missing(text) { return [top("Não encontrado", text, "", ["#/", "Visão geral"])]; }
 
   // --- navegação -------------------------------------------------------------------------------
+  // --- fonte dos dados -------------------------------------------------------------------------
+  // O cadastro é conferido no servidor: a tela só junta os campos. draft guarda o que foi digitado entre uma atualização e outra.
+  function sourcePage() {
+    if (!origin) { return [top("Fonte dos dados", DATA.meta.live && !asked ? "Carregando..." : "O cadastro fica disponível com o monitor aberto no próprio computador: daedaluspy monitor.", "alone")]; }
+    var given = origin.given || {}, clouds = origin.clouds;
+    if (!draft) { draft = Object.assign({ cloud: clouds[0].id, folder: "monitor", every: 15 }, given); }
+    var cloud = clouds.filter(function (c) { return c.id === draft.cloud; })[0];
+    function input(key, label, example) {
+      var box = h("input", { type: "text", value: draft[key] || "", placeholder: example, autocomplete: "off", spellcheck: "false", "data-key": "source:" + key });
+      box.addEventListener("input", function () { draft[key] = box.value; });
+      return h("label", null, label, box);
+    }
+    function ask(save) {
+      var body = { cloud: cloud.id, folder: (draft.folder || "").trim(), every: Number(draft.every) };
+      cloud.fields.forEach(function (f) { body[f.key] = (draft[f.key] || "").trim(); });
+      trial = { busy: true }; redraw(save ? "source-save" : "source-test");
+      post("source", { source: body, save: save }).then(function (answer) { return answer.ok ? answer.json() : { ok: false, message: "O monitor recusou o pedido. Recarregue a página." }; })
+        .catch(function () { return { ok: false, message: "Sem conexão com o monitor." }; })
+        .then(function (answer) { trial = answer; render(true); look(); });
+    }
+    var rhythm = h("select", { "data-key": "source:every" }, EVERY.map(function (e) { return h("option", { value: e[0], selected: e[0] === Number(draft.every) }, e[1]); }));
+    rhythm.addEventListener("input", function () { draft.every = Number(rhythm.value); });
+    var wait = trial && trial.busy, test = press(h("button", { type: "button", "class": "btn plain", disabled: wait, "data-key": "source-test" }, wait ? "Testando..." : "Testar"), function () { ask(false); }), keep = press(h("button", { type: "button", "class": "btn", disabled: wait, "data-key": "source-save" }, "Salvar e usar"), function () { ask(true); });
+    var answer = trial && !wait && h("div", { "class": "answer", role: "status" }, state(trial.ok ? "good" : "bad", trial.ok ? (trial.saved ? "Salvo em " + origin.file + ". " : "") + trial.message : "Não abriu. Nada foi salvo."),
+      trial.ok ? h("p", null, trial.environments.length ? "Ambientes publicados: " + trial.environments.join(", ") + "." : "Nenhum ambiente publicou aqui ainda. O passo 2 publica o primeiro.") : [h("p", null, trial.message), trial.fix && h("p", { "class": "soft" }, capital(trial.fix) + ".")]);
+    return [top("Fonte dos dados", origin.name ? "Lendo de " + origin.name + (origin.registered ? "." : ", só nesta sessão.") : "Nenhum lugar cadastrado: a página mostra só o que foi medido neste computador.", "alone"),
+      panel(card("w8", "Onde os ambientes publicam", "O mesmo lugar para todos. Pode ser uma nuvem diferente da do lake", h("div", { "class": "form" },
+        segmented("Nuvem da fonte", clouds.map(function (c) { return [c.id, c.label]; }), cloud.id, function (id) { draft.cloud = id; trial = null; }),
+        h("div", { "class": "inputs" }, cloud.fields.map(function (f) { return input(f.key, f.label, f.example); }), input("folder", "Pasta", "monitor"), h("label", null, "Buscar", rhythm)),
+        h("div", { "class": "acts" }, test, keep), answer)),
+      card("navy w4", "Permissões: " + cloud.label, "Nenhuma senha é pedida nem guardada aqui", h("dl", { "class": "roles" }, h("dt", null, "Quem abre o monitor"), h("dd", null, cloud.read), h("dt", null, "O job de cada ambiente"), h("dd", null, cloud.write), h("dt", null, "Entrar neste computador"), h("dd", null, h("code", null, cloud.login))))),
+      h("section", { "class": "under" }, h("header", null, h("h2", null, "Como ligar um ambiente")), h("ol", { "class": "how" },
+        h("li", null, h("b", null, "Salve o cadastro e envie para o git. "), "O arquivo ", h("code", null, origin.file), " vale para todos os ambientes e não tem segredo."),
+        h("li", null, h("b", null, "No job de cada ambiente, depois das cargas, meça e publique:"), action("daedaluspy monitor --collect --publish --env prod")),
+        h("li", null, h("b", null, "Abra o monitor. "), "Ele busca no lugar cadastrado, pelo botão Atualizar ou sozinho.")))];
+  }
+
   var VIEWS = [["", "Visão geral", overview, "compass"], ["governanca", "Governança", governancePage, "target"], ["ambientes", "Ambientes", environmentsPage, "layers"], ["execucoes", "Execuções", runsPage, "workflow"], ["qualidade", "Qualidade", qualityPage, "gauge"], ["catalogo", "Catálogo", catalogPage, "database"],
     ["linhagem", "Linhagem", lineagePage, "branch"], ["privacidade", "Privacidade", privacyPage, "user"], ["conformidade", "Conformidade", compliancePage, "shield"]];
   var AREAS = { "Execuções": "execucoes", "Qualidade": "qualidade", "Atualização": "qualidade", "Privacidade": "privacidade", "Conformidade": "conformidade", "Medições": "conformidade", "Responsáveis": "governanca" };
@@ -949,13 +988,14 @@
     if (name === "conteudo") { main.focus(); return; }
     var scroll = window.scrollY, view = VIEWS.filter(function (v) { return v[0] === name; })[0], shifts = [].slice.call(main.querySelectorAll(".heat, .flow")).map(function (n) { return n.scrollLeft; });
     watcher.disconnect();
-    var page = name === "dado" ? entityPage(id) : name === "pipeline" ? pipelinePage(id) : view ? view[2]() : missing("Esta página não existe.");
+    var page = name === "dado" ? entityPage(id) : name === "pipeline" ? pipelinePage(id) : name === "fonte" ? sourcePage() : view ? view[2]() : missing("Esta página não existe.");
     hideTip();
     main.style.minHeight = keep ? main.offsetHeight + "px" : "";  // a tela não pula enquanto os gráficos se redesenham
     main.textContent = "";
     main.classList.toggle("enter", !keep);
     if (DATA.meta.code_error) { put(main, [h("div", { "class": "notice", role: "alert" }, h("strong", null, "O código do projeto não carregou. "), "A tela mostra a última versão boa. ", DATA.meta.code_error)]); }
     if (DATA.meta.targets_error) { put(main, [h("div", { "class": "notice", role: "alert" }, h("strong", null, "As metas do projeto não valeram. "), DATA.meta.targets_error + " A tela usa as metas de fábrica.")]); }
+    if (origin && !origin.name && name !== "fonte") { put(main, [h("div", { "class": "notice soft-notice" }, h("strong", null, "Só este computador. "), "Para ver todos os ambientes, ", h("a", { href: "#/fonte" }, "cadastre o lugar na nuvem"), ".")]); }
     if (collector && collector.errors.length) { put(main, [h("div", { "class": "notice", role: "alert" }, h("strong", null, "A última atualização não trouxe tudo. "), collector.errors.join(" "))]); }
     put(main, page);
     var counts = {}, nav = document.getElementById("nav");
@@ -982,12 +1022,14 @@
   // O botão e o automático. Só existem ao vivo, no próprio computador; o servidor decide o que roda.
   var EVERY = [[0, "Desligado"], [5, "A cada 5 min"], [15, "A cada 15 min"], [60, "A cada hora"], [360, "A cada 6 horas"], [1440, "Uma vez por dia"]];
   var button = document.getElementById("collect"), every = document.getElementById("every"), box = document.getElementById("refresh");
-  function send(path, body) {
-    return fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Daedaluspy-Token": token }, body: JSON.stringify(body) }).then(function () { look(); });
-  }
+  function post(path, body) { return fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Daedaluspy-Token": token }, body: JSON.stringify(body) }); }
+  function send(path, body) { return post(path, body).then(function () { look(); }); }
   function control() {
     box.hidden = !collector;
     if (!collector) { return; }
+    var where = document.getElementById("source");
+    where.textContent = origin && origin.name ? "Fonte: " + origin.name : "Fonte: este computador";
+    where.className = origin && origin.name ? "" : "warn";
     var step = collector.step;
     button.disabled = collector.running;
     button.textContent = step ? step.title + (step.total > 1 ? " (" + step.number + " de " + step.total + ")" : "") : "Atualizar";
@@ -1015,8 +1057,11 @@
       var errors = collector ? collector.errors.join() : "", next = body.collector || null;
       collector = next;
       token = next ? next.token : "";
+      var before = origin ? origin.name : null, first = !asked;
+      asked = true;
+      origin = body.source || null;
       if (body.data) { version = body.version; PAGE = body.data; enter(PAGE[scope.env] ? scope.env : Object.keys(PAGE)[0]); refresh(); }
-      else if (next && next.errors.join() !== errors) { refresh(); }
+      else if ((next && next.errors.join() !== errors) || (first && !body.source && location.hash === "#/fonte") || (origin && (first || origin.name !== before))) { refresh(); }
     }).catch(function () { lost = true; }).then(function () { clock(); control(); clearTimeout(timer); timer = setTimeout(poll, collector && collector.running ? 1000 : POLL); });
   }
   function theme() {

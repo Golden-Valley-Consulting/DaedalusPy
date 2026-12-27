@@ -298,23 +298,50 @@ O ambiente, o domínio, a nuvem e o período, no alto, valem para a tela inteira
 2. **Publicar.** Só os resultados vão para um lugar comum. Nenhuma linha do lake nem exemplo de valor é enviado.
 3. **Mostrar.** O monitor busca os ambientes nesse lugar. Ele precisa de leitura só ali, e não em cada lake.
 
-No agendador de cada ambiente, depois dos pipelines:
+### Cadastrar o lugar na nuvem
 
-```bash
-daedaluspy monitor --collect --publish lake:governanca/monitor --env prod
+Abra `daedaluspy monitor` e clique em **Fonte**. Escolha a nuvem, preencha os campos, clique em **Testar** e depois em **Salvar e
+usar**. O lugar pode ficar numa nuvem diferente da do lake.
+
+| Nuvem | Campos | Quem abre o monitor | O job de cada ambiente |
+| --- | --- | --- | --- |
+| `azure` | `account`, `container` | Storage Blob Data Reader | Storage Blob Data Contributor |
+| `onelake` | `workspace`, `lakehouse` | Viewer no workspace, com acesso ao item | Contributor no workspace |
+| `aws` | `region`, `bucket` | `s3:ListBucket` e `s3:GetObject` | os mesmos e `s3:PutObject` |
+| `google` | `project`, `bucket` | Storage Object Viewer | Storage Object User |
+| `databricks` | `host`, `volume` | READ VOLUME | READ VOLUME e WRITE VOLUME |
+| `snowflake` | `account`, `stage` | READ no stage | READ e WRITE no stage |
+
+O cadastro fica em `monitor_source.json`, na raiz do projeto. Ele não tem segredo: envie para o git, e todos os ambientes usam o
+mesmo. Também dá para escrever o arquivo à mão:
+
+```json
+{"cloud": "azure", "account": "corplake", "container": "governanca", "folder": "monitor", "every": 15}
 ```
 
-Na máquina da TI, buscando a cada 15 minutos:
+`folder` e `every` são opcionais. `every` é o intervalo da busca, em minutos. Quem entra na nuvem é a identidade de quem roda: a
+gerenciada, no job; a do seu login (`az login`, por exemplo), no seu computador.
+
+No agendador de cada ambiente, depois dos pipelines e na mesma máquina que os rodou:
 
 ```bash
-daedaluspy monitor --from lake:governanca/monitor --every 15
+daedaluspy monitor --collect --publish --env prod
 ```
 
-O lugar é uma pasta, `lake:<container>/<prefixo>` ou `<nuvem>:<container>/<prefixo>`, com `azure`, `aws`, `google`, `onelake`,
-`databricks` ou `snowflake`. A nuvem precisa ser uma das que o projeto usa.
+Na máquina da TI:
 
-O botão **Atualizar** faz o mesmo na hora, e **Automático** escolhe o intervalo, de 5 minutos a um dia. Com `--from`, eles buscam
-o que foi publicado. Sem `--from`, medem o ambiente deste computador.
+```bash
+daedaluspy monitor
+```
+
+Com o cadastro, o monitor nunca mostra os dados do computador. Se a nuvem não responde, a página avisa e mantém a última cópia que
+buscou. Com `LAKE_LOCAL_ROOT` definida, `--publish` recusa: resultado de lake simulado não vai para o lugar de verdade.
+
+Para usar outro lugar só uma vez, passe uma pasta ou `<nuvem>:<container>/<pasta>` em `--from` ou `--publish`. Nesse caso a conta é
+a do ambiente que roda.
+
+O botão **Atualizar** faz o mesmo na hora, e **Automático** escolhe o intervalo, de 5 minutos a um dia. Com um lugar cadastrado,
+eles buscam o que foi publicado. Sem ele, medem o ambiente deste computador.
 
 > Medir lê o lake: numa nuvem paga, isso gera leitura cobrada. A qualidade só é relida quando há partição nova ou regravada. No
 > automático, a auditoria da nuvem e a guarda são medidas uma vez por dia.
@@ -365,7 +392,7 @@ daedaluspy monitor --output ./monitor
 daedaluspy monitor --check
 ```
 
-O primeiro grava um retrato, que não se atualiza. O segundo sai com 3 se há problema crítico. Os dois aceitam `--from`.
+O primeiro grava um retrato, que não se atualiza. O segundo sai com 3 se há problema crítico. Os dois usam o lugar cadastrado, se houver.
 
 ## Relatório do comitê
 

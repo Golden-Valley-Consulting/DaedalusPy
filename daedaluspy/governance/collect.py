@@ -123,6 +123,11 @@ class Collector:
         if start:
             threading.Thread(target=self._tick, daemon=True, name="monitor-automatico").start()
 
+    def switch(self, work: Callable[[bool, Progress], List[str]], kind: str) -> None:
+        """Troca o que o botão faz, sem reiniciar a página. A coleta em andamento termina como começou."""
+        with self._lock:
+            self._work, self.kind, self._errors, self._last = work, kind, [], None
+
     def now(self, everything: bool = True) -> bool:
         """Começa uma coleta e volta já. ``False`` se já há uma em andamento."""
         with self._lock:

@@ -262,12 +262,12 @@ do limite de erro. Veja [Frescor](governance.md#frescor).
 `monitor [--port 8090] [--host 127.0.0.1]`
 `monitor --output <pasta>`
 `monitor --check`
-`monitor --collect [--publish <lugar>] [--env <nome>]`
+`monitor --collect [--publish [<lugar>]] [--env <nome>]`
 `monitor --from <lugar> [--every <minutos>]`
 
 Abre a página de governança do projeto: o que pede ação, execuções, qualidade, catálogo, linhagem, privacidade e
 conformidade. `--collect` mede o ambiente e `--publish` envia os
-resultados para um lugar comum; `--from` mostra os ambientes publicados ali, e `--every` atualiza sozinho. `--output` grava a página numa pasta. `--check` só mostra o que pede ação e sai com 3
+resultados para o lugar cadastrado em `monitor_source.json`, em qualquer das seis nuvens. O monitor lê desse lugar; `--from` usa outro só desta vez, e `--every` atualiza sozinho. `--output` grava a página numa pasta. `--check` só mostra o que pede ação e sai com 3
 se há problema crítico. Só `--collect` e o botão Atualizar leem o lake; `--publish` e `--from` usam a credencial do lugar. Veja [Monitor](governance.md#monitor).
 
 ### `docs`

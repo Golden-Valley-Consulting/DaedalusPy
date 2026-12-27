@@ -20,7 +20,7 @@ import importlib
 import os
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from daedaluspy._validation import DaedalusError
 from daedaluspy.project.discovery import importable
@@ -88,15 +88,15 @@ def local_place(provider: Any, client: Any, path: str) -> str:
     return f"{folder.as_posix()} (tabela {path})"
 
 
-def open_client(lib: str, provider: Any, folder: Optional[Path] = None) -> Any:
-    """Cliente do container do ``provider`` (o mesmo que o pipeline usaria em produção)."""
+def open_client(lib: str, provider: Any, folder: Optional[Path] = None, environ: Optional[Mapping[str, str]] = None) -> Any:
+    """Cliente do container do ``provider`` (o mesmo que o pipeline usaria em produção), pelo ``environ`` recebido ou pelo do processo."""
     from daedaluspy.project.runtime import Runtime
 
     name = getattr(provider, "provider_name", "")
     local_client = getattr(provider, "client", None)
     if name == "local" and callable(local_client):
         return local_client()
-    environ = os.environ
+    environ = os.environ if environ is None else environ
     local = bool((environ.get(LOCAL_ROOT_ENV) or "").strip())
     files = getattr(provider, "stores_files", True)  # banco e catálogo Iceberg têm o local deles (from_local)
     factory = config_for(lib, "local" if local and files else name, folder)

@@ -123,20 +123,19 @@ def test_fetch_ignores_what_it_does_not_know_and_drops_an_environment_that_left(
     assert fetch(place, cache) == ["prod", "solta"] and not (cache / "dev").exists()
 
 
-def test_the_place_can_be_a_container_of_any_cloud_of_the_project(shop_model, art, tmp_path, monkeypatch):
+def test_lake_is_the_cloud_of_the_first_entity(shop_model, art, tmp_path, monkeypatch):
     monkeypatch.setenv("LAKE_LOCAL_ROOT", str(tmp_path / "nuvem"))
     project = Project.load(shop_model)
     provider = next(i.instance.storage_provider.provider_name for i in project.manifest.entities if i.instance is not None)
     with project.importable():
-        for spec in ("lake:governanca/monitor", f"{provider}:governanca/monitor"):
-            place = open_place(project.manifest, spec)
-            assert isinstance(place, LakePlace) and place.name == f"{provider}:governanca/monitor"
+        place = open_place(project.manifest, "lake:governanca/monitor")
+        assert isinstance(place, LakePlace) and place.name == f"{provider}:governanca/monitor"
         publish(shop_model, place, "prod")
         assert place.list() == ["prod/environment.json"] and place.read("prod/nada.json") is None
         assert (tmp_path / "nuvem" / "governanca" / "monitor" / "prod" / "environment.json").is_file()
         assert isinstance(open_place(project.manifest, r"C:\pasta"), FolderPlace)
-        for wrong in ("marte:governanca/x", "lake:/", "lake:a/../b"):
-            with pytest.raises(DaedalusError, match="não sei abrir"):
+        for wrong in ("marte:governanca/x", "lake:/", "lake:a/../b", "onelake:so_workspace"):
+            with pytest.raises(DaedalusError):
                 open_place(project.manifest, wrong)
 
 

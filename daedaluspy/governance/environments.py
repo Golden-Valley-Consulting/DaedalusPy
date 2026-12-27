@@ -14,12 +14,16 @@ a amostra de linhas fica de fora, e o texto de erro passa pela limpeza de dado p
 """
 from __future__ import annotations
 
+import importlib
 import json
+import os
 import re
 import shutil
+import threading
 from concurrent.futures import ThreadPoolExecutor
+from importlib import metadata
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from daedaluspy import __version__
 from daedaluspy._validation import DaedalusError
@@ -33,7 +37,8 @@ from daedaluspy.governance.artifacts import (
     write_json,
 )
 from daedaluspy.governance.monitor import RUNS_PER_PIPELINE, _measured_at, _portable
-from daedaluspy.project.connections import open_client
+from daedaluspy.governance.source import BY_ID, Source, parse_folder
+from daedaluspy.project.connections import LOCAL_ROOT_ENV, config_for, open_client
 from daedaluspy.project.monitoring import RUN_FILE, _history_name
 
 ENVIRONMENT_FILE = "environment.json"
@@ -100,50 +105,96 @@ class FolderPlace(Place):
 
 
 class LakePlace(Place):
-    def __init__(self, client: Any, prefix: str, name: str) -> None:
-        self.client, self.prefix, self.name = client, prefix.strip("/"), name
+    """
+    Um prefixo num container, lido e gravado pelo provedor da lib, que conhece o SDK de cada nuvem. Cada thread abre o seu
+    cliente: o do boto3 não pode ser dividido entre elas.
+    """
+
+    def __init__(self, provider: Any, connect: Callable[[], Any], prefix: str, name: str) -> None:
+        self.provider, self.prefix, self.name = provider, prefix.strip("/"), name
+        self._connect, self._own = connect, threading.local()
+        self.client  # conta ou pacote ausente aparece já aqui, e não no meio da leitura  # noqa: B018
+
+    @property
+    def client(self) -> Any:
+        if not hasattr(self._own, "client"):
+            self._own.client = self._connect()
+        return self._own.client
 
     def _full(self, path: str) -> str:
         return "/".join(part for part in (self.prefix, path) if part)
 
     def read(self, path: str) -> Optional[bytes]:
         try:
-            return bytes(self.client.read_bytes(self._full(path)))
+            return bytes(self.provider.get_data_buffer(self._full(path), self.client).getvalue())
         except FileNotFoundError:  # StorageNotFound da lib é um FileNotFoundError
             return None
 
     def write(self, path: str, data: bytes) -> None:
-        self.client.write_bytes(self._full(path), data)
+        self.provider.save_data_buffer(data, self._full(path), self.client)
 
     def list(self, prefix: str = "") -> List[str]:
         cut = len(self.prefix) + 1 if self.prefix else 0
-        return sorted(path[cut:] for path in self.client.list_paths(self._full(prefix)))
+        return sorted(path[cut:] for path in self.provider.list_paths(self._full(prefix), self.client))
+
+
+def _lib_with(manifest: Any, cloud: str) -> Tuple[str, Path, Any]:
+    """A lib que abre a nuvem, a pasta dela e a classe do provedor. Toda lib gerada traz as seis nuvens."""
+    for lib in manifest.libs:
+        try:
+            module = importlib.import_module(f"{lib.name}.data.base.clouds")
+        except ImportError:
+            continue
+        for found in vars(module).values():
+            if isinstance(found, type) and getattr(found, "provider_name", None) == cloud:
+                return lib.name, lib.path.parent, found
+    raise DaedalusError(f"nenhuma lib deste projeto abre {BY_ID[cloud].label}.", code="PLACE_INVALID", fix="daedaluspy upgrade --lib <lib>",
+                        not_done="Nada foi lido nem gravado.")
+
+
+def open_source(manifest: Any, source: Source) -> Place:
+    """O lugar do cadastro, aberto com a identidade de quem roda."""
+    cloud = source.cloud
+    lib, folder, kind = _lib_with(manifest, cloud.id)
+    provider = kind(source.container, source.values["lakehouse"]) if cloud.id == "onelake" else kind(source.container)
+    environ = source.environ(os.environ)
+    if not (environ.get(LOCAL_ROOT_ENV) or "").strip():
+        factory = config_for(lib, cloud.id, folder)
+        missing = [name for name in getattr(factory, "packages", ()) if not _installed(name)]
+        if missing:
+            raise DaedalusError(f"falta instalar {', '.join(missing)} para abrir {cloud.label}.", code="PACKAGE_MISSING",
+                                fix=f"pip install {' '.join(missing)}", not_done="Nada foi lido nem gravado.")
+    return LakePlace(provider, lambda: open_client(lib, provider, folder, environ), source.folder, source.name)
+
+
+def _installed(package: str) -> bool:
+    try:
+        metadata.version(package)
+    except metadata.PackageNotFoundError:
+        return False
+    return True
 
 
 def open_place(manifest: Any, spec: str) -> Place:
     """
-    ``./pasta``, ``lake:<container>/<prefixo>`` (a nuvem da primeira entidade em lake) ou ``<nuvem>:<container>/<prefixo>``,
-    com a nuvem pelo nome do provedor na lib (``azure``, ``aws``, ``google``, ``onelake``, ``databricks``, ``snowflake``).
+    ``./pasta``, ``lake:<container>/<pasta>`` (a nuvem da primeira entidade em lake) ou ``<nuvem>:<container>/<pasta>``, na
+    conta do ambiente que roda. No OneLake: ``onelake:<workspace>/<lakehouse>/<pasta>``.
     """
     found = _LAKE.fullmatch(spec.strip())
     if found is None:
         return FolderPlace(Path(spec))
     wanted, rest = found.groups()
-    container, _, prefix = rest.strip("/").partition("/")
-    lakes: Dict[str, Tuple[str, Any]] = {}
-    for info in manifest.entities:
-        provider = getattr(info.instance, "storage_provider", None)
-        if provider is not None and getattr(provider, "stores_files", True):
-            lakes.setdefault(str(getattr(provider, "provider_name", "")), (info.lib, provider))
-    chosen = next(iter(lakes), "") if wanted == "lake" else wanted
-    if chosen not in lakes or not container or ".." in prefix.split("/"):
+    if wanted == "lake":
+        kinds = [str(getattr(getattr(i.instance, "storage_provider", None), "provider_name", "")) for i in manifest.entities]
+        wanted = next((kind for kind in kinds if kind in BY_ID), "")
+    cloud = BY_ID.get(wanted)
+    parts = [part for part in rest.strip("/").split("/") if part]
+    keys = [] if cloud is None else ["workspace", "lakehouse"] if cloud.id == "onelake" else [cloud.place.key]
+    if cloud is None or len(parts) < len(keys):
         raise DaedalusError(f"não sei abrir '{spec}'.", exit_code=2, code="PLACE_INVALID",
-                            fix=f"use uma pasta ou <nuvem>:<container>/<prefixo>; nuvens deste projeto: {', '.join(sorted(lakes)) or 'nenhuma'}",
+                            fix=f"use uma pasta ou <nuvem>:<container>/<pasta>; nuvens: {', '.join(BY_ID)}",
                             not_done="Nada foi lido nem gravado.")
-    lib, sample = lakes[chosen]
-    info = manifest.lib(lib)
-    client = open_client(lib, type(sample)(container=container), info.path.parent if info is not None else None)
-    return LakePlace(client, prefix, f"{chosen}:{container}/{prefix}".rstrip("/"))
+    return open_source(manifest, Source(cloud, dict(zip(keys, parts, strict=False)), parse_folder("/".join(parts[len(keys):]))))
 
 
 # ---------------------------------------------------------------------------
@@ -253,4 +304,4 @@ def fetch(place: Place, cache: Path) -> List[str]:
     return sorted(wanted)
 
 
-__all__ = ["ENVIRONMENT_FILE", "FolderPlace", "LakePlace", "Place", "environment_name", "fetch", "open_place", "publish"]
+__all__ = ["ENVIRONMENT_FILE", "FolderPlace", "LakePlace", "Place", "environment_name", "fetch", "open_place", "open_source", "publish"]
