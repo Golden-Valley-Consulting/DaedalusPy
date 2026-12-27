@@ -3,7 +3,7 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/);
 versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
-## [Não lançado]
+## [2.2.0] - 2026-12-27
 
 ### Mudou
 - **Polars é o motor padrão.** Pipeline novo nasce com `engine=Engine.POLARS`, e a lib lê, mascara, valida e grava em
@@ -35,6 +35,7 @@ configs, `engine="pandas"` nos `@check` e nos testes, e põe o `polars` nos `req
 3. **Pipelines com Spark**: a identidade do cluster precisa gravar no container do alvo, e o wheel novo da lib precisa estar
    nos nós. Quem lê o Parquet do alvo por fora da lib passa a encontrar a pasta de partes.
 4. Os `@check` da entidade gravada pelo Spark trazem o alvo ao driver até você declarar `each_row=True`.
+5. **Processador sem AVX2** (em geral, de antes de 2013): o Polars fecha o Python sem erro. Rode `pip install "polars[rtcompat]"`.
 
 ### Corrigido
 - O `audit lake` não dá mais `LAKE-12` num log da própria lib cujo nome sorteado lembra um telefone.
@@ -68,7 +69,8 @@ configs, `engine="pandas"` nos `@check` e nos testes, e põe o `polars` nos `req
 - Configs `UnityCatalogConfig`, `SnowflakeDatabaseConfig`, `BigQueryConfig`, `RedshiftConfig`, `GlueConfig`,
   `SynapseConfig` e `FabricWarehouseConfig`, e os extras `[unity]`, `[bigquery]`, `[redshift]` e `[glue]` na lib gerada.
 
-Nenhuma plataforma foi testada numa conta real: veja os limites em `docs/tables.md`.
+O lake no Azure foi testado em contas reais (Blob e ADLS Gen2, Delta e login do Entra ID). As outras nuvens e as tabelas nas
+plataformas (Unity Catalog, Snowflake, BigQuery, Redshift, Glue, Synapse e Fabric), não: veja os limites em `docs/tables.md`.
 Libs que já existem ganham tudo isso com `daedaluspy upgrade`.
 
 ## [2.1.1] - 2026-12-24
