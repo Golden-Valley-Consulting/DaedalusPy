@@ -247,6 +247,71 @@ Mostra em quais entidades, colunas e partições o titular aparece, sem exibir v
 - Busca incompleta sai com 1. "Titular não encontrado" só aparece quando tudo foi lido.
 - `--no-data` responde só pelo código, sem ler o lake.
 
+## Eliminar um titular
+
+<!-- doc-test: exemplo precisa do CPF do titular -->
+```bash
+printf '%s' "$CPF" | daedaluspy privacy erase                                    # mostra o plano
+printf '%s' "$CPF" | daedaluspy privacy erase --apply --request SAC-2026-0142    # executa
+```
+
+> `--apply` não tem volta. Leia o plano antes, e rode fora da janela de carga.
+
+Atende ao pedido de eliminação (LGPD, art. 18, VI; GDPR, Art. 17). Ele acha o titular como o `privacy subject` e tira só as
+linhas dele, em todas as entidades.
+
+- **A ação** é a do `Retention(then=...)` da entidade. Sem retenção, é apagar. `--then` troca a de todas.
+- **O que fica.** Nem todo dado pode ser eliminado: a obrigação legal, por exemplo, pode exigir a guarda. O plano mostra a base
+  legal de cada entidade, e a decisão é do encarregado. Use `--keep NotaFiscal="guarda fiscal"`, ou `legal_hold` na
+  entidade. O motivo vai para o registro.
+- **O que não dá para tratar** sai como `impossível`, com o motivo: tabela criada por outro sistema, por exemplo, é só leitura na
+  lib. A entidade que ela referencia espera junto, para o titular continuar localizável.
+- **A conferência.** Depois de gravar, o comando procura de novo. Se o titular ainda aparece, ou se algo não pôde ser lido, sai com 1.
+- **O registro** fica em `.daedaluspy/erase/` e em `_control/erase/` no lake, com protocolo e contagens. Nunca o titular.
+  `.daedaluspy/` não vai para o git: guarde o arquivo no processo do pedido.
+
+O comando não alcança o sistema de origem, os backups, as cópias fora do lake nem as versões que o storage guarda (soft delete,
+versionamento). Elimine lá também: se a origem ainda tem o titular, a próxima carga o traz de volta.
+
+## Registrar um incidente
+
+```bash
+daedaluspy privacy incident --id INC-2026-01 --discovered 2026-12-20T14:30 --entities Cliente --downstream
+```
+
+Cria `privacy/incidents/INC-2026-01.json` e o `.md` para leitura. Do código saem as colunas, os titulares, as finalidades e quem
+consome o dado. `--downstream` inclui as entidades alimentadas pelas que você citou.
+
+1. Preencha `respostas` no JSON: o que houve, a causa, as medidas e se há risco relevante.
+2. Rode de novo só com `--id`. O comando atualiza o `.md` e diz o que falta. Suas respostas nunca são apagadas.
+3. Versione os dois arquivos no git. A LGPD pede que o registro seja guardado por pelo menos 5 anos.
+
+| Lei | Prazo que o comando controla |
+| --- | --- |
+| LGPD | 3 dias úteis para comunicar a ANPD e os titulares (Resolução CD/ANPD nº 15/2024) |
+| GDPR | 72 horas para comunicar a autoridade (Art. 33) |
+| Outras | Sem data: confira na lei |
+
+O prazo não desconta feriado e não aplica o prazo em dobro do agente de pequeno porte. Por isso pode sair mais curto que o da
+lei, nunca mais longo. Ele só para com a comunicação feita ou com `risco_relevante` igual a `false`. `--check` confere todos os
+registros sem gravar e sai com 3 se algo falta ou venceu: serve para uma rotina diária.
+
+## Relatório de impacto (RIPD)
+
+```bash
+daedaluspy privacy ripd
+```
+
+Gera um relatório por domínio em `privacy/ripd/` (LGPD, art. 38; GDPR, Art. 35), em JSON e Markdown. O código preenche o que é
+tratado e os pontos de atenção: dado sensível, menores, transferência internacional, compartilhamento e falta de prazo de guarda.
+
+A equipe preenche `respostas`: a necessidade, os riscos com probabilidade e impacto, as medidas e o parecer do encarregado. Ao
+aprovar, copie `versao_do_tratamento` para `versao_aprovada`. Se o tratamento mudar no código depois disso, o relatório volta
+para `REVISAR`. `--check` no CI avisa na hora: sai com 3.
+
+> O incidente e o RIPD são rascunhos técnicos, não parecer jurídico. Não escreva dado pessoal nas respostas: CPF, e-mail e
+> telefone são recusados.
+
 ## Retenção
 
 <!-- doc-test: exemplo não tem volta -->

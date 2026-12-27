@@ -8,12 +8,12 @@ Se você está começando, siga antes os [Primeiros passos](getting_started.md).
 | [`create-lib`](#create-lib) | [`build`](#build) | [`governance export`](#governance-export) |
 | [`create-domain`](#create-domain) | [`backfill`](#backfill) | [`privacy ropa`](#privacy-ropa) |
 | [`discover`](#discover) | [`ls`](#ls) | [`privacy subject`](#privacy-subject) |
-| [`create-data`](#create-data) | [`lineage`](#lineage) | [`retention`](#retention) |
-| [`create-pipeline`](#create-pipeline) | [`freshness`](#freshness) | [`audit lake`](#audit-lake) |
-| [`create-step`](#create-step) | [`docs`](#docs) | [`audit cloud`](#audit-cloud) |
-| [`check`](#check) | [`doctor`](#doctor) | |
-| [`seed`](#seed) | [`create-service`](#create-service) | |
-| [`run`](#run) | [`build-wheel`](#build-wheel) | |
+| [`create-data`](#create-data) | [`lineage`](#lineage) | [`privacy erase`](#privacy-erase) |
+| [`create-pipeline`](#create-pipeline) | [`freshness`](#freshness) | [`privacy incident`](#privacy-incident) |
+| [`create-step`](#create-step) | [`docs`](#docs) | [`privacy ripd`](#privacy-ripd) |
+| [`check`](#check) | [`doctor`](#doctor) | [`retention`](#retention) |
+| [`seed`](#seed) | [`create-service`](#create-service) | [`audit lake`](#audit-lake) |
+| [`run`](#run) | [`build-wheel`](#build-wheel) | [`audit cloud`](#audit-cloud) |
 | [`show`](#show) | [`install-library`](#install-library) | |
 | [`path`](#path) | [`upgrade`](#upgrade) | |
 | [`test`](#test) | | |
@@ -324,6 +324,27 @@ alguma informação. O nome antigo do grupo, `lgpd`, continua valendo. Veja [ROP
 Diz onde um titular aparece. O identificador entra só pelo stdin. Veja
 [Achar um titular](personal_data.md#achar-um-titular).
 
+### `privacy erase`
+
+`privacy erase [--then <delete|anonymize>] [--keep <Entidade>=<motivo> ...] [--apply --request <protocolo>]`
+
+Elimina um titular a pedido dele. O identificador entra só pelo stdin. Só altera o dado com `--apply`. Veja
+[Eliminar um titular](personal_data.md#eliminar-um-titular).
+
+### `privacy incident`
+
+`privacy incident --id <código> --discovered <data e hora> --entities <Entidade> ... [--downstream] [--check]`
+
+Registra um incidente com dado pessoal e controla os prazos de comunicação. Com `--check`, só confere e sai com 3 se
+falta algo ou há prazo vencido. Veja [Registrar um incidente](personal_data.md#registrar-um-incidente).
+
+### `privacy ripd`
+
+`privacy ripd [--select ...] [--check]`
+
+Gera o relatório de impacto de cada domínio com dado pessoal. Com `--check`, só confere e sai com 3 se falta algo. Veja
+[Relatório de impacto (RIPD)](personal_data.md#relatório-de-impacto-ripd).
+
 ### `retention`
 
 `retention --date <data> [--select ...] [--apply] [--dry-run]`
@@ -349,7 +370,7 @@ Compara o lake com o código, só por metadado, e não grava nada nele. Veja
 
 `--select` (`-s`) e `--exclude` aceitam vários valores e valem em `ls`,
 `lineage`, `run`, `build`, `backfill`, `test`, `freshness`, `check`, `privacy ropa`,
-`privacy subject`, `retention`, `audit cloud`, `audit lake` e `governance export`.
+`privacy subject`, `privacy ripd`, `retention`, `audit cloud`, `audit lake` e `governance export`.
 
 | Forma | Seleciona |
 | --- | --- |
@@ -380,6 +401,7 @@ vazia sai com 2.
 | `audit_cloud.json` | `audit cloud` | O veredito de cada entidade e os achados. Nunca um valor. |
 | `audit_lake.json` | `audit lake` | Achados da auditoria, só com metadado. |
 | `retention.json` | `retention` | O plano de retenção e o que foi feito. |
+| `erase/` | `privacy erase --apply` | O registro de cada eliminação: protocolo, partições e contagens. Nunca o titular. |
 | `ropa/` | `privacy ropa` | O registro das operações, em HTML, Parquet e JSON. |
 | `docs/` | `docs generate` | Site estático (`index.html`, `style.css`, `search.js`). |
 | `.gitignore` | o primeiro comando que grava na pasta | `*`: a pasta se tira do git sozinha, como a `.pytest_cache/`, sem mexer no `.gitignore` do projeto. O `.gitignore` da lib também lista `.daedaluspy/`. |

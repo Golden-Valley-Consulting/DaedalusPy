@@ -185,6 +185,8 @@ class SubjectHit:
     column: str
     path: str
     rows: int
+    source: str = field(default="", repr=False)  # o caminho sem máscara e os tokens: só o privacy erase usa, nunca saem
+    wanted: Dict[str, Set[str]] = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
         return {"entity": self.entity, "column": self.column, "path": self.path, "rows": self.rows}
@@ -307,7 +309,7 @@ class SubjectSearch:
                 continue
             matches = frame[mask]
             matched = ", ".join(column for column, flags in found.items() if bool(flags.any()))
-            report.hits.append(SubjectHit(self._key(entity), matched, shown, int(len(matches))))
+            report.hits.append(SubjectHit(self._key(entity), matched, shown, int(len(matches)), partition.path, dict(wanted)))
             for name in collect:
                 if name in matches.columns:
                     collected[name].update(str(v) for v in matches[name].dropna())
