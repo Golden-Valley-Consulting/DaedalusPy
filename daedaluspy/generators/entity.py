@@ -10,6 +10,7 @@ O caminho da docstring e do teste é calculado pela própria base da lib
 (``daedaluspy.lib_template``), então gerador e runtime nunca divergem.
 """
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -119,6 +120,20 @@ _PERSONAL_HINTS = {"cpf", "rg", "nome", "email", "telefone", "celular", "enderec
 _PERSON = {"customer", "person", "employee", "patient", "user", "first", "last", "full"}  # customer_name, first_name
 _NOT_PERSON = {"produto", "empresa", "loja", "fantasia", "arquivo", "categoria", "fornecedor", "filial",
                "product", "company", "store", "file", "category", "supplier", "branch", "table", "column", "ip"}
+
+
+@dataclass(frozen=True)
+class DraftColumn:
+    """Uma coluna achada pelo ``discover``: o nome como está no dado, o tipo e o que o rascunho diz dela."""
+
+    name: str
+    dtype: str = "str"  # um tipo do --columns, ou decimal(p, s)
+    personal: bool = False
+    note: str = ""  # por que revisar; vira comentário
+    date_format: Optional[str] = None
+
+
+_DECIMAL_RE = re.compile(r"decimal\((\d+), ?(\d+)\)\Z")
 _CONTAINER_RE = re.compile(r"^[a-z0-9][a-z0-9.\-]{1,62}$")
 _WORKSPACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$")
 
@@ -166,6 +181,9 @@ class EntityGenerator:
         lakehouse: Optional[str] = None,
         domain: Optional[str] = None,
         schema: Optional[str] = None,
+        filename: Optional[str] = None,
+        table: Optional[str] = None,
+        drafts: Optional[Sequence[DraftColumn]] = None,
     ):
         self.classname = validate_class_name(classname, "Nome da entidade")
         self.module = to_snake_case(self.classname)
@@ -186,7 +204,10 @@ class EntityGenerator:
         self.schema = self._schema(cloud, schema, self.extension)
         self.container, self.lakehouse = self._storage_names(cloud, container, lakehouse, self.schema)
         self.path_prefix = path_prefix or self.module
-        self.columns = self._columns(columns)
+        self.filename = filename or self.module
+        self.table = table  # a tabela que já existe, quando o nome dela não é o filename
+        self.drafts = {c.name: c for c in drafts or ()}
+        self.columns = [(c.name, c.dtype) for c in drafts] if drafts else self._columns(columns)
         names = {name for name, _ in self.columns}
         for key in primary_key:
             if key not in names:
@@ -267,12 +288,12 @@ class EntityGenerator:
                         f"--container {example}", "CONTAINER_INVALID") from None
         return container, lakehouse
 
-    def _provider(self) -> Any:
-        provider_cls = getattr(lib_base, PROVIDERS[self.cloud])
+    def _provider(self, base: Any = lib_base) -> Any:
+        provider_cls = getattr(base, PROVIDERS[self.cloud])
         if self.cloud == "onelake":
             return provider_cls(workspace=self.container, lakehouse=self.lakehouse, schema=self.schema)
         if self.cloud in TABLE_STORES:
-            return provider_cls(self.container, self.schema)
+            return provider_cls(self.container, self.schema, self.table)
         return provider_cls(container=self.container)
 
     def provider_code(self) -> str:
@@ -282,7 +303,8 @@ class EntityGenerator:
             return f'{PROVIDERS[self.cloud]}(workspace="{self.container}", lakehouse="{self.lakehouse}"{schema})'
         if self.cloud in TABLE_STORES:
             _, database, schema = TABLE_STORES[self.cloud]
-            return f'{PROVIDERS[self.cloud]}({database}="{self.container}", {schema}="{self.schema}")'
+            table = f', table="{self.table}"' if self.table else ""
+            return f'{PROVIDERS[self.cloud]}({database}="{self.container}", {schema}="{self.schema}"{table})'
         return f'{PROVIDERS[self.cloud]}(container="{self._provider().container}")'
 
     @staticmethod
@@ -325,15 +347,18 @@ class EntityGenerator:
         return result
 
     # --- caminho, calculado pela base da lib ---------------------------------
-    def probe(self) -> lib_base.BaseEntity:
-        """Instância da base com os mesmos atributos da entidade gerada (valida nomes e camada)."""
-        save_by_cls = getattr(lib_base, SAVE_BY[self.save_by][0])
+    def probe(self, base: Any = lib_base) -> lib_base.BaseEntity:
+        """
+        Instância da base com os mesmos atributos da entidade gerada (valida nomes e camada). O ``discover`` passa a
+        base da lib do projeto em ``base``, porque o cliente de storage é dela.
+        """
+        save_by_cls = getattr(base, SAVE_BY[self.save_by][0])
         settings = {
-            "data_layer": lib_base.DataLayerOptions[self.tier.upper()],
+            "data_layer": base.DataLayerOptions[self.tier.upper()],
             "path_prefix": self.path_prefix,
-            "filename": None if self.save_by == "file" and self.tier == "raw" else self.module,
-            "file_handler": lib_base.HandlerFactory.get_file_handler(self.extension),
-            "storage_provider": self._provider(),
+            "filename": None if self.save_by == "file" and self.tier == "raw" else self.filename,
+            "file_handler": base.HandlerFactory.get_file_handler(self.extension),
+            "storage_provider": self._provider(base),
         }
 
         def __init__(entity, *value):
@@ -341,12 +366,12 @@ class EntityGenerator:
                 setattr(entity, key, setting)
             entity.save_by = save_by_cls(*value)
 
-        columns = {name.upper(): lib_base.Column(name) for name, _ in self.columns}
-        probe_cls = type(self.classname, (lib_base.BaseEntity,), {"__init__": __init__, "Columns": type("Columns", (), columns)})
+        columns = {name.upper(): base.Column(name) for name, _ in self.columns}
+        probe_cls = type(self.classname, (base.BaseEntity,), {"__init__": __init__, "Columns": type("Columns", (), columns)})
         try:
             probe: lib_base.BaseEntity = probe_cls(*([] if self.save_by == "table" else [_SAMPLE_VALUES[self.save_by]]))
             return probe
-        except lib_base.EntityDeclarationError as exc:
+        except base.EntityDeclarationError as exc:
             raise usage(str(exc), "--path-prefix/--container", "use nomes em snake_case, ex.: --path-prefix pedido_venda",
                         "ENTITY_DECLARATION") from exc
 
@@ -360,22 +385,31 @@ class EntityGenerator:
     def _column_lines(self) -> Tuple[List[str], set]:
         lines, needs = [], set()
         for name, col_type in self.columns:
-            dtype, needed = COLUMN_TYPES[col_type]
+            draft = self.drafts.get(name)
+            decimal = _DECIMAL_RE.match(col_type)
+            dtype, needed = (f"Decimal({decimal[1]}, {decimal[2]})", "Decimal") if decimal else COLUMN_TYPES[col_type]
             if needed:
                 needs.add(needed)
             args = [repr(name).replace("'", '"'), dtype]
             if name in self.primary_key:
                 args.append("nullable=False")
-            if looks_personal(name):
+            if draft is not None and draft.date_format:
+                args.append(f'date_format="{draft.date_format}"')
+            if self._personal(name):
                 needs.add("Personal")
                 args.append("personal=Personal(Category.TODO)")
-            lines.append(f"{name.upper()} = Column({', '.join(args)})")
+            note = f"  # {draft.note}" if draft is not None and draft.note else ""
+            lines.append(f"{name.upper()} = Column({', '.join(args)}){note}")
         if "Personal" in needs:
             lines.insert(0, "# Privacidade: troque Category.TODO pela categoria certa e declare purposes=[...]")
         return lines, needs
 
+    def _personal(self, name: str) -> bool:
+        draft = self.drafts.get(name)
+        return looks_personal(name) if draft is None else draft.personal
+
     def _privacy_block(self) -> str:
-        personal = [name for name, _ in self.columns if looks_personal(name)]
+        personal = [name for name, _ in self.columns if self._personal(name)]
         if not personal:
             return ""
         subject = "self.Columns.CPF" if "cpf" in personal else "None  # coluna que identifica o titular, ex.: self.Columns.CPF"
@@ -430,7 +464,7 @@ class EntityGenerator:
             save_by_value=param,
             tier_upper=self.tier.upper(),
             path_prefix=self.path_prefix,
-            filename="None" if self.save_by == "file" and self.tier == "raw" else f'"{self.module}"',
+            filename="None" if self.save_by == "file" and self.tier == "raw" else f'"{self.filename}"',
             extension=self.extension,
             provider=self.provider_code(),
             save_by=save_by_cls,
