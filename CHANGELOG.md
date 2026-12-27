@@ -3,6 +3,12 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/);
 versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+- **`daedaluspy discover`**: lê um lake ou banco que já existe e gera o rascunho das entidades, com colunas, tipos, chave e o
+  dado pessoal marcado para revisão. O que a lib não consegue ler sai com o motivo. Só lê, e nenhum valor aparece.
+
 ## [2.2.0] - 2026-12-27
 
 ### Mudou

@@ -353,7 +353,7 @@ MOSTRA="daedaluspy 2." caso 0 "E2E-00 --version mostra 2.x" -- "$DAEDALUSPY" --v
 MOSTRA="--help" caso 2 "E2E-00 sem comando sai com 2 e aponta o --help" -- "$DAEDALUSPY"
 # --help de todos os comandos e subcomandos pelo mesmo main() do executável, num processo só
 HELP_DIR="$OUT/ajuda"
-HELP_CMDS=(create-lib create-data create-service create-pipeline create-step build-wheel install-library check run
+HELP_CMDS=(create-lib discover create-data create-service create-pipeline create-step build-wheel install-library check run
     test doctor path upgrade ls lineage build backfill freshness show docs "docs generate" "docs serve" privacy
     "privacy ropa" "privacy subject" retention governance "governance export" audit "audit lake")
 apoio ajuda "$HELP_DIR" "${HELP_CMDS[@]}"

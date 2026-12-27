@@ -11,6 +11,7 @@ from typing import Any
 
 GROUPS = (
     "create",
+    "discover",
     "packaging",
     "check",
     "run",
@@ -32,7 +33,7 @@ GROUPS = (
 )
 
 SECTIONS = (
-    ("Começar", ("create-lib", "create-domain", "create-data", "create-pipeline", "create-step", "check", "seed",
+    ("Começar", ("create-lib", "create-domain", "discover", "create-data", "create-pipeline", "create-step", "check", "seed",
                  "run", "show", "path", "test")),
     ("Dia a dia", ("build", "backfill", "ls", "lineage", "freshness", "docs", "doctor", "create-service",
                    "build-wheel", "install-library", "upgrade")),

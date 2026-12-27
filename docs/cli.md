@@ -7,15 +7,16 @@ Se você está começando, siga antes os [Primeiros passos](getting_started.md).
 | --- | --- | --- |
 | [`create-lib`](#create-lib) | [`build`](#build) | [`governance export`](#governance-export) |
 | [`create-domain`](#create-domain) | [`backfill`](#backfill) | [`privacy ropa`](#privacy-ropa) |
-| [`create-data`](#create-data) | [`ls`](#ls) | [`privacy subject`](#privacy-subject) |
-| [`create-pipeline`](#create-pipeline) | [`lineage`](#lineage) | [`retention`](#retention) |
-| [`create-step`](#create-step) | [`freshness`](#freshness) | [`audit lake`](#audit-lake) |
-| [`check`](#check) | [`docs`](#docs) | [`audit cloud`](#audit-cloud) |
-| [`seed`](#seed) | [`doctor`](#doctor) | |
-| [`run`](#run) | [`create-service`](#create-service) | |
-| [`show`](#show) | [`build-wheel`](#build-wheel) | |
-| [`path`](#path) | [`install-library`](#install-library) | |
-| [`test`](#test) | [`upgrade`](#upgrade) | |
+| [`discover`](#discover) | [`ls`](#ls) | [`privacy subject`](#privacy-subject) |
+| [`create-data`](#create-data) | [`lineage`](#lineage) | [`retention`](#retention) |
+| [`create-pipeline`](#create-pipeline) | [`freshness`](#freshness) | [`audit lake`](#audit-lake) |
+| [`create-step`](#create-step) | [`docs`](#docs) | [`audit cloud`](#audit-cloud) |
+| [`check`](#check) | [`doctor`](#doctor) | |
+| [`seed`](#seed) | [`create-service`](#create-service) | |
+| [`run`](#run) | [`build-wheel`](#build-wheel) | |
+| [`show`](#show) | [`install-library`](#install-library) | |
+| [`path`](#path) | [`upgrade`](#upgrade) | |
+| [`test`](#test) | | |
 
 ## Regras comuns
 
@@ -80,6 +81,43 @@ arquivos da empresa ficam como estão.
 Acrescenta um domínio a `governance/domains.py`. As quatro opções de dono e steward são
 obrigatórias. Use papéis e caixas de grupo, nunca o nome de uma pessoa. Domínio que já existe é
 recusado: para mudar o dono, edite o arquivo.
+
+### `discover`
+
+`discover --cloud <nuvem> --container <nome> [--schema <schema>] [--prefix <pasta>] [--domain <nome>] [opções]`
+
+Lê um lake ou banco que já existe e gera na lib o rascunho de cada entidade que falta. No lake ou banco, só lê.
+
+```bash
+daedaluspy discover --cloud tsql --container erp --schema dbo --domain vendas --dry-run
+```
+
+Cada pasta ou tabela sai com um destino:
+
+| Destino | O que é |
+| --- | --- |
+| `rascunho` | A lib lê o dado onde ele está. O comando gera a entidade e o teste dela |
+| `decidir` | A lib não lê: arquivo fora de `raw/`, `clear/` e `model/`, ou nome que ela não aceita. O motivo sai ao lado |
+| `ok` | Uma entidade da lib já declara o dado |
+
+| Opção | Padrão | O que faz |
+| --- | --- | --- |
+| `--cloud`, `--container`, `--schema`, `--lakehouse` | | Os mesmos do [`create-data`](#create-data) |
+| `--prefix` | o container inteiro | No lake, só uma pasta |
+| `--tier` | `raw` | A camada das tabelas. No lake, a camada vem da pasta |
+| `--sample-rows` | `200` | Linhas lidas de cada conjunto |
+| `--metadata-only` | | Não lê valor nenhum |
+
+**Dado pessoal.** A coluna é marcada com `Personal(Category.TODO)` pelo nome, ou quando a amostra tem forma de CPF, e-mail ou
+celular. Nenhum valor sai na tela, no JSON ou no código. É uma ajuda: a coluna que não foi marcada também precisa de revisão.
+No Snowflake, no BigQuery, no Databricks e no Iceberg, só o nome é conferido, e a
+tela avisa.
+
+**Tipos.** Vêm do Parquet ou do banco. No CSV vêm da amostra, e o que tem dúvida fica como texto. De JSON, XML e Excel saem
+colunas de exemplo: troque-as pelas do arquivo.
+
+Depois, revise cada rascunho e rode `daedaluspy check`. Quem já tem arquivo na lib não muda sem `--force`. Para um banco,
+veja também [Ler uma tabela que já existe](tables.md#ler-uma-tabela-que-já-existe).
 
 ### `create-data`
 
@@ -337,6 +375,7 @@ vazia sai com 2.
 | `run_results.json` | `run`, `build`, `backfill`, `test` | Um resultado por nó e fase, gravado sempre, inclusive em falha e Ctrl-C. |
 | `pipelines/<nome>/run_results.json` | o próprio pipeline | Steps, linhas e arquivos de uma execução. |
 | `pipelines/<nome>/history/*.json` | `run`, `build`, `backfill` | Uma cópia de cada execução do pipeline (`<início>_<data>_<invocação>.json`), para o painel e o `gov_run` terem o histórico. Guarda as 500 mais recentes por pipeline. |
+| `discover.json` | `discover` | O inventário: cada pasta ou tabela, o destino e as colunas. Nunca um valor. |
 | `freshness.json` | `freshness` | Status, partição e idade de cada entidade. |
 | `audit_cloud.json` | `audit cloud` | O veredito de cada entidade e os achados. Nunca um valor. |
 | `audit_lake.json` | `audit lake` | Achados da auditoria, só com metadado. |
