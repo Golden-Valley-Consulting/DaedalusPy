@@ -468,7 +468,7 @@ def test_e2e_build_backfill_and_freshness_match_local(lakes):
 
 def test_e2e_audit_subject_export_and_retention_match_local(lakes):
     result = _same_on_both(lakes, _audit_subject_export_and_retention)
-    assert len(result["export"]) == 8 and result["plan"] and all(status == "feito" for _, status in result["applied"])
+    assert len(result["export"]) == 9 and result["plan"] and all(status == "feito" for _, status in result["applied"])
 
 
 def test_e2e_export_to_missing_container_is_a_storage_error(lakes):

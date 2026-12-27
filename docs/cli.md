@@ -14,9 +14,9 @@ Se você está começando, siga antes os [Primeiros passos](getting_started.md).
 | [`check`](#check) | [`doctor`](#doctor) | [`retention`](#retention) |
 | [`seed`](#seed) | [`create-service`](#create-service) | [`audit lake`](#audit-lake) |
 | [`run`](#run) | [`build-wheel`](#build-wheel) | [`audit cloud`](#audit-cloud) |
-| [`show`](#show) | [`install-library`](#install-library) | |
-| [`path`](#path) | [`upgrade`](#upgrade) | |
-| [`test`](#test) | | |
+| [`show`](#show) | [`install-library`](#install-library) | [`governance quality`](#governance-quality) |
+| [`path`](#path) | [`upgrade`](#upgrade) | [`governance report`](#governance-report) |
+| [`test`](#test) | | [`governance contract`](#governance-contract) |
 
 ## Regras comuns
 
@@ -310,6 +310,26 @@ Nenhum destes comandos mostra valor pessoal, token de titular ou segredo.
 Exporta as tabelas `gov_*` em Parquet para um painel. Veja
 [Exportar para um painel](governance.md#exportar-para-um-painel).
 
+### `governance quality`
+
+`governance quality [--select ...] [--min <nota>]`
+
+A nota de qualidade de cada entidade, de 0 a 100, pelas regras que já rodaram. Com `--min`, sai com 3 se alguma ficar abaixo. Veja
+[Nota de qualidade](governance.md#nota-de-qualidade).
+
+### `governance report`
+
+`governance report [--date <data>] [--history <pasta>] [--min <nota>] [--output <pasta>] [--select ...]`
+
+A página do comitê, em HTML e JSON. Veja [Relatório do comitê](governance.md#relatório-do-comitê).
+
+### `governance contract`
+
+`governance contract [--output <pasta>] [--check] [--select ...]`
+
+O contrato de cada entidade no padrão aberto ODCS. Com `--check`, só compara e sai com 3 se ficou atrás do código. Veja
+[Contrato no padrão ODCS](governance.md#contrato-no-padrão-odcs).
+
 ### `privacy ropa`
 
 `privacy ropa [--select ...] [--output <pasta>]`
@@ -370,7 +390,7 @@ Compara o lake com o código, só por metadado, e não grava nada nele. Veja
 
 `--select` (`-s`) e `--exclude` aceitam vários valores e valem em `ls`,
 `lineage`, `run`, `build`, `backfill`, `test`, `freshness`, `check`, `privacy ropa`,
-`privacy subject`, `privacy ripd`, `retention`, `audit cloud`, `audit lake` e `governance export`.
+`privacy subject`, `privacy ripd`, `retention`, `audit cloud`, `audit lake` e os comandos de `governance`.
 
 | Forma | Seleciona |
 | --- | --- |
@@ -401,6 +421,8 @@ vazia sai com 2.
 | `audit_cloud.json` | `audit cloud` | O veredito de cada entidade e os achados. Nunca um valor. |
 | `audit_lake.json` | `audit lake` | Achados da auditoria, só com metadado. |
 | `retention.json` | `retention` | O plano de retenção e o que foi feito. |
+| `quality.json` | `test`, `build` | A última medição de cada entidade, para a nota de qualidade. |
+| `committee/` | `governance report` | O relatório do comitê, em HTML e JSON. |
 | `erase/` | `privacy erase --apply` | O registro de cada eliminação: protocolo, partições e contagens. Nunca o titular. |
 | `ropa/` | `privacy ropa` | O registro das operações, em HTML, Parquet e JSON. |
 | `docs/` | `docs generate` | Site estático (`index.html`, `style.css`, `search.js`). |

@@ -9,7 +9,7 @@ import os
 import subprocess  # noqa: S404  (git com argumentos fixos)
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from daedaluspy import __version__
 from daedaluspy.lib_template.tools.logger.redact import scrub_text
@@ -65,6 +65,18 @@ def read_json(path: Path) -> Optional[Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def lib_runs(document: Any) -> List[Dict[str, Any]]:
+    """Os ``RunResult`` (formato da lib) de um ``run_results.json``: o do CLI traz um por nó em ``results[].run``."""
+    if not isinstance(document, dict):
+        return []
+    if document.get("pipeline") and "node" not in document:  # gravado pelo main() do pipeline, sem o CLI
+        return [document]
+    return [
+        item["run"] for item in document.get("results") or []
+        if isinstance(item, dict) and isinstance(item.get("run"), dict) and item["run"].get("pipeline")
+    ]
+
+
 def git_commit(root: Path) -> Optional[str]:
     """Commit atual do repositório (curto), ou ``None`` fora de um repositório git."""
     try:
@@ -116,6 +128,7 @@ __all__ = [
     "artifacts_dir",
     "git_commit",
     "header",
+    "lib_runs",
     "lib_version",
     "now_utc",
     "read_json",

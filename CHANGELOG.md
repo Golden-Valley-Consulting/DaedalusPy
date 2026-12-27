@@ -9,6 +9,10 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 - **`daedaluspy privacy erase`**: elimina um titular a pedido dele, em arquivo e tabela, com plano, protocolo e conferência no
   fim. Respeita `legal_hold` e `--keep`.
 - **`daedaluspy privacy incident`**: registro de incidente com os dados afetados tirados do código e os prazos da LGPD e da GDPR.
+- **`daedaluspy governance quality`**: nota de 0 a 100 por entidade e dimensão; `--min` barra no CI. O `governance export` ganha a
+  tabela `gov_quality_score`.
+- **`daedaluspy governance report`**: página do comitê, com o que precisa de decisão, os domínios e a evolução.
+- **`daedaluspy governance contract`**: contrato de cada entidade no padrão aberto ODCS 3.1.0; `--check` avisa quando fica atrás.
 - **`daedaluspy privacy ripd`**: relatório de impacto por domínio, que volta para revisão quando o tratamento muda no código.
 - **`daedaluspy discover`**: lê um lake ou banco que já existe e gera o rascunho das entidades, com colunas, tipos, chave e o
   dado pessoal marcado para revisão. O que a lib não consegue ler sai com o motivo. Só lê, e nenhum valor aparece.

@@ -1,7 +1,7 @@
 """
 Exportação da governança para o painel (``daedaluspy governance export``).
 
-Oito tabelas Parquet, planas e com tipos simples (string, int64, double, bool,
+Nove tabelas Parquet, planas e com tipos simples (string, int64, double, bool,
 timestamp), para o Power BI e o Fabric lerem direto:
 
 | Tabela | Grão | Fonte |
@@ -12,6 +12,7 @@ timestamp), para o Power BI e o Fabric lerem direto:
 | ``gov_policy_finding`` | achado do check | políticas (GOV, PRIV, GLO, DPY e as da empresa) |
 | ``gov_run`` | etapa de execução e retenção | ``run_results.json`` (do CLI e de cada pipeline) |
 | ``gov_quality`` | regra de qualidade por execução | ``validation`` e ``report`` do ``run_results.json`` |
+| ``gov_quality_score`` | nota por entidade e dimensão | a medição mais recente de cada entidade |
 | ``gov_drift`` | divergência entre código e lake | ``.daedaluspy/audit_lake.json`` |
 | ``gov_glossary`` | termo do glossário | ``term`` e ``definition`` das colunas |
 
@@ -28,9 +29,10 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
-from daedaluspy.governance.artifacts import artifacts_dir, read_json, run_results_dir, safe_text
+from daedaluspy.governance.artifacts import artifacts_dir, lib_runs, read_json, run_results_dir, safe_text
 from daedaluspy.governance.glossary import glossary_records
 from daedaluspy.governance.project import entities, lineage
+from daedaluspy.governance.quality import build_scores, score_rows
 from daedaluspy.governance.roles import role_pair
 from daedaluspy.lib_template.tools.logger.redact import REDACTED, shown_path
 
@@ -71,6 +73,10 @@ TABLES: Dict[str, List[tuple]] = {
     "gov_quality": _COMMON + [
         ("pipeline", STRING), ("date_reference", STRING), ("entity", STRING), ("rule", STRING), ("column", STRING),
         ("severity", STRING), ("status", STRING), ("failed_rows", INT), ("total_rows", INT), ("message", STRING),
+    ],
+    "gov_quality_score": _COMMON + [
+        ("lib", STRING), ("entity", STRING), ("tier", STRING), ("domain", STRING), ("dimension", STRING), ("score", FLOAT),
+        ("rules", INT), ("status", STRING), ("date_reference", STRING), ("measured_at", STRING),
     ],
     "gov_drift": _COMMON + [
         ("code", STRING), ("severity", STRING), ("lib", STRING), ("entity", STRING), ("column", STRING),
@@ -212,18 +218,6 @@ def _error_type(error: Optional[str]) -> Optional[str]:
     return head if head.replace("_", "").replace(".", "").isalnum() else "Error"
 
 
-def _lib_runs(document: Any) -> List[Dict[str, Any]]:
-    """Os ``RunResult`` (formato da lib) de um ``run_results.json``: o do CLI traz um por nó em ``results[].run``."""
-    if not isinstance(document, dict):
-        return []
-    if document.get("pipeline") and "node" not in document:  # gravado pelo main() do pipeline, sem o CLI
-        return [document]
-    return [
-        item["run"] for item in document.get("results") or []
-        if isinstance(item, dict) and isinstance(item.get("run"), dict) and item["run"].get("pipeline")
-    ]
-
-
 def _quality_rows(pipeline: Optional[str], day: Optional[str], report: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Linhas de ``gov_quality`` de um ``ValidationReport.to_dict()`` (sem amostra: só contagens)."""
     rows = []
@@ -315,8 +309,8 @@ def run_rows(root: Path) -> tuple:
     if document is None and not pipeline_files:
         warnings.append(f"sem {folder / 'run_results.json'}: gov_run e gov_quality saem sem execução de pipeline (rode um pipeline)")
     seen = set()
-    lib_runs = _lib_runs(document) + [run for path in pipeline_files for run in _lib_runs(read_json(path))]
-    for run in lib_runs:
+    pipeline_runs = lib_runs(document) + [run for path in pipeline_files for run in lib_runs(read_json(path))]
+    for run in pipeline_runs:
         key = (run.get("pipeline"), run.get("invocation_id"), run.get("date_reference"), run.get("started_at"))
         if key in seen:
             continue
@@ -386,13 +380,14 @@ def glossary_rows(manifest: Any, scope: Optional[Set[str]] = None) -> List[Dict[
 def build_export(manifest: Any, findings: Sequence[Any], snapshot_date: date,
                  first_seen: Optional[Dict[str, str]] = None, scope: Optional[Set[str]] = None) -> Export:
     """
-    As oito tabelas. ``scope`` (nós do seletor: entidades e pipelines) limita as tabelas do
+    As nove tabelas. ``scope`` (nós do seletor: entidades e pipelines) limita as tabelas do
     código e os achados aos nós escolhidos; execuções e drift vêm inteiros dos artefatos.
     """
     snapshot = snapshot_date.isoformat()
     result = Export(snapshot_date=snapshot)
     runs, quality, run_warnings = run_rows(manifest.root)
     drift, drift_warnings = drift_rows(manifest.root)
+    scores, score_warnings = build_scores(manifest, scope)
     if scope is not None:
         findings = [f for f in findings if (f.entity in scope or f.pipeline in scope)]
     result.tables = {
@@ -402,10 +397,11 @@ def build_export(manifest: Any, findings: Sequence[Any], snapshot_date: date,
         "gov_policy_finding": finding_rows(findings, first_seen or {}, snapshot),
         "gov_run": runs,
         "gov_quality": quality,
+        "gov_quality_score": score_rows(scores),
         "gov_drift": drift,
         "gov_glossary": glossary_rows(manifest, scope),
     }
-    result.warnings = run_warnings + drift_warnings
+    result.warnings = run_warnings + score_warnings + drift_warnings
     return result
 
 
@@ -456,7 +452,7 @@ def snapshot_path(name: str, snapshot: str) -> str:
 
 
 def write_export(export: Export, writer: Callable[[str, bytes], None]) -> List[str]:
-    """Grava as oito tabelas pelo ``writer(caminho_relativo, bytes)`` e devolve os caminhos."""
+    """Grava as nove tabelas pelo ``writer(caminho_relativo, bytes)`` e devolve os caminhos."""
     exported_at = datetime.now(timezone.utc).replace(microsecond=0)
     written = []
     for name in TABLES:

@@ -80,7 +80,7 @@ rule. A complete example, with 7 steps and masked personal data, lives in [`exam
 
 | Getting started | Day to day | Governance |
 | --- | --- | --- |
-| `create-lib`, `create-domain`, `discover`, `create-data`, `create-pipeline`, `create-step` | `build`, `backfill` | `governance export` |
+| `create-lib`, `create-domain`, `discover`, `create-data`, `create-pipeline`, `create-step` | `build`, `backfill` | `governance export`, `governance quality`, `governance report`, `governance contract` |
 | `check` | `ls`, `lineage`, `freshness`, `docs` | `privacy ropa`, `privacy subject`, `privacy erase`, `privacy incident`, `privacy ripd` |
 | `seed`, `run`, `show`, `path` | `doctor`, `upgrade` | `retention` |
 | `test` | `create-service`, `build-wheel`, `install-library` | `audit cloud`, `audit lake` |
