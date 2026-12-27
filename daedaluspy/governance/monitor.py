@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import threading
 from collections import Counter
 from datetime import datetime, timezone
@@ -86,8 +88,9 @@ def _fingerprint(paths: Iterable[Path]) -> str:
 
 
 def _item(severity: str, area: str, title: str, detail: Optional[str] = None, owner: Optional[str] = None,
-          action: Optional[str] = None, target: Optional[Tuple[str, str]] = None, since: Optional[str] = None) -> Dict[str, Any]:
-    return {"severity": severity, "area": area, "title": title, "detail": safe_text(detail), "owner": owner,
+          action: Optional[str] = None, target: Optional[Tuple[str, str]] = None, since: Optional[str] = None,
+          plain: Optional[str] = None) -> Dict[str, Any]:
+    return {"severity": severity, "area": area, "title": title, "plain": safe_text(plain or detail), "detail": safe_text(detail), "owner": owner,
             "action": safe_text(action), "target": None if target is None else {"kind": target[0], "id": target[1]},
             "since": since}
 
@@ -104,6 +107,36 @@ def reprocess_command(run: Mapping[str, Any]) -> str:
     return f"daedaluspy run {run.get('pipeline')} --date {run.get('date_reference')}"
 
 
+_NO_SOURCE = re.compile(r"SourceNotFound: Fonte (\w+)")
+_STEP = re.compile(r"FALHOU no step \S+ ([^:]+): (\w+)")
+_RULE = re.compile(r"^(?:(\S+) )?(.+): (\d+) de (\d+) linha\(s\)$")
+_RULES = {"not_null": "sem valor", "unique": "com valor repetido", "email": "com e-mail inválido", "cpf": "com CPF inválido",
+          "cnpj": "com CNPJ inválido"}
+
+
+def plain_error(text: Optional[str]) -> Optional[str]:
+    """O erro em uma frase, para a lista. O texto inteiro continua no detalhe."""
+    if not text:
+        return None
+    source = _NO_SOURCE.search(text)
+    if source:
+        return f"O dado de {source.group(1)} não estava no lake nesta data."
+    step = _STEP.search(text)
+    if step:
+        return f"O passo {step.group(1)} parou com {step.group(2)}."
+    return text.split(". ", 1)[0].rstrip(".") + "."
+
+
+def plain_rule(text: str) -> str:
+    """``email email: 1 de 3 linha(s)`` vira ``email: 1 de 3 linhas com e-mail inválido``."""
+    found = _RULE.match(text)
+    if found is None:
+        return text
+    column, rule, failed, total = found.groups()
+    where = "chave" if column == "primary_key" else column
+    return f"{where + ': ' if where else ''}{failed} de {plural(int(total), 'linha')} {_RULES.get(rule, f'fora da regra {rule}')}"
+
+
 def compact_run(run: Mapping[str, Any]) -> Dict[str, Any]:
     """Uma execução só com o que a página mostra."""
     target = run.get("target")
@@ -113,7 +146,9 @@ def compact_run(run: Mapping[str, Any]) -> Dict[str, Any]:
     steps = [{"name": s.get("step"), "kind": s.get("kind"), "status": s.get("status"), "rows_in": s.get("rows_in"),
               "rows_out": s.get("rows_out"), "duration_s": s.get("duration_s"), "error": safe_text(s.get("error"))}
              for s in run.get("results") or [] if isinstance(s, Mapping)]
+    why = next((f.get("error") for f in failed if f.get("error")), None) or run.get("error")
     return {
+        "plain": None if ok else safe_text(plain_error(why)),
         "pipeline": run.get("pipeline"), "date": run.get("date_reference"), "ok": ok, "status": run.get("status"),
         "started_at": run.get("started_at"), "duration_s": run.get("duration_s"), "engine": run.get("engine"),
         "rows": target.get("rows") if isinstance(target, Mapping) else None,
@@ -318,7 +353,8 @@ class _Attention:
             files = f"{plural(run['files_failed'], 'arquivo')} com falha, {run['files_ok']} ok. " if run["files_failed"] else ""
             why = next((f["error"] for f in run["file_errors"] if f["error"]), None) if run["files_failed"] else run["error"]
             self.add(CRITICAL, "Execuções", f"{run['pipeline']} falhou para {_day(run['date'])}", files + (why or ""),
-                     owners.get(run["pipeline"]) or _ENGINEERING, run["command"], ("pipeline", str(run["pipeline"])), run["started_at"])
+                     owners.get(run["pipeline"]) or _ENGINEERING, run["command"], ("pipeline", str(run["pipeline"])), run["started_at"],
+                     plain=run["plain"])
 
     def quality(self) -> None:
         unmeasured = []
@@ -362,7 +398,8 @@ class _Attention:
                          "corrigir o JSON")
             elif state == "prazo vencido":
                 self.add(CRITICAL, "Privacidade", f"Incidente {incident['id']} com prazo vencido", "; ".join(incident["overdue"]), _PRIVACY,
-                         "comunicar já e registrar o motivo da demora", since=incident["discovered_at"])
+                         "comunicar já e registrar o motivo da demora", since=incident["discovered_at"],
+                         plain=f"{plural(len(incident['overdue']), 'comunicação', 'comunicações')} fora do prazo legal.")
             elif state == "em aberto":
                 self.add(WARNING, "Privacidade", f"Incidente {incident['id']} em aberto",
                          f"{plural(len(incident['missing']), 'resposta')} por preencher", _PRIVACY,
@@ -449,8 +486,8 @@ def _evidence(root: Path, now: datetime) -> Tuple[List[Dict[str, Any]], Dict[str
     return found, documents
 
 
-def build_snapshot(code: CodeView, now: Optional[datetime] = None) -> Dict[str, Any]:
-    """O retrato inteiro, pronto para virar JSON."""
+def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Optional[Path] = None) -> Dict[str, Any]:
+    """O retrato inteiro, pronto para virar JSON. ``given`` é o nome pelo qual a pasta do projeto foi aberta."""
     now = now or utc_now()
     manifest = code.project.manifest
     root = Path(manifest.root)
@@ -477,7 +514,7 @@ def build_snapshot(code: CodeView, now: Optional[datetime] = None) -> Dict[str, 
             "classification": entity.get("classification"), "primary_key": entity.get("primary_key") or [], "columns": _columns(entity),
             "personal": sum(1 for c in entity.get("columns") or [] if c.get("personal")), "error": safe_text(entity.get("error")),
             "produced_by": entity.get("produced_by") or [], "consumed_by": entity.get("consumed_by") or [],
-            "quality": None if key not in rated else rated[key].to_dict(), "quality_history": trend.get(key, []),
+            "quality": None if key not in rated else {**rated[key].to_dict(), "failing": [plain_rule(f) for f in rated[key].failing]}, "quality_history": trend.get(key, []),
             "freshness": fresh.get(key), "cloud": verdicts.get((entity.get("lib"), name)),
             "retention": None if treatment is None else treatment["retencao"], "treatment": treatment,
         })
@@ -523,23 +560,39 @@ def build_snapshot(code: CodeView, now: Optional[datetime] = None) -> Dict[str, 
         "privacy": {"incidents": _incidents(root, code, now), "ripd": _ripd(root), "erasures": _erasures(root)},
         "retention": _retention(documents["retention"]), "findings": findings, "evidence": evidence, "glossary": code.glossary,
     }
-    snapshot = dict(_portable(snapshot, root))
+    snapshot = dict(_portable(snapshot, root, given))
     snapshot["attention"] = _Attention(snapshot).build()
     snapshot["domains"] = _domains(snapshot)
     snapshot["summary"] = _summary(snapshot, scores)
     return snapshot
 
 
-def _portable(value: Any, root: Path) -> Any:
+def _names(folder: Path) -> List[str]:
+    """Os nomes da mesma pasta: o real, o do atalho por onde o usuário entrou e, no macOS, /var além de /private/var."""
+    found = {folder, folder.resolve()}
+    found |= {Path(p.as_posix()[len("/private"):]) for p in found if p.as_posix().startswith("/private/")}
+    here = os.environ.get("PWD")
+    try:
+        if here and os.path.samefile(here, folder):
+            found.add(Path(here))
+    except OSError:  # PWD de outro shell: não é uma pasta daqui
+        pass
+    return sorted({text for p in found for text in (p.as_posix(), str(p))}, key=len, reverse=True)  # /private/var antes de /var
+
+
+def _portable(value: Any, root: Path, given: Optional[Path] = None) -> Any:
     """Sem o caminho da máquina: a página pode ir para outra pessoa, e a pasta do usuário não é assunto dela."""
+    return _shorten(value, [(text, short) for folder, short in ((given or root, "."), (root, "."), (Path.home(), "~")) for text in _names(folder)])
+
+
+def _shorten(value: Any, names: List[Tuple[str, str]]) -> Any:
     if isinstance(value, str):
-        for folder, short in ((root, "."), (Path.home(), "~")):
-            for text in (folder.as_posix(), str(folder)):
-                value = value.replace(text, short)
+        for text, short in names:
+            value = value.replace(text, short)
         return value
     if isinstance(value, dict):
-        return {key: _portable(item, root) for key, item in value.items()}
-    return [_portable(item, root) for item in value] if isinstance(value, (list, tuple)) else value
+        return {key: _shorten(item, names) for key, item in value.items()}
+    return [_shorten(item, names) for item in value] if isinstance(value, (list, tuple)) else value
 
 
 def _without_age(value: Any) -> Any:
@@ -586,7 +639,8 @@ class Monitor:
     """O retrato sempre atual de um projeto. Pode ser chamado por várias conexões ao mesmo tempo."""
 
     def __init__(self, root: Path, live: bool = False, clock: Callable[[], datetime] = utc_now) -> None:
-        self.root = Path(root).resolve()
+        self.given = Path(root).absolute()
+        self.root = self.given.resolve()
         self.live = live
         self.clock = clock
         self._lock = threading.Lock()
@@ -614,7 +668,7 @@ class Monitor:
             self._code = CodeView(self.root)
             self._code_error = None
         except Exception as exc:  # noqa: BLE001  (qualquer erro do código do usuário: a página segue de pé)
-            self._code_error = _portable(safe_text(describe_exception(exc)), self.root)
+            self._code_error = _portable(safe_text(describe_exception(exc)), self.root, self.given)
         self._data_mark = ""
 
     def snapshot(self) -> Tuple[str, Dict[str, Any]]:
@@ -623,7 +677,7 @@ class Monitor:
             self._reload()
             now, mark = self.clock(), _fingerprint(self._data_files())
             if mark != self._data_mark or self._built is None or (now - self._built).total_seconds() >= REFRESH_AFTER:
-                snapshot = build_snapshot(self._code, now)
+                snapshot = build_snapshot(self._code, now, self.given)
                 snapshot["meta"].update(live=self.live, code_error=self._code_error)
                 stable = json.dumps(_without_age(snapshot), sort_keys=True, default=str)
                 self._body = (hashlib.sha256(stable.encode("utf-8")).hexdigest()[:16], snapshot)

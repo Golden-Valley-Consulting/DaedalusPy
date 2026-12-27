@@ -20,7 +20,8 @@ from daedaluspy.governance.monitor import CRITICAL, Monitor
 from daedaluspy.lib_template.tools.text import plural
 
 DEFAULT_PORT = 8090
-ASSETS = {"index.html": "text/html", "app.css": "text/css", "app.js": "text/javascript"}
+ASSETS = {"index.html": "text/html", "app.css": "text/css", "app.js": "text/javascript",
+          "montanhas.svg": "image/svg+xml"}
 
 
 def asset(name: str) -> bytes:

@@ -5,12 +5,13 @@ import threading
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from daedaluspy.commands import monitor as command
 from daedaluspy.governance import records
-from daedaluspy.governance.monitor import Monitor, freshness_now, open_failures
+from daedaluspy.governance.monitor import Monitor, _portable, freshness_now, open_failures, plain_error, plain_rule
 from tests.cli_fixtures import _json, _ok, _seed_lake
 
 pytestmark = pytest.mark.usefixtures("cli_env")
@@ -78,11 +79,46 @@ def test_the_snapshot_shows_the_old_failure_with_the_command_and_without_the_mac
     assert snapshot["summary"]["pipelines_failing"] == 1
 
 
+def test_a_folder_reached_by_a_shortcut_is_hidden_by_both_names(tmp_path, monkeypatch):
+    real, link = tmp_path / "real", tmp_path / "atalho"
+    real.mkdir()
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("este Windows não deixa criar atalho")
+    monkeypatch.setenv("PWD", str(link))
+    text = f"{link.as_posix()}/lake/x.csv e {real.as_posix()}/lake/y.csv"
+    assert _portable({"erro": [text]}, real) == {"erro": ["./lake/x.csv e ./lake/y.csv"]}
+    monkeypatch.delenv("PWD")
+    assert _portable("/private/var/p/x e /var/p/x", Path("/private/var/p")) == "./x e ./x"
+
+
 def test_a_redone_failure_is_marked_in_the_history(shop_model, art, tmp_path):
     _history(tmp_path, _run(DAY, "failed"), _run(DAY, started="2026-12-18T12:00:00Z"))
     snapshot = _snapshot(shop_model)
     [pipeline] = [p for p in snapshot["pipelines"] if p["id"] == PIPELINE]
     assert [(r["ok"], r["redone"]) for r in pipeline["runs"]] == [(True, False), (False, True)] and pipeline["open_failures"] == 0
+
+
+@pytest.mark.parametrize("text, plain", [
+    ("FALHOU: SourceNotFound: Fonte Cliente: dado não encontrado em ./lake/x.csv. Confira", "O dado de Cliente não estava no lake nesta data."),
+    ("FALHOU no step 1/2 CriaItens: ParseError no arquivo x (steps.py:55)", "O passo CriaItens parou com ParseError."),
+    ("FALHOU: sem permissão no storage. Rode de novo", "FALHOU: sem permissão no storage."),
+    (None, None),
+])
+def test_the_list_says_the_error_in_one_sentence(text, plain):
+    assert plain_error(text) == plain
+
+
+@pytest.mark.parametrize("text, plain", [
+    ("email email: 1 de 3 linha(s)", "email: 1 de 3 linhas com e-mail inválido"),
+    ("primary_key unique: 2 de 1 linha(s)", "chave: 2 de 1 linha com valor repetido"),
+    ("idade between: 2 de 9 linha(s)", "idade: 2 de 9 linhas fora da regra between"),
+    ("min_rows(5): 1 de 3 linha(s)", "1 de 3 linhas fora da regra min_rows(5)"),
+    ("frescor: warn", "frescor: warn"),
+])
+def test_a_failed_rule_is_said_in_plain_words(text, plain):
+    assert plain_rule(text) == plain
 
 
 # --- frescor e medições --------------------------------------------------------------------------------
@@ -201,7 +237,7 @@ def test_output_writes_a_page_that_opens_alone(shop_model, art, cli_runner, tmp_
     _ok(cli_runner(["run", PIPELINE, "--date", DAY]))
     folder = tmp_path / "pagina"
     _ok(cli_runner(["monitor", "--output", str(folder)]))
-    assert sorted(p.name for p in folder.iterdir()) == ["app.css", "app.js", "data.js", "index.html"]
+    assert sorted(p.name for p in folder.iterdir()) == ["app.css", "app.js", "data.js", "index.html", "montanhas.svg"]
     page = (folder / "index.html").read_text(encoding="utf-8")
     assert "http://" not in page and "https://" not in page and "<style" not in page  # nada de fora, e o CSP vale
     assert "innerHTML" not in (folder / "app.js").read_text(encoding="utf-8")  # texto do projeto nunca vira HTML
@@ -221,7 +257,7 @@ def test_server_serves_only_the_page_on_loopback(shop_model, art, monkeypatch, c
     base = f"http://{host}:{port}"
     try:
         assert host == "127.0.0.1"
-        for path, kind in (("/", "text/html"), ("/app.js", "text/javascript"), ("/app.css", "text/css"), ("/data.js", "text/javascript")):
+        for path, kind in (("/", "text/html"), ("/app.js", "text/javascript"), ("/app.css", "text/css"), ("/montanhas.svg", "image/svg+xml"), ("/data.js", "text/javascript")):
             with urllib.request.urlopen(base + path) as response:  # noqa: S310 - loopback do teste
                 assert response.headers["Content-Type"].startswith(kind) and "default-src 'self'" in response.headers["Content-Security-Policy"]
         with urllib.request.urlopen(base + "/data.json") as response:  # noqa: S310
