@@ -345,7 +345,8 @@ class MonitorCommand(Command):
 
             failures = _runs(monitor, tell, None if place is None else read_until(place.document(f"{name}/{ENVIRONMENT_FILE}")))
             failures += measure(monitor.root, monitor.snapshot()[1]["entities"], tell)
-        sent = publish(monitor.root, place, name) if place is not None else {}
+        storages = {e["id"]: e["storage"] for e in monitor.snapshot()[1]["entities"]}
+        sent = publish(monitor.root, place, name, storages) if place is not None else {}
         lines = [f"não mediu: {text}" for text in failures]
         if gauge and not failures:
             lines.append("medições feitas.")

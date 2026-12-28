@@ -378,3 +378,16 @@ def test_a_measured_entity_without_rules_is_not_called_unmeasured(measured_at, t
     attention = _Attention({"entities": [entity]})
     attention.quality()
     assert [i["title"] for i in attention.items] == [f"1 entidade {title}"]
+
+
+def test_the_cloud_is_the_one_of_the_environment_that_measured(shop_model, art, tmp_path):
+    place, cache = FolderPlace(tmp_path / "lugar"), tmp_path / "copia"
+    monitor = Monitor(shop_model)
+    key = monitor.snapshot()[1]["entities"][0]["id"]
+    publish(shop_model, place, "prod", {key: {"provider": "unity", "container": "main"}})
+    monitor.show({"prod": cache / "prod"})
+    assert monitor.snapshot()[1]["meta"]["waiting"] is True  # o lugar ainda não respondeu
+    fetch(place, cache)
+    snapshot = monitor.snapshot()[1]
+    assert snapshot["meta"]["waiting"] is False
+    assert {e["id"]: e["home"] for e in snapshot["entities"]}[key] == "Databricks"

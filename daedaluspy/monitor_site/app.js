@@ -987,13 +987,17 @@
   var AREAS = { "Execuções": "execucoes", "Qualidade": "qualidade", "Atualização": "qualidade", "Privacidade": "privacidade", "Conformidade": "conformidade", "Medições": "conformidade", "Responsáveis": "governanca" };
   var PARENT = { dado: "catalogo", pipeline: "execucoes" };
 
+  function waitingPage() {
+    var failed = collector && collector.errors.length;
+    return [top(failed ? "Ainda sem dados" : "Buscando os ambientes", failed ? "O lugar cadastrado não respondeu. O motivo está acima." : "A página abre sozinha quando o lugar cadastrado responder.", "alone")];
+  }
   function decode(text) { try { return decodeURIComponent(text); } catch (error) { return text; } }
   function render(keep) {
     var parts = location.hash.replace(/^#\/?/, "").split("/"), name = parts[0], id = decode(parts.slice(1).join("/"));
     if (name === "conteudo") { main.focus(); return; }
     var scroll = window.scrollY, view = VIEWS.filter(function (v) { return v[0] === name; })[0], shifts = [].slice.call(main.querySelectorAll(".heat, .flow")).map(function (n) { return n.scrollLeft; });
     watcher.disconnect();
-    var page = name === "dado" ? entityPage(id) : name === "pipeline" ? pipelinePage(id) : name === "fonte" ? sourcePage() : view ? view[2]() : missing("Esta página não existe.");
+    var page = name === "dado" ? entityPage(id) : name === "pipeline" ? pipelinePage(id) : name === "fonte" ? sourcePage() : DATA.meta.waiting ? waitingPage() : view ? view[2]() : missing("Esta página não existe.");
     hideTip();
     main.style.minHeight = keep ? main.offsetHeight + "px" : "";  // a tela não pula enquanto os gráficos se redesenham
     main.textContent = "";

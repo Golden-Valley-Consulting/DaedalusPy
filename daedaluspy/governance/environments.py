@@ -235,8 +235,11 @@ def _newer(document: Mapping[str, Any], at: Any, place: Place, path: str, key: s
     return known is None or str(at or "") > str(known)
 
 
-def publish(root: Path, place: Place, environment: str) -> Dict[str, int]:
-    """Envia o que os comandos gravaram aqui. Devolve quantos arquivos foram, por tipo."""
+def publish(root: Path, place: Place, environment: str, storages: Optional[Mapping[str, Any]] = None) -> Dict[str, int]:
+    """
+    Envia o que os comandos gravaram aqui. Devolve quantos arquivos foram, por tipo. ``storages`` diz onde cada entidade mora
+    neste ambiente: a mesma lib pode estar em nuvens diferentes, e quem abre o monitor só vê o código.
+    """
     root = Path(root)
     sent = {"medições": 0, "notas": 0, "execuções": 0}
 
@@ -268,7 +271,7 @@ def publish(root: Path, place: Place, environment: str) -> Dict[str, int]:
     before = place.document(f"{environment}/{ENVIRONMENT_FILE}") or {}
     until = (read_json(artifacts_dir(root) / "runs.json") or {}).get("read_until") or before.get("runs_read_until")
     send(ENVIRONMENT_FILE, {"name": environment, "published_at": now_utc(), "git_commit": git_commit(root), "daedaluspy_version": __version__,
-                            "runs_read_until": until})
+                            "runs_read_until": until, "storages": dict(storages or before.get("storages") or {})})
     return sent
 
 

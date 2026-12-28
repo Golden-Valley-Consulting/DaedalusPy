@@ -527,10 +527,14 @@ def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Option
     verdicts = {(e.get("lib"), e.get("entity")): e.get("status") for e in (documents["audit_cloud"] or {}).get("entities") or []}
     treated = {(t["lib"], t["entidade"]): t for t in code.treatment}
 
+    published = read_json(artifacts_dir(root) / "environment.json") or {}
+    storages = published.get("storages") or {}  # a nuvem é a do ambiente que mediu, e não a deste computador
+
     entities = []
     for key, entity in code.artifact["entities"].items():
         if entity.get("external"):
             continue
+        entity = {**entity, "storage": storages.get(key) or entity.get("storage")}
         name, domain = str(entity.get("name")), entity.get("domain_info") or {}
         treatment = treated.get((entity.get("lib"), name))
         entities.append({
@@ -574,7 +578,6 @@ def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Option
     for source, key in (("Nuvem", "audit_cloud"), ("Lake", "audit_lake")):
         findings += [_finding(source, f) for f in (documents[key] or {}).get("findings") or []]
     targets, targets_error = _targets(root)
-    published = read_json(artifacts_dir(root) / "environment.json") or {}
     snapshot: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "meta": {
@@ -712,7 +715,8 @@ class Monitor:
             if known is not None and known[0] == mark and (now - known[1]).total_seconds() < REFRESH_AFTER:
                 return known[2], known[3]
             snapshot = build_snapshot(self._code, now, self.given, name)
-        snapshot["meta"].update(live=self.live, code_error=self._code_error)
+        waiting = folder is not None and not (Path(folder) / "environment.json").is_file()  # o lugar ainda não respondeu: nada a dizer
+        snapshot["meta"].update(live=self.live, code_error=self._code_error, waiting=waiting)
         stable = json.dumps(_without_age(snapshot), sort_keys=True, default=str)
         version = hashlib.sha256(stable.encode("utf-8")).hexdigest()[:16]
         self._built[name] = (mark, now, version, snapshot)
