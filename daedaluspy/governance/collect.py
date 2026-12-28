@@ -2,7 +2,8 @@
 Como o monitor se abastece: mede aqui, ou busca o que os ambientes publicaram, na hora ou de tempos em tempos.
 
 Medir é rodar os comandos de sempre (``freshness``, ``test``, ``audit cloud`` e ``retention`` sem ``--apply``), cada um no
-próprio processo e com a identidade de quem abriu o monitor. Nenhum deles grava no lake. A lista é fixa: quem está na
+próprio processo e com a identidade de quem abriu o monitor. No Databricks, rodam no processo do job: a sessão do Spark, que lê o
+Unity Catalog, não passa para um processo filho. Nenhum deles grava no lake. A lista é fixa: quem está na
 página escolhe quando medir, nunca o que rodar.
 """
 from __future__ import annotations
@@ -27,6 +28,11 @@ Progress = Callable[[str, int, int], None]
 
 
 def _command(root: Path, argv: List[str]) -> Tuple[int, str]:
+    if os.environ.get("DATABRICKS_RUNTIME_VERSION"):
+        from daedaluspy.cli import run  # a CLI importa este módulo
+
+        result = run([*argv, "--root", str(root)])
+        return result.exit_code, "\n".join(e.format() for e in result.errors) or result.message
     environ = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     try:
         done = subprocess.run([sys.executable, "-m", "daedaluspy", *argv, "--root", str(root)], cwd=root, env=environ,  # noqa: S603
@@ -46,6 +52,8 @@ def to_test(entities: List[Mapping[str, Any]], fresh: Mapping[str, Any], known: 
     partitions = {str(i.get("entity")): i for i in fresh.get("entities") or []}
     found = []
     for entity in entities:
+        if not entity.get("measurable", True):
+            continue  # json, xml e pdf não têm coluna para dar nota
         name = str(entity["id"])
         part = partitions.get(name) or {}
         note, day, written = known.get(name) or {}, str(part.get("partition") or ""), _moment(part.get("written_at"))

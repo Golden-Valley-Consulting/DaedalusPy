@@ -336,6 +336,24 @@ class TestFreshness:
         items = _json(_ok(cli_runner(["freshness", "--select", "tier:raw", "--json"])))["result"]["entities"]
         assert {i["status"] for i in items} == {"none"} and all(i["partition"] == DAY and i["written_at"] for i in items)
 
+    def test_an_entity_that_does_not_open_does_not_stop_the_others(self, shop_model, cli_runner, monkeypatch):
+        from daedaluspy._validation import DaedalusError
+        from daedaluspy.project.project import Project
+
+        _seed_lake(shop_model)
+        opens = Project.client_for
+
+        def client_for(self, entity_id):
+            if entity_id.endswith("Vendas"):
+                raise DaedalusError("não consegui abrir o banco", code="CONNECTION_FAILED", fix="defina DATABRICKS_HOST")
+            return opens(self, entity_id)
+
+        monkeypatch.setattr(Project, "client_for", client_for)
+        result = cli_runner(["freshness", "--json"])
+        items = {i["entity"].split(".")[-1]: i for i in _json(result)["result"]["entities"]}
+        assert result["returncode"] == 1 and items["Vendas"]["status"] == "error" and items["Vendas"]["fix"] == "defina DATABRICKS_HOST"
+        assert any(i["partition"] == DAY for name, i in items.items() if name != "Vendas")
+
 
 class TestShow:
     def test_personal_columns_are_redacted(self, shop_model, cli_runner):

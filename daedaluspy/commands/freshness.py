@@ -176,11 +176,9 @@ class FreshnessCommand(Command):
         try:
             client, origin = project.client_for(entity_id)
             status = instance.freshness_status(client, now)
-        except DaedalusError:
-            raise
-        except Exception as exc:  # conexão ou listagem falhou: erro de execução, não de frescor
+        except Exception as exc:  # conexão ou listagem falhou: erro de execução, não de frescor; as outras entidades seguem
             item = {"entity": entity_id, "status": "error", "prefix": instance.partition_prefix(),
-                    "message": describe_exception(exc), "fix": "daedaluspy doctor"}
+                    "message": describe_exception(exc), "fix": getattr(exc, "fix", None) or "daedaluspy doctor"}
             return {**item, "exit_code": EXIT_FAILURE}, EXIT_FAILURE
         item = {**status.to_dict(), "entity": entity_id, "connection": origin}
         code = EXIT_OK

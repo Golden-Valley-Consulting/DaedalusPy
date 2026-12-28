@@ -13,7 +13,8 @@ e o cofre (``SECRETS_PROVIDER``) a ``<Config>.from_env(environ, container, secre
 Snowflake). Com ``LAKE_LOCAL_ROOT`` no ambiente, o lake é o local
 (``LocalConfig.from_env``), em qualquer provedor; banco e catálogo Iceberg viram um sqlite
 nessa pasta (``from_local``). ``LocalStorageProvider`` dispensa
-fábrica: ``provider.client()``. Credencial nunca passa pela mensagem de erro: ela
+fábrica: ``provider.client()``. Dentro do Databricks, sem ``DATABRICKS_HTTP_PATH``, a tabela do
+Unity Catalog abre pelo Spark do job (``from_spark``), sem SQL warehouse. Credencial nunca passa pela mensagem de erro: ela
 leva só o tipo da exceção.
 """
 import importlib
@@ -106,7 +107,10 @@ def open_client(lib: str, provider: Any, folder: Optional[Path] = None, environ:
             raise ValueError("entidade sem container no storage_provider")
         if local:
             return factory.from_env(environ, container) if files else factory.from_local(environ, container)
-        secrets = Runtime(lambda _lib: folder, environ).secrets(lib)
+        runtime = Runtime(lambda _lib: folder, environ)
+        if name == "unity" and environ.get("DATABRICKS_RUNTIME_VERSION") and not environ.get("DATABRICKS_HTTP_PATH"):
+            return factory.from_spark(runtime.spark_session(), container)  # dentro do Databricks, a identidade é a do job
+        secrets = runtime.secrets(lib)
         return factory.from_env(environ, container, secrets=secrets)
     except Exception as exc:  # config ausente: só o tipo; a lib nunca põe valor de segredo na mensagem
         raise DaedalusError(

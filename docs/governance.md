@@ -383,6 +383,9 @@ governanca/
   novo. São no máximo 90 execuções por pipeline a cada leitura.
 - O job pode ser descartável: a data da última leitura vai junto com a publicação.
 - Só a lib instalada não basta para o monitor. Ele precisa do código dela, para apontar o arquivo e a linha.
+- No Databricks, rode a coleta num job de lá: a tabela do Unity Catalog é lida pelo Spark do próprio job, sem SQL warehouse. Para publicar
+  no Azure sem senha, crie um volume externo do Unity Catalog sobre o container do cadastro e passe-o em `--publish`, como
+  `databricks:main.governanca.externo/monitor`.
 - Pipeline que grava só em banco ou catálogo tem o registro lido no lake das fontes. Se nenhuma fonte é arquivo, a execução não
   aparece.
 

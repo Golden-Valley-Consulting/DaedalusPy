@@ -29,6 +29,9 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
   aceita. A lib agora usa o `mssparkutils`. Rode `daedaluspy upgrade` na lib.
 - **`freshness` numa entidade sem prazo** agora diz a partição mais nova que existe, em vez de sair sem data. A entidade segue sem
   cobrança de atraso, e o monitor passa a medir a qualidade dela.
+- **Tabela do Unity Catalog dentro do Databricks**: `freshness`, `test`, `audit` e o `monitor --collect` abrem a tabela pelo Spark do próprio
+  job. Antes pediam um SQL warehouse. Com `DATABRICKS_HTTP_PATH` definida, o warehouse continua valendo.
+- **`freshness` com uma entidade que não abre** mede as outras e diz o motivo daquela. Antes, a medição inteira parava.
 
 ## [2.2.0] - 2026-12-27
 

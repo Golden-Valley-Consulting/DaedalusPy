@@ -162,6 +162,7 @@ def test_quality_is_read_again_only_for_a_new_or_rewritten_partition():
                           {"entity": "sem_data", "partition": None}]}
     known = {name: {"measured_at": "2026-12-20T10:00:00Z", "date_reference": DAY} for name in ("nova", "igual", "regravada")}
     assert to_test(entities, fresh, known) == [("nova", "2026-12-19"), ("regravada", DAY)]
+    assert to_test([{**e, "measurable": False} for e in entities], fresh, {}) == []
 
 
 def test_measuring_judges_by_the_new_file_and_not_by_the_exit_code(shop_model, art):
@@ -359,3 +360,13 @@ def test_the_measuring_process_is_this_daedaluspy(shop_model, monkeypatch):
 
     monkeypatch.setattr(collect.subprocess, "run", slow)
     assert collect._command(shop_model, ["ls"]) == (1, "passou de 60 minutos")
+
+
+def test_inside_databricks_the_measuring_runs_in_the_job_process(shop_model, monkeypatch):
+    """A sessão do Spark do job não passa para um processo filho."""
+    monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "client.4")
+    monkeypatch.setattr(collect.subprocess, "run", lambda *a, **k: pytest.fail("abriu outro processo"))
+    code, text = collect._command(shop_model, ["ls"])
+    assert code == 0, text
+    code, text = collect._command(shop_model, ["test", "NaoExiste", "--date", "2026-12-18"])
+    assert code != 0 and "NaoExiste" in text
