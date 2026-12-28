@@ -725,7 +725,7 @@
     });
     var heads = ["Críticos", "Execuções", "Qualidade", "No prazo", "Nuvem conforme", "Governança"], clouds = unique(DATA.entities.map(function (e) { return e.home; })).sort(), allDays = unique(rows.reduce(function (all, r) { return all.concat(r.days); }, [])).sort().slice(-scope.days);
     var found = DATA.entities.filter(function (e) { return (!scope.domain || e.domain === scope.domain) && passes(view, e, { cloud: function (x, v) { return x.home === v; }, health: function (x, v) { return health(x) === v; } }); });
-    return [top("Ambientes e nuvens", many(names.length, "ambiente") + " e " + many(clouds.length, "nuvem", "nuvens") + ". As cores comparam com as metas do projeto.", "domain days"),
+    return [top("Ambientes e nuvens", many(names.length, "ambiente") + " e " + many(unique([].concat.apply([], names.map(function (n) { return PAGE[n].entities.map(function (e) { return e.home; }); }))).length, "nuvem", "nuvens") + ". As cores comparam com as metas do projeto.", "domain days"),
       panel(card("", "Os ambientes lado a lado", names.length > 1 ? "Clique num ambiente para a página inteira mostrar só ele" : "Para comparar ambientes, publique cada um: a aba Como o dado chega diz como", h("div", { "class": "heat wide" }, h("table", null, h("thead", null, h("tr", null, h("th", { scope: "col" }, "Ambiente"), heads.map(function (t) { return h("th", { scope: "col" }, t); }))),
           h("tbody", null, rows.map(function (r) {
             function open() { enter(r.name); redraw("env:" + r.name); }
