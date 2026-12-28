@@ -31,6 +31,9 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
   cobrança de atraso, e o monitor passa a medir a qualidade dela.
 - **Tabela do Unity Catalog dentro do Databricks**: `freshness`, `test`, `audit` e o `monitor --collect` abrem a tabela pelo Spark do próprio
   job. Antes pediam um SQL warehouse. Com `DATABRICKS_HTTP_PATH` definida, o warehouse continua valendo.
+- **`PRIV-07` no serviço**: o código de `<lib>/service/` pode abrir em memória o arquivo que baixou (`pl.read_csv(io.BytesIO(...))`). Ler um
+  caminho do lake por lá continua sendo erro.
+- **`PRIV-09` com endereço do Azure**: `abfss://container@conta.dfs.core.windows.net` não é mais acusado como e-mail.
 - **`freshness` com uma entidade que não abre** mede as outras e diz o motivo daquela. Antes, a medição inteira parava.
 
 ## [2.2.0] - 2026-12-27

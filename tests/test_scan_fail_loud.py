@@ -233,3 +233,11 @@ def test_parsing_what_a_source_delivered_is_not_a_lake_read():
     assert scan.direct_reads('pd.read_xml(data.read(self.notas), parser="etree")') == []
     for code in ('pd.read_xml("raw/notas/nfe.xml")', 'pd.read_parquet(path)', "pd.read_csv(open(caminho).read())"):
         assert scan.direct_reads(code), code
+
+
+def test_service_may_parse_a_response_in_memory_but_not_read_a_path():
+    em_memoria = "pl.read_csv(io.BytesIO(resposta.content))"
+    assert scan.parse_reads(em_memoria, service=True) == []
+    assert scan.parse_reads(em_memoria)  # em step, o dado vem pela fonte
+    for code in ('pl.read_csv("raw/notas.csv")', "pl.read_parquet(caminho)", 'spark.read.parquet("raw/notas")'):
+        assert scan.parse_reads(code, service=True), code

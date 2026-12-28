@@ -77,6 +77,8 @@ class VendaClienteConfig(PipelineConfig):
   lib; com o método da instância (`meuerp.listar_regioes`) o `client` sai dela. A dataclass do
   modelo vira o schema e é obrigatória (sem ela, `PipelineConfigError`, citando o `<Nome>Model`
   do `create-service`). Campo fora da dataclass sai como `***`, com aviso.
+  É assim que se faz a ingestão: um pipeline `--tier raw` cuja fonte é o serviço da lib. O método que
+  tem o parâmetro `date_reference` recebe a data do run.
 - `Source.each_file(Entidade, client=lake)` roda o pipeline uma vez por arquivo de uma entidade
   `SaveByFile`. O nome de origem não sai do raw: a saída ganha outro nome, que aparece na coluna
   `_arquivo`.
