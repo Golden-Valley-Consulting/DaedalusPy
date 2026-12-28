@@ -15,7 +15,7 @@ from daedaluspy.governance import collect
 from daedaluspy.governance.collect import Collector, measure, to_test
 from daedaluspy.governance.environments import FolderPlace, LakePlace, environment_name, fetch, open_place, publish
 from daedaluspy.governance.indicators import AREAS, INDICATORS, build_indicators, level, load_targets
-from daedaluspy.governance.monitor import Monitor
+from daedaluspy.governance.monitor import Monitor, _Attention
 from daedaluspy.project.artifacts import artifacts_dir, reading, run_results_dir
 from daedaluspy.project.project import Project
 from tests.cli_fixtures import _json, _ok, _seed_lake
@@ -370,3 +370,11 @@ def test_inside_databricks_the_measuring_runs_in_the_job_process(shop_model, mon
     assert code == 0, text
     code, text = collect._command(shop_model, ["test", "NaoExiste", "--date", "2026-12-18"])
     assert code != 0 and "NaoExiste" in text
+
+
+@pytest.mark.parametrize("measured_at, title", [(None, "sem medição de qualidade"), ("2026-12-20T10:00:00Z", "sem regra de qualidade")])
+def test_a_measured_entity_without_rules_is_not_called_unmeasured(measured_at, title):
+    entity = {"id": "Classe", "measurable": True, "owner": "CFO", "quality": {"status": "sem medição", "measured_at": measured_at, "failing": []}}
+    attention = _Attention({"entities": [entity]})
+    attention.quality()
+    assert [i["title"] for i in attention.items] == [f"1 entidade {title}"]

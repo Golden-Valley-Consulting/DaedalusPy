@@ -363,13 +363,15 @@ class _Attention:
                      plain=run["plain"])
 
     def quality(self) -> None:
-        unmeasured = []
+        unmeasured: List[str] = []
+        without_rules: List[str] = []
         for entity in self.s["entities"]:
             quality = entity["quality"]
             if not entity["measurable"]:
                 continue
             if quality is None or quality["status"] == NOT_MEASURED:
-                unmeasured.append(entity["id"])
+                read = quality is not None and quality["measured_at"]  # lida, mas sem regra que desse nota
+                (without_rules if read else unmeasured).append(entity["id"])
             elif quality["status"] == FAILED:
                 self.add(CRITICAL, "Qualidade", f"{entity['id']} reprovada no contrato", "; ".join(quality["failing"][:3]),
                          self.owner(entity["id"]), "corrigir na origem ou rever a regra", ("entity", entity["id"]), quality["measured_at"])
@@ -379,6 +381,9 @@ class _Attention:
         if unmeasured:
             self.add(WARNING, "Qualidade", f"{plural(len(unmeasured), 'entidade')} sem medição de qualidade", _some(unmeasured),
                      _ENGINEERING, f"daedaluspy test {unmeasured[0]} --date <data>")
+        if without_rules:
+            self.add(WARNING, "Qualidade", f"{plural(len(without_rules), 'entidade')} sem regra de qualidade", _some(without_rules),
+                     _ENGINEERING, "declarar regras nas colunas da entidade: nullable=False, Rule.unique, Rule.accepted")
 
     def freshness(self) -> None:
         for entity in self.s["entities"]:
