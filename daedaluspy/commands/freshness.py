@@ -164,8 +164,15 @@ class FreshnessCommand(Command):
                     "message": f"não carregou: {info.error}", "fix": f"daedaluspy check {entity_id}"}
             return {**item, "exit_code": EXIT_FAILURE}, EXIT_FAILURE
         if getattr(instance, "freshness", None) is None:
-            status = instance.freshness_status(None, now)
-            return {**status.to_dict(), "entity": entity_id, "exit_code": EXIT_OK, "fix": None}, EXIT_OK
+            item = {**instance.freshness_status(None, now).to_dict(), "entity": entity_id, "exit_code": EXIT_OK, "fix": None}
+            try:  # sem prazo não há o que cobrar, mas a partição nova diz ao monitor o que falta medir
+                partition = instance.last_partition(project.client_for(entity_id)[0])
+            except Exception as exc:  # noqa: BLE001
+                item["message"] = f"{item.get('message')}; partição não lida: {describe_exception(exc)}"
+                return item, EXIT_OK
+            if partition is not None:
+                item.update(partition=partition.partition, written_at=iso(partition.written_at))
+            return item, EXIT_OK
         try:
             client, origin = project.client_for(entity_id)
             status = instance.freshness_status(client, now)

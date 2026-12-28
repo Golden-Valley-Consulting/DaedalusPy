@@ -243,6 +243,15 @@ def test_what_was_not_measured_stays_out_of_the_count(shop_model, art):
     assert set(items["dono"]["ok"]) | set(items["dono"]["bad"]) == {e["id"] for e in Monitor(shop_model).snapshot()[1]["entities"]}
 
 
+def test_file_without_columns_is_not_charged_for_columns():
+    """XML não tem coluna: não conta contra chave, regra, descrição, glossário nem qualidade."""
+    xml = {"id": "Nota", "name": "Nota", "tier": "raw", "domain": "fiscal", "owner": "CFO", "steward": "Ana", "produced_by": [], "primary_key": [],
+           "columns": [], "freshness": None, "classification": "interna", "cloud": None, "description": "XML da nota", "quality": None,
+           "personal": 0, "treatment": None, "retention": None, "measurable": False}
+    values = {i["id"]: i["value"] for i in build_indicators([xml], [], {i.id: (100, 90) for i in INDICATORS} | {"nota": (95, 85)})["items"]}
+    assert all(values[name] is None for name in ("chave", "regras", "colunas", "termos", "medida")) and values["dono"] == 100
+
+
 @pytest.mark.parametrize("value, expected", [(None, "none"), (100, "good"), (95, "good"), (94.9, "warn"), (85, "warn"), (84.9, "bad"), (0, "bad")])
 def test_the_color_comes_from_the_target_and_the_tolerance(value, expected):
     assert level(value, 95, 85) == expected

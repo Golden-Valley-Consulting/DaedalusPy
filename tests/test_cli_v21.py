@@ -330,6 +330,12 @@ class TestFreshness:
         result = _ok(cli_runner(["freshness", "--select", "tier:raw"]))
         assert result["stdout"].count("sem freshness") >= 2
 
+    def test_entity_without_freshness_still_says_the_newest_partition(self, shop_model, cli_runner):
+        """É por ela que o monitor sabe que há dado novo para medir."""
+        _seed_lake(shop_model)
+        items = _json(_ok(cli_runner(["freshness", "--select", "tier:raw", "--json"])))["result"]["entities"]
+        assert {i["status"] for i in items} == {"none"} and all(i["partition"] == DAY and i["written_at"] for i in items)
+
 
 class TestShow:
     def test_personal_columns_are_redacted(self, shop_model, cli_runner):

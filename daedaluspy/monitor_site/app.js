@@ -381,14 +381,16 @@
       days.forEach(function (d, i) { if (i % every === (days.length - 1) % every) { put(svg, [s("text", { x: X(i), y: H - 6, "text-anchor": i === days.length - 1 ? "end" : "middle" }, day(d).slice(0, 5))]); } });
       var drawn = {}, focus = options.focus || (series.some(function (one) { return one.fixed; }) ? "" : undefined), ordered = series.slice().sort(function (a, b) { return (a.key === focus) - (b.key === focus); });
       ordered.forEach(function (one) {
-        var strong = series.length === 1 || one.key === focus, color = strong ? "var(--focal)" : "var(--axis)", path = "", pen = "M", dots = [], first = null, last = null;
+        var strong = series.length === 1 || one.key === focus, color = strong ? "var(--focal)" : "var(--axis)", path = "", area = "", pen = "M", dots = [], first = null, last = null;
+        function close() { if (first !== last) { area += "L" + last + " " + Y(low) + "L" + first + " " + Y(low) + "z"; } first = null; pen = "M"; }
         days.forEach(function (d, i) {
           var v = one.points[d];
-          if (v === undefined || v === null) { return; }
-          path += pen + X(i) + " " + Y(v); pen = "L"; first = first === null ? X(i) : first; last = X(i);
+          if (v === undefined || v === null) { if (one.broken && one.broken[d]) { close(); } return; }
+          path += pen + X(i) + " " + Y(v); area += pen + X(i) + " " + Y(v); pen = "L"; first = first === null ? X(i) : first; last = X(i);
           dots.push(strong && s("circle", { cx: X(i), cy: Y(v), r: days.length > 45 ? 2 : 4, fill: color, stroke: "var(--card)", "stroke-width": 1.5 }));
         });
-        put(svg, [strong && dots.length > 1 && s("path", { d: path + "L" + last + " " + Y(low) + "L" + first + " " + Y(low) + "z", fill: color, opacity: 0.12 }),
+        close();
+        put(svg, [strong && dots.length > 1 && s("path", { d: area, fill: color, opacity: 0.12 }),
           s("path", { d: path, fill: "none", stroke: color, "stroke-width": strong ? 3 : 1.5, opacity: strong ? 1 : 0.55, "stroke-linejoin": "round" }), dots]);
         if (one.key !== undefined) { drawn[one.key] = path; }
       });
@@ -461,6 +463,7 @@
   function byDomain(e) { return e.domain || "sem domínio"; }
   function qualityState(e) {
     var q = e.quality;
+    if (!e.measurable) { return ["none", "Arquivo sem colunas"]; }
     if (!q || q.score === null) { return ["none", "Sem medição"]; }
     return q.status === "reprovada" ? ["bad", "Reprovada"] : q.failing.length ? ["warn", "Com aviso"] : ["good", "Aprovada"];
   }
@@ -474,7 +477,7 @@
   function loadState(e) { return DATA.open_failures.some(function (r) { return e.produced_by.indexOf(r.pipeline) >= 0; }) ? ["bad", "Carga com falha"] : ["good", "Carga em dia"]; }
   function show(pair) { return state(pair[0], pair[1]); }
   function troubles(e) { return [qualityState(e), freshState(e), cloudState(e), loadState(e)].filter(function (x) { return x[0] === "bad" || x[0] === "warn"; }).sort(function (a, b) { return (a[0] !== "bad") - (b[0] !== "bad"); }); }
-  function health(e) { var t = troubles(e); return t.some(function (x) { return x[0] === "bad"; }) ? "bad" : t.length ? "warn" : e.quality && e.quality.score !== null ? "good" : "none"; }
+  function health(e) { var t = troubles(e); return t.some(function (x) { return x[0] === "bad"; }) ? "bad" : t.length ? "warn" : !e.measurable || e.quality && e.quality.score !== null ? "good" : "none"; }
   var HEALTH = [["good", "Em ordem"], ["warn", "Com aviso"], ["bad", "Com problema"], ["none", "Sem medição"]];
   function healthName(kind) { return HEALTH.filter(function (x) { return x[0] === kind; })[0][1]; }
   function healthParts(items) { return HEALTH.map(function (x) { return { key: x[0], label: x[1], color: COLOR[x[0]], value: items.filter(function (e) { return health(e) === x[0]; }).length }; }); }
@@ -689,7 +692,7 @@
     function box(i, d) {
       var text = i.title + (d ? ", " + d : "") + "\n" + (i.value === null ? "Não se aplica ou sem medição" : number(i.ok.length) + " de " + number(i.ok.length + i.bad.length) + " " + (i.unit === "pipeline" ? "pipelines" : "entidades")) + "\nMeta " + number(i.target) + "%, tolerância " + number(i.tolerance) + "%";
       var on = has(view, "indicator", i.id) && (d ? scope.domain === d : true);
-      return hint(press(tint(h("button", { type: "button", "class": "cell" + (dim(view, "indicator", i.id) || dim(view, "area", i.area) || dim(view, "level", i.level) ? " dim" : ""), "aria-pressed": String(on), "aria-label": text.replace(/\n/g, ", "), "data-key": "ind:" + i.id + (d || "") }, i.value === null ? "–" : number(i.value) + "%"), i.level), function () { toggle(view, "indicator", i.id, i.title, "ind:" + i.id + (d || "")); }), text);
+      return hint(press(tint(h("button", { type: "button", "class": "cell" + (dim(view, "indicator", i.id) ? " dim" : ""), "aria-pressed": String(on), "aria-label": text.replace(/\n/g, ", "), "data-key": "ind:" + i.id + (d || "") }, i.value === null ? "–" : number(i.value) + "%"), i.level), function () { toggle(view, "indicator", i.id, i.title, "ind:" + i.id + (d || "")); }), text);
     }
     var found = items.filter(function (i) { return passes(view, i, tests); });
     return [top("Governança", good + " de " + many(measured.length, "indicador medido", "indicadores medidos") + " na meta. As áreas são as do DAMA-DMBOK 2; as metas são do projeto.", "domain"),
@@ -745,11 +748,13 @@
     var runs = runsOf(flows).filter(function (r) { return !days.length || !r.date || r.date >= days[0]; }), kinds = { ok: 0, redone: 0, open: 0 }, one = chosen(view).pipeline;
     var tests = { pipeline: function (r, v) { return r.pipeline === v; }, date: function (r, v) { return r.date === v; }, kind: function (r, v) { return runKind(r) === v; } };
     runs.filter(function (r) { return passes(view, r, { pipeline: tests.pipeline, date: tests.date }); }).forEach(function (r) { kinds[runKind(r)] += 1; });
-    var series = flows.map(function (p) { var points = {}; days.forEach(function (d) { var r = valid(p, d); if (r && r.ok) { points[d] = trend.value === "linhas" ? r.rows : r.duration_s; } }); return { key: p.id, name: p.id, points: points }; });
+    var series = flows.map(function (p) { var points = {}, broken = {}; days.forEach(function (d) { var r = valid(p, d); if (r && r.ok) { points[d] = trend.value === "linhas" ? r.rows : r.duration_s; } else if (r) { broken[d] = true; } }); return { key: p.id, name: p.id, points: points, broken: broken }; });
+    function volume(x) { return sum(Object.keys(x.points), function (d) { return x.points[d] || 0; }); }
+    var lead = one ? one.value : series.length ? series.slice().sort(function (a, b) { return volume(b) - volume(a); })[0].key : undefined;
     var open = DATA.open_failures.filter(function (r) { return flows.some(function (p) { return p.id === r.pipeline; }); }).length, total = kinds.ok + kinds.redone + kinds.open;
     return [top("Execuções", open ? many(open, "data falhou e ainda não foi refeita", "datas falharam e ainda não foram refeitas") + "." : "Nenhuma falha em aberto.", "domain days"),
       panel(card("", "Cada pipeline por data do dado", "Clique num quadro, num dia ou num pipeline para filtrar tudo abaixo", heat(view, flows, days, mode.value), mode.control),
-        card("mid w8", trend.value === "linhas" ? "Linhas gravadas por data" : "Duração por data, em segundos", one ? one.label : flows.length > 1 ? "Em destaque, a média. Clique numa linha para destacar o pipeline" : null, lines("Medida por data", days, series, 260, { focus: one && one.value, mean: "Média por pipeline", pick: function (x) { toggle(view, "pipeline", x.key); }, format: function (v) { return trend.value === "linhas" ? many(v, "linha") : seconds(v); } }), trend.control),
+        card("mid w8", trend.value === "linhas" ? "Linhas gravadas por data" : "Duração por data, em segundos", (one ? one.label : "Em destaque, " + lead + ". Clique em outra linha para trocar") + ". A linha para onde a execução falhou", lines("Medida por data", days, series, 260, { focus: lead, pick: function (x) { toggle(view, "pipeline", x.key); }, format: function (v) { return trend.value === "linhas" ? many(v, "linha") : seconds(v); } }), trend.control),
         card("w4", "Resultado das execuções", "Clique para filtrar a lista", donut("Resultado das execuções", [{ key: "ok", label: "Concluídas", value: kinds.ok, color: COLOR.series }, { key: "redone", label: "Falhas já refeitas", value: kinds.redone, color: COLOR.none }, { key: "open", label: "Falhas em aberto", value: kinds.open, color: COLOR.bad }], percent(kinds.ok, total), "concluídas", view, "kind"))),
       below(view, "Histórico", searchable(view, runs.filter(function (r) { return passes(view, r, tests); }), "pipeline ou erro", function (r) { return r.pipeline + " " + (r.error || ""); }, function (found) { return runTable(found, true); }))];
   }

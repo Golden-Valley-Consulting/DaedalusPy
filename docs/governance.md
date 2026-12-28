@@ -286,6 +286,7 @@ O ambiente, o domínio, a nuvem e o período, no alto, valem para a tela inteira
 | Conformidade | O resultado do `check` e das auditorias, e a data de cada medição |
 
 - Uma falha fica na lista até a **mesma data** ser refeita. O sucesso do dia seguinte não a esconde.
+- A qualidade é medida em toda entidade de tabela, inclusive a bruta. Arquivo JSON, XML, PDF ou ZIP não tem coluna para medir.
 - O monitor não roda pipeline nem altera o lake.
 - Não mostra quem tem acesso a cada storage.
 - **Não tem senha.** Por padrão só abre no próprio computador. Com `--host 0.0.0.0`, quem alcança a porta vê a página, e o
@@ -398,17 +399,17 @@ As áreas seguem o DAMA-DMBOK, com a privacidade à parte. O DAMA-DMBOK não fix
 | `steward` | Governança de dados | Steward definido: entidades com quem cuida do dia a dia | 90 | 70 |
 | `dominio` | Arquitetura de dados | Domínio definido: entidades ligadas a um domínio de negócio | 100 | 90 |
 | `origem` | Arquitetura de dados | Origem conhecida: entidades tratadas e de modelo com o pipeline que as grava | 100 | 90 |
-| `chave` | Modelagem e desenho | Chave primária: entidades com chave primária declarada | 95 | 80 |
-| `regras` | Modelagem e desenho | Regra de contrato: entidades com pelo menos uma regra em coluna | 90 | 70 |
+| `chave` | Modelagem e desenho | Chave primária: entidades de tabela com chave primária declarada | 95 | 80 |
+| `regras` | Modelagem e desenho | Regra de contrato: entidades de tabela com pelo menos uma regra em coluna | 90 | 70 |
 | `carga` | Armazenamento e operações | Carga sem falha aberta: pipelines que já rodaram e não têm data por refazer | 100 | 95 |
 | `prazo` | Armazenamento e operações | Dado no prazo: entidades com prazo de atualização medidas dentro dele | 95 | 85 |
 | `classificacao` | Segurança de dados | Classificação definida: entidades com o nível de sigilo declarado | 100 | 90 |
 | `nuvem` | Segurança de dados | Nuvem conforme: entidades auditadas em que a nuvem é igual ao código | 100 | 95 |
 | `ligacoes` | Integração e interoperabilidade | Entrada e saída declaradas: pipelines com fontes e destino no código | 100 | 90 |
 | `descricao` | Metadados | Entidade descrita: entidades com descrição de negócio | 100 | 90 |
-| `colunas` | Metadados | Colunas descritas: entidades com todas as colunas descritas | 90 | 70 |
-| `termos` | Metadados | Ligada ao glossário: entidades com alguma coluna ligada a um termo de negócio | 80 | 50 |
-| `medida` | Qualidade de dados | Qualidade medida: entidades com nota de qualidade | 95 | 80 |
+| `colunas` | Metadados | Colunas descritas: entidades de tabela com todas as colunas descritas | 90 | 70 |
+| `termos` | Metadados | Ligada ao glossário: entidades de tabela com alguma coluna ligada a um termo de negócio | 80 | 50 |
+| `medida` | Qualidade de dados | Qualidade medida: entidades de tabela com nota de qualidade | 95 | 80 |
 | `aprovada` | Qualidade de dados | Aprovada no contrato: entidades medidas sem regra obrigatória quebrada | 95 | 85 |
 | `base_legal` | Privacidade | Base legal: entidades com dado pessoal e base legal declarada | 100 | 90 |
 | `finalidade` | Privacidade | Finalidade: entidades com dado pessoal e finalidade declarada | 100 | 90 |

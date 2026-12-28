@@ -27,7 +27,7 @@ from daedaluspy.governance.artifacts import artifacts_dir, git_commit, read_json
 from daedaluspy.governance.glossary import build_glossary
 from daedaluspy.governance.indicators import INDICATORS, SCORE, TARGETS_FILE, build_indicators, load_targets
 from daedaluspy.governance.project import entity_laws, organization
-from daedaluspy.governance.quality import FAILED, NOT_MEASURED, average, build_scores, score_history
+from daedaluspy.governance.quality import FAILED, NOT_MEASURED, NOT_TABULAR, average, build_scores, score_history
 from daedaluspy.governance.ropa import build_ropa
 from daedaluspy.lib_template.tools.text import plural
 from daedaluspy.policies import default_registry
@@ -366,6 +366,8 @@ class _Attention:
         unmeasured = []
         for entity in self.s["entities"]:
             quality = entity["quality"]
+            if not entity["measurable"]:
+                continue
             if quality is None or quality["status"] == NOT_MEASURED:
                 unmeasured.append(entity["id"])
             elif quality["status"] == FAILED:
@@ -530,7 +532,7 @@ def build_snapshot(code: CodeView, now: Optional[datetime] = None, given: Option
             "id": key, "name": name, "lib": entity.get("lib"), "tier": entity.get("tier"), "description": entity.get("description"),
             "domain": domain.get("name"), "owner": _owner(entity), "owner_contact": (domain.get("owner") or {}).get("contact"),
             "steward": (domain.get("steward") or {}).get("role"), "steward_contact": (domain.get("steward") or {}).get("contact"),
-            "format": entity.get("format"), "layout": entity.get("layout"), "storage": entity.get("storage"), "file": entity.get("file"), "home": cloud_of(entity),
+            "format": entity.get("format"), "measurable": entity.get("format") not in NOT_TABULAR, "layout": entity.get("layout"), "storage": entity.get("storage"), "file": entity.get("file"), "home": cloud_of(entity),
             "classification": entity.get("classification"), "primary_key": entity.get("primary_key") or [], "columns": _columns(entity),
             "personal": sum(1 for c in entity.get("columns") or [] if c.get("personal")), "error": safe_text(entity.get("error")),
             "produced_by": entity.get("produced_by") or [], "consumed_by": entity.get("consumed_by") or [],

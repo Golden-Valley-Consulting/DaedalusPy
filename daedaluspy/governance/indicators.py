@@ -63,6 +63,11 @@ def _fresh(e: Item) -> str:
     return str((e["freshness"] or {}).get("status") or "none")
 
 
+def _tabular(e: Item) -> bool:
+    """Arquivo sem coluna (JSON, XML, PDF, ZIP) não tem chave, regra nem coluna para descrever."""
+    return bool(e.get("measurable", True))
+
+
 def _measured(e: Item) -> bool:
     return bool(e["quality"]) and e["quality"]["score"] is not None
 
@@ -73,8 +78,8 @@ INDICATORS: Tuple[Indicator, ...] = (
     Indicator("dominio", "arquitetura", "Domínio definido", "entidades ligadas a um domínio de negócio", _always, lambda e: bool(e["domain"])),
     Indicator("origem", "arquitetura", "Origem conhecida", "entidades tratadas e de modelo com o pipeline que as grava",
               lambda e: e["tier"] != "raw", lambda e: bool(e["produced_by"])),
-    Indicator("chave", "modelagem", "Chave primária", "entidades com chave primária declarada", _always, lambda e: bool(e["primary_key"]), 95, 80),
-    Indicator("regras", "modelagem", "Regra de contrato", "entidades com pelo menos uma regra em coluna", _always,
+    Indicator("chave", "modelagem", "Chave primária", "entidades de tabela com chave primária declarada", _tabular, lambda e: bool(e["primary_key"]), 95, 80),
+    Indicator("regras", "modelagem", "Regra de contrato", "entidades de tabela com pelo menos uma regra em coluna", _tabular,
               lambda e: any(c["rules"] for c in e["columns"]), 90, 70),
     Indicator("carga", "operacoes", "Carga sem falha aberta", "pipelines que já rodaram e não têm data por refazer",
               lambda p: bool(p["runs"]) or bool(p["open_failures"]), lambda p: not p["open_failures"], 100, 95, "pipeline"),
@@ -87,11 +92,11 @@ INDICATORS: Tuple[Indicator, ...] = (
     Indicator("ligacoes", "integracao", "Entrada e saída declaradas", "pipelines com fontes e destino no código", lambda p: p["in_code"],
               lambda p: bool(p["sources"]) and bool(p["target"]), 100, 90, "pipeline"),
     Indicator("descricao", "metadados", "Entidade descrita", "entidades com descrição de negócio", _always, lambda e: bool(e["description"])),
-    Indicator("colunas", "metadados", "Colunas descritas", "entidades com todas as colunas descritas", _always,
+    Indicator("colunas", "metadados", "Colunas descritas", "entidades de tabela com todas as colunas descritas", _tabular,
               lambda e: bool(e["columns"]) and all(c["description"] for c in e["columns"]), 90, 70),
-    Indicator("termos", "metadados", "Ligada ao glossário", "entidades com alguma coluna ligada a um termo de negócio", _always,
+    Indicator("termos", "metadados", "Ligada ao glossário", "entidades de tabela com alguma coluna ligada a um termo de negócio", _tabular,
               lambda e: any(c["term"] for c in e["columns"]), 80, 50),
-    Indicator("medida", "qualidade", "Qualidade medida", "entidades com nota de qualidade", _always, _measured, 95, 80),
+    Indicator("medida", "qualidade", "Qualidade medida", "entidades de tabela com nota de qualidade", _tabular, _measured, 95, 80),
     Indicator("aprovada", "qualidade", "Aprovada no contrato", "entidades medidas sem regra obrigatória quebrada", _measured,
               lambda e: e["quality"]["status"] == "aprovada", 95, 85),
     Indicator("base_legal", "privacidade", "Base legal", "entidades com dado pessoal e base legal declarada", _personal,

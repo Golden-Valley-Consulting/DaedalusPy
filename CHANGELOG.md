@@ -27,6 +27,8 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 ### Corrigido
 - **Segredos no Synapse com Spark 3.5**: a leitura do Key Vault com linked service falhava, porque o `notebookutils` novo não o
   aceita. A lib agora usa o `mssparkutils`. Rode `daedaluspy upgrade` na lib.
+- **`freshness` numa entidade sem prazo** agora diz a partição mais nova que existe, em vez de sair sem data. A entidade segue sem
+  cobrança de atraso, e o monitor passa a medir a qualidade dela.
 
 ## [2.2.0] - 2026-12-27
 

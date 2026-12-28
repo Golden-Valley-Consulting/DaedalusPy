@@ -27,6 +27,7 @@ _BY_RULE = {
     **{name: VALIDITY for name in ("ge", "le", "between", "accepted", "regex", "email", "cpf", "identifier", "tipo", "cabeçalho",
                                    "coluna a mais")},
 }
+NOT_TABULAR = frozenset({"json", "xml", "pdf", "zip"})  # sem coluna, não há regra para medir
 _FRESHNESS = {"ok": 100.0, "warn": 50.0, "error": 0.0}
 
 
