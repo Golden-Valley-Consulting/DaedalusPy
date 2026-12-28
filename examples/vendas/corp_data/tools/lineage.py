@@ -1,4 +1,4 @@
-# daedaluspy-template: tools/lineage.py v2.2.0 sha256:c1e0d71f5600ad02
+# daedaluspy-template: tools/lineage.py v2.3.0 sha256:c1e0d71f5600ad02
 """
 Linhagem de cada run no padrão aberto OpenLineage, que DataHub, OpenMetadata, Marquez e outros catálogos leem.
 

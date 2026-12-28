@@ -113,8 +113,14 @@ celular. Nenhum valor sai na tela, no JSON ou no código. É uma ajuda: a coluna
 No Snowflake, no BigQuery, no Databricks e no Iceberg, só o nome é conferido, e a
 tela avisa.
 
-**Tipos.** Vêm do Parquet ou do banco. No CSV vêm da amostra, e o que tem dúvida fica como texto. De JSON, XML e Excel saem
-colunas de exemplo: troque-as pelas do arquivo.
+**Tipos.** Vêm do Parquet ou do banco. No CSV e no Excel vêm da amostra, e o que tem dúvida fica como texto. De XML saem colunas
+de exemplo: troque-as pelas do arquivo.
+
+**CSV.** O separador (`,`, `;`, tabulação ou `|`) e o encoding (UTF-8 ou cp1252, o do Windows) são reconhecidos e escritos na
+entidade. Número com vírgula decimal fica como texto: converta no step.
+
+**JSON.** Saem os campos do primeiro nível. Objeto ou lista dentro do registro fica fora do rascunho, e a tela diz qual. Com
+dado pessoal, a lib recusa a leitura do JSON: traga o dado em CSV ou Parquet. JSON e Excel com mais de 32 MB não são abertos.
 
 Depois, revise cada rascunho e rode `daedaluspy check`. Quem já tem arquivo na lib não muda sem `--force`. Para um banco,
 veja também [Ler uma tabela que já existe](tables.md#ler-uma-tabela-que-já-existe).

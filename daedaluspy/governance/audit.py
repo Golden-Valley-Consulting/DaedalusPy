@@ -354,7 +354,7 @@ def _as_date(value: Any) -> date:
     return date.fromisoformat(str(value)[:10])
 
 
-def _first_line(provider: Any, client: Any, path: str) -> str:
+def _first_line(provider: Any, client: Any, path: str, encoding: str) -> str:
     """Primeira linha do arquivo, buscando por faixas de 64 KiB (até 1 MiB)."""
     head = b""
     while b"\n" not in head and len(head) < HEADER_LIMIT:
@@ -362,19 +362,20 @@ def _first_line(provider: Any, client: Any, path: str) -> str:
         if not chunk:
             break
         head += chunk
-    return head.split(b"\n", 1)[0].decode("utf-8-sig", "replace")
+    return head.split(b"\n", 1)[0].decode(encoding, "replace")
 
 
 def csv_header(entity: Any, client: Any, path: str) -> List[str]:
     """Nomes do cabeçalho do CSV (só a primeira linha)."""
     import csv
 
+    encoding = getattr(entity.file_handler, "encoding", "utf-8").replace("utf-8", "utf-8-sig")
     local = _local_file(client, path)
     if local is not None:
-        with open(local, "r", encoding="utf-8-sig", newline="") as stream:
+        with open(local, "r", encoding=encoding, newline="") as stream:
             first = stream.readline()
     else:
-        first = _first_line(entity.storage_provider, client, path)
+        first = _first_line(entity.storage_provider, client, path, encoding)
     sep = getattr(entity.file_handler, "sep", None) or getattr(entity.file_handler, "separator", None) or ","
     return next(csv.reader([first], delimiter=sep), [])  # o separador do handler e o nome como veio: é o que a lib lê
 

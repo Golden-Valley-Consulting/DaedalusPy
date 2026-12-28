@@ -16,7 +16,7 @@ importando direto (``daedaluspy.lib_template.data.base``).
 import hashlib
 from typing import Optional
 
-TEMPLATE_VERSION = "2.2.0"
+TEMPLATE_VERSION = "2.3.0"
 
 STAMP_PREFIX = "# daedaluspy-template:"
 

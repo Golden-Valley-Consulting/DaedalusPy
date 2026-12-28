@@ -236,6 +236,12 @@ def _is_csv(entity: Any) -> bool:
     return type(entity.file_handler).__name__ == "CSVHandler"
 
 
+def _csv_format(entity: Any) -> Tuple[str, str]:
+    """Separador e encoding do handler da entidade; a base de antes da 2.3 só tem vírgula e UTF-8."""
+    handler = entity.file_handler
+    return getattr(handler, "separator", ","), getattr(handler, "encoding", "utf-8")
+
+
 def _read_frame(entity: Any, raw: bytes) -> Any:
     """Lê a partição sem máscara, só para reescrever dentro do job."""
     handler = entity.file_handler
@@ -250,22 +256,23 @@ def _read_frame(entity: Any, raw: bytes) -> Any:
     if _is_csv(entity):
         import pandas as pd
 
-        return pd.read_csv(BytesIO(raw), dtype=str, keep_default_na=False, na_values=[""])
+        separator, encoding = _csv_format(entity)
+        return pd.read_csv(BytesIO(raw), dtype=str, keep_default_na=False, na_values=[""], sep=separator, encoding=encoding)
     frame = handler.read_data(BytesIO(raw), dtypes=None)
     return to_pandas(frame) if is_frame(frame) else frame
 
 
-def _csv_header(raw: bytes) -> List[str]:
+def _csv_header(raw: bytes, separator: str, encoding: str) -> List[str]:
     """Cabeçalho do CSV como está no arquivo (nome repetido continua repetido)."""
-    first = raw.decode("utf-8-sig", "replace").splitlines()[:1]
-    return next(csv.reader(StringIO(first[0])), []) if first else []
+    first = raw.decode(encoding.replace("utf-8", "utf-8-sig"), "replace").splitlines()[:1]
+    return next(csv.reader(StringIO(first[0]), delimiter=separator), []) if first else []
 
 
 def _header(entity: Any, raw: bytes, frame: Any, lib: LibGovernance) -> List[str]:
     """Nomes das colunas para regravar."""
     names = [str(c) for c in frame.columns]
     if _is_csv(entity):
-        original = _csv_header(raw)
+        original = _csv_header(raw, *_csv_format(entity))
         if len(original) == len(names):
             names = original
     _, undeclared = anonymize_positions(frame, entity, lib)
@@ -301,7 +308,8 @@ def _serialize(entity: Any, frame: Any, header: Optional[List[str]] = None) -> b
     try:
         schema = entity._arrow_schema(frame) if extension == "parquet" else None
         if _is_csv(entity):  # texto como veio, com o cabeçalho original (o nome repetido também)
-            frame.to_csv(buffer, index=False)
+            separator, encoding = _csv_format(entity)
+            frame.to_csv(buffer, index=False, sep=separator, encoding=encoding)
         else:
             entity.file_handler.write_data(frame, buffer, schema=schema)
     except (TypeError, ValueError) as exc:  # ArrowTypeError, ArrowInvalid: nunca grava pela metade nem finge

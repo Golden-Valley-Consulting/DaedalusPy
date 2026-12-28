@@ -12,7 +12,8 @@ import polars as pl
 import pytest
 
 from daedaluspy.generators.service import ServiceGenerator
-from daedaluspy.governance.retention import RetentionJob
+from daedaluspy.governance.retention import RetentionJob, _read_frame, _serialize
+from daedaluspy.lib_template import TEMPLATE_VERSION
 from daedaluspy.lib_template.config.config import SynapseConfig, TSQLConfig
 from daedaluspy.lib_template.data.base import (
     BaseEntity,
@@ -199,7 +200,7 @@ class TestGenerators:
         cli_runner(["create-lib", "shop"])
         base = temp_workspace / "shop" / "data" / "base" / "__init__.py"
         text = base.read_text(encoding="utf-8")
-        base.write_text(text.replace(" v2.2.0 ", " v2.1.0 ", 1), encoding="utf-8")
+        base.write_text(text.replace(f" v{TEMPLATE_VERSION} ", " v2.1.0 ", 1), encoding="utf-8")
         for command in (["create-pipeline", "v", "Ped", "--tier", "clear"], ["create-lib", "shop", "--force"]):
             result = cli_runner(command)
             assert not result["success"] and "daedaluspy upgrade" in result["stderr"]
@@ -220,3 +221,47 @@ def test_random_part_of_a_log_name_is_not_personal_data(name, personal):
     report = AuditReport()
     LakeAudit._names(report, "corp_data", [f"logs/vendas/2026/12/2026.12.24/{name}"], {})
     assert [f.code for f in report.findings] == (["LAKE-12"] if personal else [])
+
+
+@pytest.mark.parametrize("separator, encoding", [(";", "cp1252"), ("|", "latin-1"), ("\t", "utf-8")])
+def test_csv_separator_and_encoding_survive_write_read_and_retention(tmp_path, separator, encoding):
+    handler = HandlerFactory.get_file_handler("csv", separator=separator, encoding=encoding)
+
+    class Loja(BaseEntity):
+        class Columns:
+            ID = Column("id", int)
+            CIDADE = Column("cidade", str)
+            ABERTURA = Column("abertura", date)
+
+        def __init__(self, date_reference: datetime):
+            self.data_layer = DataLayerOptions.RAW
+            self.path_prefix = "loja"
+            self.filename = "loja"
+            self.file_handler = handler
+            self.storage_provider = LocalStorageProvider(root=str(tmp_path), container="datalake")
+            self.save_by = SaveByDate(date_reference)
+
+    frame = pl.DataFrame({"id": [1, 2], "cidade": ["Avaré", "São Paulo"], "abertura": [date(2010, 1, 1), date(2026, 1, 1)]})
+    buffer = BytesIO()
+    handler.write_data(frame, buffer)
+    raw = buffer.getvalue()
+    assert raw.decode(encoding).splitlines()[1] == separator.join(["1", "Avaré", "2010-01-01"])
+    assert handler.read_data(BytesIO(raw), {"id": str, "abertura": str})["cidade"].to_list() == ["Avaré", "São Paulo"]
+    kept = _read_frame(Loja(datetime(2026, 12, 18)), raw)
+    assert _serialize(Loja(datetime(2026, 12, 18)), kept).decode(encoding).split() == raw.decode(encoding).split()
+
+
+@pytest.mark.parametrize("extension, options", [
+    ("csv", {"separator": ";;"}), ("csv", {"separator": '"'}), ("csv", {"encoding": "utf-16"}), ("parquet", {"separator": ";"})])
+def test_csv_options_are_refused_when_wrong(extension, options):
+    with pytest.raises(ValueError):
+        HandlerFactory.get_file_handler(extension, **options)
+
+
+def test_csv_in_another_encoding_never_shows_the_text():
+    handler = HandlerFactory.get_file_handler("csv")
+    with pytest.raises(ValueError, match="UTF-8") as error:
+        handler.read_data(BytesIO("id,nome\n1,José\n".encode("cp1252")), {"nome": str})
+    with pytest.raises(ValueError, match="cp1252") as writing:
+        HandlerFactory.get_file_handler("csv", encoding="cp1252").write_data(pl.DataFrame({"nome": ["Łukasz"]}), BytesIO())
+    assert "Jos" not in str(error.value) and "ukasz" not in str(writing.value)

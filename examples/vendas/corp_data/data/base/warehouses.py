@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/warehouses.py v2.2.0 sha256:af2d083cc4aa72ff
+# daedaluspy-template: data/base/warehouses.py v2.3.0 sha256:af2d083cc4aa72ff
 """
 Tabelas registradas no catálogo de cada plataforma: Databricks (Unity Catalog), Snowflake, BigQuery, Redshift,
 Glue (Iceberg), Synapse e Fabric. O dev declara o provedor na entidade; o resto é igual às outras tabelas.

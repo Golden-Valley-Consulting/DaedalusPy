@@ -102,6 +102,20 @@ def test_parquet_new_column_and_zoned_time(session, lake):
     assert rows[1]["canal"] == "web" and rows[0]["nota"] is None and rows[0]["hora"] == datetime(2026, 12, 17)
 
 
+class VisitaExcel(Visita):
+    def __init__(self, date_reference: datetime):
+        super().__init__(date_reference)
+        self.path_prefix = "crm/visita_excel"
+        self.file_handler = HandlerFactory.get_file_handler("csv", separator=";", encoding="cp1252")
+
+
+def test_csv_exported_by_excel_reads_the_same_in_spark(session, lake):
+    lake.write_bytes(VisitaExcel(DIA).path_by_date(), "id;cidade\n2;Avaré\n".encode("cp1252"))
+    lake.write_bytes(VisitaExcel(OUTRO).path_by_date(),
+                     f"id;cpf;cidade;hora;nota;canal\n1;{CPF};São “Zé” €;2026-12-18 10:00:00;1.5;web\n".encode("cp1252"))
+    assert [r["cidade"] for r in _both(session, VisitaExcel, lake)] == ["São “Zé” €", "Avaré"]
+
+
 @pytest.mark.parametrize("line, message", [
     (b"1,x,sp,,1.5,web,sobra\n", "campos a mais"),
     ("1,x,são paulo,,1.5,web\n".encode("latin-1"), "UTF-8"),

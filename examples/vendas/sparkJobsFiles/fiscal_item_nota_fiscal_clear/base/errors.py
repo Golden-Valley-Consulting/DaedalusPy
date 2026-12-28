@@ -1,4 +1,4 @@
-# daedaluspy-template: base/errors.py v2.2.0 sha256:145d1777abf68f12
+# daedaluspy-template: base/errors.py v2.3.0 sha256:145d1777abf68f12
 """Os erros do pipeline: configuração, fonte, step, dono ausente, log não entregue."""
 
 from __future__ import annotations

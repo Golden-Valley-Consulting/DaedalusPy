@@ -13,6 +13,8 @@ Três destinos possíveis para cada conjunto:
 """
 from __future__ import annotations
 
+import csv
+import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -27,12 +29,15 @@ from daedaluspy.governance.audit import TIERS, _is_control, open_metadata
 from daedaluspy.governance.lake import CONTROL_PREFIX, is_table, path_pattern
 from daedaluspy.lib_template.data.base.tables import LIB_TABLE_COLUMNS, _type_kind
 from daedaluspy.lib_template.governance.masks import EMAIL_PATTERN, LIB_COLUMNS, cpf_digits_valid
+from daedaluspy.lib_template.tools.frames import to_polars
 from daedaluspy.lib_template.tools.logger.redact import scrub_text, shown_path
 
 DECLARED, DRAFT, OUTSIDE = "declared", "draft", "outside"
-READABLE = ("csv", "parquet")  # formatos com coluna para descrever
+READABLE = ("csv", "json", "parquet", "xlsx")  # formatos com coluna para descrever
 KNOWN = ("csv", "json", "parquet", "xlsx", "xml", "pdf", "zip")
 _HEAD_BYTES = 1024 * 1024  # do CSV, só o começo do arquivo
+_WHOLE_BYTES = 32 * 1024 * 1024  # JSON e Excel só abrem inteiros
+_SEPARATORS = (",", ";", "\t", "|")
 _MOST = 0.8  # parte da amostra que precisa ter a forma do dado pessoal
 _DAY = r"\d{4}/\d{2}/\d{4}\.\d{2}\.\d{2}"
 _DATED = re.compile(rf"^(?P<prefix>.+?)/(?P<day>{_DAY})/(?P<file>[^/]+)$")
@@ -45,6 +50,10 @@ _TABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*\Z")
 _VARIABLE = re.compile(r"\d+")
 _PHONE = re.compile(r"(?:\+?55\s?)?\(?[1-9]\d\)?\s?9\d{4}[-\s]?\d{4}\Z")
 _KINDS = {"inteiro": "int", "real": "float", "booleano": "bool", "data": "date", "data e hora": "datetime", "texto": "str"}
+
+
+class NotDescribed(Exception):
+    """O arquivo abre, mas não dá para descrever as colunas; a mensagem vai para a tela, sem nenhum valor."""
 
 
 @dataclass
@@ -60,6 +69,7 @@ class Found:
     tier: Optional[str] = None
     columns: List[DraftColumn] = field(default_factory=list)
     skipped_columns: List[str] = field(default_factory=list)  # nome que o contrato não aceita (já sem dado pessoal)
+    nested_columns: List[str] = field(default_factory=list)  # campo de JSON com objeto ou lista dentro
     primary_key: Tuple[str, ...] = ()
     settings: Dict[str, Any] = field(default_factory=dict, repr=False)  # o que o EntityGenerator recebe
     sampled: bool = False  # os valores foram conferidos, e não só os nomes
@@ -73,7 +83,7 @@ class Found:
             "where": self.where, "status": self.status, "kind": self.kind, "files": self.files, "reason": self.reason or None,
             "entity": self.entity, "tier": self.tier, "primary_key": list(self.primary_key),
             "columns": [{"name": c.name, "type": c.dtype, "personal": c.personal, "note": c.note or None} for c in self.columns],
-            "skipped_columns": self.skipped_columns, "values_sampled": self.sampled,
+            "skipped_columns": self.skipped_columns, "nested_columns": self.nested_columns, "values_sampled": self.sampled,
         }
 
 
@@ -145,6 +155,45 @@ def infer_text(values: pl.Series) -> Tuple[str, Optional[str]]:
         if second > 12 >= first:
             return "date", "%m/%d/%Y"
     return "str", None
+
+
+def csv_format(head: bytes) -> Tuple[str, str, str]:
+    """``(texto, separador, encoding)`` do começo de um CSV. O separador é o que mais divide o cabeçalho."""
+    for encoding in ("utf-8", "cp1252"):
+        try:
+            text = head.decode(encoding).removeprefix("\ufeff")
+        except UnicodeDecodeError:
+            continue
+        header = text.split("\n", 1)[0].rstrip("\r")
+        return text, max(_SEPARATORS, key=lambda sep: len(next(csv.reader([header], delimiter=sep), []))), encoding
+    raise NotDescribed("o texto não está em UTF-8 nem em cp1252 (Windows)")
+
+
+def json_columns(data: Any, rows: int) -> Tuple[Dict[str, str], pl.DataFrame, List[str]]:
+    """Os campos dos registros de um JSON, com o tipo de cada um, a amostra e os campos com objeto ou lista dentro."""
+    records = [r for r in (data if isinstance(data, list) else [data])[:rows] if isinstance(r, dict)]
+    values: Dict[str, List[Any]] = {}
+    for record in records:
+        for name, value in record.items():
+            values.setdefault(name, []).append(value)
+    nested = [name for name, found in values.items() if any(isinstance(v, (dict, list)) for v in found)]
+    flat = {name: [v for v in found if v is not None] for name, found in values.items() if name not in nested}
+    if not flat:
+        raise NotDescribed("os registros não estão no primeiro nível do JSON, ou não há registro")
+    kinds: Dict[str, str] = {}
+    for name, found in flat.items():
+        types = {type(v) for v in found}
+        if types == {str}:
+            dtype, date_format = infer_text(pl.Series(found))
+            dated = {"date": "data", "datetime": "data e hora"}.get(dtype)
+            kinds[name] = dated if dated and date_format is None else "texto"
+        else:
+            kinds[name] = {frozenset({bool}): "booleano", frozenset({int}): "inteiro", frozenset({float}): "real",
+                           frozenset({int, float}): "real"}.get(frozenset(types), "texto")
+    size = max(len(found) for found in flat.values())
+    sample = pl.DataFrame({name: pl.Series([str(v) for v in found] + [None] * (size - len(found)), dtype=pl.String)
+                           for name, found in flat.items()})
+    return kinds, sample, nested
 
 
 def _typed(kind: str) -> Tuple[str, str]:
@@ -320,11 +369,16 @@ class Discovery:
     def _files(self, key: Tuple[str, ...], paths: List[str]) -> Found:
         layout, folder, extension = key[:3]
         found = Found(shown_path(folder) or "(raiz)", OUTSIDE, extension or "sem extensão", len(paths))
+        options: Dict[str, str] = {}
         if extension in READABLE:
             try:
-                kinds, sample = self._file_columns(paths[-1], extension)
+                kinds, sample, nested, options = self._file_columns(paths[-1], extension)
+                found.nested_columns = [_shown(name) for name in nested]
                 found.columns, found.skipped_columns = describe_columns(kinds, sample)
                 found.sampled = sample is not None
+            except NotDescribed as exc:
+                found.reason = str(exc)
+                return found
             except Exception as exc:  # arquivo corrompido: o conjunto entra no inventário mesmo assim
                 found.reason = f"o arquivo mais recente não abriu ({type(exc).__name__})"
                 return found
@@ -345,7 +399,7 @@ class Discovery:
                 found.reason = "vários nomes de arquivo por data na mesma pasta: só a raw lê o nome de origem"
                 return found
             found.status, found.tier = DRAFT, tier
-            found.settings = {"extension": extension, "save_by": save_by, "path_prefix": prefix, "filename": filename}
+            found.settings = {"extension": extension, "save_by": save_by, "path_prefix": prefix, "filename": filename, **options}
             self._keep_valid(found, prefix.rpartition("/")[2])
         return found
 
@@ -365,26 +419,38 @@ class Discovery:
                     return save_by, name
         return "file", None
 
-    def _file_columns(self, path: str, extension: str) -> Tuple[Dict[str, Optional[str]], Optional[pl.DataFrame]]:
+    def _file_columns(self, path: str, extension: str) -> Tuple[Dict[str, Optional[str]], Optional[pl.DataFrame],
+                                                                List[str], Dict[str, str]]:
+        """``(tipos, amostra, campos aninhados, opções do handler)`` de um arquivo."""
+        wanted = self.values and bool(self.rows)
         if extension == "csv":
             size = self.provider.stat(path, self.client).size
             head = self.provider.read_range(path, 0, min(size, _HEAD_BYTES), self.client)
             if size > len(head):
                 head = head[: head.rfind(b"\n") + 1]
-            frame = pl.read_csv(BytesIO(head), infer_schema=False, n_rows=self.rows or 1)
-            if len(frame.columns) == 1 and ";" in frame.columns[0]:
-                raise ValueError("separador ';'")
-            sample = frame if self.values and self.rows else None
-            return {name: None for name in frame.columns}, sample
+            text, separator, encoding = csv_format(head)
+            frame = pl.read_csv(BytesIO(text.encode("utf-8")), separator=separator, infer_schema=False, n_rows=self.rows or 1)
+            options = {k: v for k, v, usual in (("separator", separator, ","), ("encoding", encoding, "utf-8")) if v != usual}
+            return dict.fromkeys(frame.columns), frame if wanted else None, [], options
+        if extension in ("json", "xlsx"):
+            if self.provider.stat(path, self.client).size > _WHOLE_BYTES:
+                raise NotDescribed(f"arquivo com mais de {_WHOLE_BYTES // 1024 ** 2} MB: o discover não abre")
+            content = self.provider.get_data_buffer(path, self.client)
+            if extension == "json":
+                named, rows, nested = json_columns(json.loads(content.getvalue().decode("utf-8")), self.rows or 1)
+                return dict(named), rows if wanted else None, nested, {}
+            import pandas as pd
+
+            sheet = pd.read_excel(content, dtype=str, nrows=self.rows or 1)
+            sheet.columns = [str(c) for c in sheet.columns]
+            return dict.fromkeys(sheet.columns), to_polars(sheet) if wanted else None, [], {}
         import pyarrow.parquet as pq
 
         probe = self._generator("Sonda", "raw").probe(self.base)
         with pq.ParquetFile(open_metadata(probe, self.client, path)) as parquet:
             kinds: Dict[str, Optional[str]] = {f.name: _type_kind(f.type) for f in parquet.schema_arrow}
-            if not self.values or not self.rows:
-                return kinds, None
-            batch = next(parquet.iter_batches(self.rows), None)
-        return kinds, None if batch is None else pl.DataFrame(pl.from_arrow(batch))
+            batch = next(parquet.iter_batches(self.rows), None) if wanted else None
+        return kinds, None if batch is None else pl.DataFrame(pl.from_arrow(batch)), [], {}
 
     def _delta(self, folder: str, paths: Sequence[str]) -> Found:
         """Uma tabela Delta no lake: a lib a lê quando está em ``<camada>/<pasta>/<nome>``."""

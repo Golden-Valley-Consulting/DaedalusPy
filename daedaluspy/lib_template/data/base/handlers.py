@@ -45,9 +45,22 @@ CSV_NULLS = ["", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan
 
 
 class CSVHandler(FileExtensionHandler):
-    """CSV. As colunas do contrato são lidas como texto (CPF mantém o zero à esquerda) e a entidade converte cada uma."""
+    """
+    CSV. As colunas do contrato são lidas como texto (CPF mantém o zero à esquerda) e a entidade converte cada uma.
+
+    O padrão é vírgula e UTF-8. O que o Excel em português exporta é ``separator=";"`` e ``encoding="cp1252"``.
+    """
 
     tabular = True
+    ENCODINGS: ClassVar[Sequence[str]] = ("utf-8", "cp1252", "latin-1")
+
+    def __init__(self, separator: str = ",", encoding: str = "utf-8"):
+        if not isinstance(separator, str) or len(separator) != 1 or not separator.isascii() or separator in '"\r\n':
+            raise ValueError("CSV: separator é um caractere só, ex.: ',', ';', '|' ou '\\t'.")
+        if encoding not in self.ENCODINGS:
+            raise ValueError(f"CSV: encoding '{encoding}' não suportado. Opções: {', '.join(self.ENCODINGS)}.")
+        self.separator = separator
+        self.encoding = encoding
 
     @property
     def extension(self) -> str:
@@ -55,19 +68,27 @@ class CSVHandler(FileExtensionHandler):
 
     def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
         try:
-            header = pl.read_csv(buffer, n_rows=0, infer_schema=False).columns
+            if self.encoding != "utf-8":
+                buffer = BytesIO(buffer.getvalue().decode(self.encoding).encode("utf-8"))
+            header = pl.read_csv(buffer, separator=self.separator, n_rows=0, infer_schema=False).columns
             buffer.seek(0)
             texts = {name: pl.String for name in header if (dtypes or {}).get(name) is not None}
-            return pl.read_csv(buffer, schema_overrides=texts, null_values=CSV_NULLS, infer_schema_length=None)
-        except pl.exceptions.PolarsError as exc:  # a mensagem do Polars pode repetir a linha do arquivo
+            return pl.read_csv(buffer, separator=self.separator, schema_overrides=texts, null_values=CSV_NULLS,
+                               infer_schema_length=None)
+        except (pl.exceptions.PolarsError, UnicodeDecodeError) as exc:  # a mensagem pode repetir a linha do arquivo
             verbose_log.debug("%s ao ler CSV: %s", type(exc).__name__, verbose_text(str(exc)))
             raise ValueError(
-                f"CSV inválido ({type(exc).__name__}): arquivo vazio, linha com campos a mais ou texto fora do UTF-8; o "
+                f"CSV inválido ({type(exc).__name__}): arquivo vazio, linha com campos a mais ou texto fora do "
+                f"{self.encoding.upper()}; confira o separator e o encoding do file_handler. O "
                 "conteúdo não é mostrado (rode com --verbose para ver o texto no terminal)."
             ) from None
 
     def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None:
-        to_polars(data).write_csv(buffer, datetime_format="%Y-%m-%d %H:%M:%S%.f")
+        text = to_polars(data).write_csv(separator=self.separator, datetime_format="%Y-%m-%d %H:%M:%S%.f")
+        try:
+            buffer.write(text.encode(self.encoding))
+        except UnicodeEncodeError:  # a mensagem do Python traz o texto
+            raise ValueError(f"CSV: há caractere que não existe em {self.encoding}. Use encoding=\"utf-8\".") from None
 
 
 def _json_value(value: Any) -> Any:

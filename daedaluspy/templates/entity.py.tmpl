@@ -17,7 +17,7 @@ ${columns}
         self.data_layer = DataLayerOptions.${tier_upper}
         self.path_prefix = "${path_prefix}"
         self.filename = ${filename}
-        self.file_handler = HandlerFactory.get_file_handler("${extension}")
+        self.file_handler = HandlerFactory.get_file_handler(${handler_args})
         self.storage_provider = ${provider}
         self.save_by = ${save_by}(${save_by_value})
 

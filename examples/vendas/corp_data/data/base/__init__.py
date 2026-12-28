@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/__init__.py v2.2.0 sha256:e3ffbd7843c453da
+# daedaluspy-template: data/base/__init__.py v2.3.0 sha256:e3ffbd7843c453da
 """
 Base das entidades da biblioteca, um arquivo por tema.
 

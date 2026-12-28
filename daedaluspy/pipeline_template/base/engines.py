@@ -393,7 +393,7 @@ class SparkEngine:
         if extension == "parquet":
             groups = [self._in_utc(frame) for frame in self._parquet(paths)]
         elif extension == "csv":
-            groups = self._csv(paths)
+            groups = self._csv(paths, entity.file_handler)
         else:
             raise EngineError(
                 f"O engine Spark lê {', '.join(SPARK_FORMATS)}; {entity.name} grava {extension}. "
@@ -430,11 +430,13 @@ class SparkEngine:
             frame = frame.withColumn(name, F.to_utc_timestamp(f"`{name}`", zone))
         return frame
 
-    def _csv(self, paths: Sequence[str]) -> List[Any]:
+    def _csv(self, paths: Sequence[str], handler: Any) -> List[Any]:
         """Um DataFrame por cabeçalho diferente: no Spark, o cabeçalho de um arquivo valeria para todos."""
         from pyspark.sql import types as T  # noqa: N812
 
-        options = {"header": True, "inferSchema": False, "quote": '"', "escape": '"', "encoding": "UTF-8"}
+        # o Spark 4 não aceita cp1252: lê como latin-1, byte a byte, e o ReadBatches acerta os caracteres em cada nó
+        options = {"header": True, "inferSchema": False, "quote": '"', "escape": '"', "sep": handler.separator,
+                   "encoding": "UTF-8" if handler.encoding == "utf-8" else "ISO-8859-1"}
 
         def header(path: str) -> Any:
             # AUD-55: o multiLine infere o cabeçalho pelo binaryFiles, que lê o caminho já resolvido de novo como glob
@@ -533,7 +535,8 @@ class SparkEngine:
         broken = sum(part["broken"] for part in parts)
         if broken:
             raise EngineError(
-                f"{entity.name}: {broken} linha(s) do CSV com campos a mais que o cabeçalho ou texto fora do UTF-8; o "
+                f"{entity.name}: {broken} linha(s) do CSV com campos a mais que o cabeçalho ou texto fora do "
+                f"{getattr(entity.file_handler, 'encoding', 'utf-8').upper()}; o "
                 "conteúdo não é mostrado."
             )
         total = sum(part["rows"] for part in parts)

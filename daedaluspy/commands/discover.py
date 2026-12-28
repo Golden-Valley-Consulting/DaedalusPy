@@ -9,6 +9,7 @@ from daedaluspy.commands.common import load_project
 from daedaluspy.commands.create import _relative, add_write_flags
 from daedaluspy.generators.entity import PROVIDERS, TABLE_STORES, TIERS
 from daedaluspy.generators.plan import plan_files, plan_payload
+from daedaluspy.generators.render import require_current_base
 from daedaluspy.governance.artifacts import artifacts_dir, header, write_json
 from daedaluspy.governance.discover import DECLARED, DRAFT, OUTSIDE, Discovery, Found
 from daedaluspy.governance.project import lib_module
@@ -65,6 +66,7 @@ class DiscoverCommand(Command):
         project = load_project(args, libs_required=True)
         manifest = project.manifest
         lib = self._lib(manifest, arg(args, "lib"))
+        require_current_base(lib.path, self.name)
         folder = lib.path.parent
         with importable(folder):
             base = lib_module(manifest, lib.name, "data.base")
@@ -133,6 +135,10 @@ class DiscoverCommand(Command):
                 lines.append(f"            dado pessoal? {', '.join(item.personal)}")
             if item.skipped_columns:
                 lines.append(f"            fora do rascunho, nome que o contrato não aceita: {', '.join(item.skipped_columns)}")
+            if item.nested_columns:
+                lines.append(f"            fora do rascunho, objeto ou lista dentro do JSON: {', '.join(item.nested_columns)}")
+            if item.kind == "json" and item.personal:
+                lines.append("            JSON com dado pessoal: a lib recusa a leitura, porque só mascara tabela. Traga o dado em CSV ou Parquet")
             if item.reason:
                 lines.append(f"            {item.reason}")
         for item in by_status[OUTSIDE]:
