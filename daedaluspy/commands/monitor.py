@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import sys
+from datetime import datetime
 from importlib import resources
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -33,6 +34,7 @@ from daedaluspy.commands.docs import DEFAULT_HOST, DocsRequestHandler, is_loopba
 from daedaluspy.governance.artifacts import safe_text, write_atomic
 from daedaluspy.governance.collect import INTERVALS, Collector, Progress, measure
 from daedaluspy.governance.environments import (
+    ENVIRONMENT_FILE,
     Place,
     environment_name,
     fetch,
@@ -41,6 +43,7 @@ from daedaluspy.governance.environments import (
     publish,
 )
 from daedaluspy.governance.monitor import CRITICAL, Monitor
+from daedaluspy.governance.runs import gather_runs, read_until
 from daedaluspy.governance.source import (
     SOURCE_FILE,
     Source,
@@ -51,6 +54,7 @@ from daedaluspy.governance.source import (
 )
 from daedaluspy.lib_template.tools.text import plural
 from daedaluspy.project.connections import LOCAL_ROOT_ENV
+from daedaluspy.project.project import Project
 
 DEFAULT_PORT = 8090
 TOKEN_HEADER = "X-Daedaluspy-Token"  # noqa: S105 - o nome do cabeçalho, não o valor
@@ -216,6 +220,12 @@ def _copies(cache: Path, environment: str) -> Dict[str, Path]:
     return found or {environment: cache / environment}
 
 
+def _runs(monitor: Monitor, progress: Progress, since: Optional[datetime] = None) -> List[str]:
+    """Traz as execuções que os pipelines gravaram no lake. O que não deu para ler sai como as outras medições."""
+    progress("Execuções gravadas no lake", 1, 1)
+    return gather_runs(Project.load(monitor.root), since)[1]
+
+
 def verdict(snapshot: Dict[str, Any]) -> List[str]:
     """O que pede ação, em texto, para o terminal e o log de uma rotina."""
     summary = snapshot["summary"]
@@ -249,7 +259,7 @@ class MonitorCommand(Command):
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--output", help="Grava a página nesta pasta e sai, sem servidor")
         mode.add_argument("--check", action="store_true", help="Só mostra o que pede ação e sai com 3 se há problema crítico")
-        mode.add_argument("--collect", action="store_true", help="Mede agora (freshness, test, audit cloud e retention sem --apply) e sai")
+        mode.add_argument("--collect", action="store_true", help="Lê as execuções gravadas no lake, mede agora (freshness, test, audit cloud e retention sem --apply) e sai")
         parser.add_argument("--publish", metavar="LUGAR", nargs="?", const="", help="Envia os resultados daqui para o lugar cadastrado, uma pasta ou <nuvem>:<container>/<pasta>, e sai")
         parser.add_argument("--from", dest="source", metavar="LUGAR", help="Mostra os ambientes publicados neste lugar, em vez do cadastrado em monitor_source.json")
         parser.add_argument("--env", help="Nome deste ambiente (padrão: DAEDALUS_ENV, ou local)")
@@ -318,7 +328,7 @@ class MonitorCommand(Command):
     def _collector(self, monitor: Monitor, place: Optional[Place], cache: Optional[Path], minutes: int) -> Collector:
         """O que o botão faz: buscar o que os ambientes publicaram, ou medir aqui."""
         def gauge(everything: bool, progress: Progress) -> List[str]:
-            return measure(monitor.root, monitor.snapshot()[1]["entities"], progress, everything)
+            return _runs(monitor, progress) + measure(monitor.root, monitor.snapshot()[1]["entities"], progress, everything)
 
         if place is None or cache is None:
             return Collector(gauge, "medir", minutes)
@@ -333,7 +343,8 @@ class MonitorCommand(Command):
             def tell(title: str, number: int, total: int) -> None:
                 sys.stderr.write(f"monitor: {title} ({number} de {total})\n")
 
-            failures = measure(monitor.root, monitor.snapshot()[1]["entities"], tell)
+            failures = _runs(monitor, tell, None if place is None else read_until(place.document(f"{name}/{ENVIRONMENT_FILE}")))
+            failures += measure(monitor.root, monitor.snapshot()[1]["entities"], tell)
         sent = publish(monitor.root, place, name) if place is not None else {}
         lines = [f"não mediu: {text}" for text in failures]
         if gauge and not failures:

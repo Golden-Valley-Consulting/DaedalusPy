@@ -293,8 +293,8 @@ O ambiente, o domínio, a nuvem e o período, no alto, valem para a tela inteira
 
 ### Como os dados chegam
 
-1. **Medir.** Cada ambiente mede a si mesmo, com a própria identidade: atualização, qualidade da partição nova, nuvem contra o
-   código e prazos de guarda.
+1. **Medir.** Cada ambiente mede a si mesmo, com a própria identidade: as execuções gravadas no lake, a atualização, a qualidade
+   da partição nova, a nuvem contra o código e os prazos de guarda.
 2. **Publicar.** Só os resultados vão para um lugar comum. Nenhuma linha do lake nem exemplo de valor é enviado.
 3. **Mostrar.** O monitor busca os ambientes nesse lugar. Ele precisa de leitura só ali, e não em cada lake.
 
@@ -322,11 +322,13 @@ mesmo. Também dá para escrever o arquivo à mão:
 `folder` e `every` são opcionais. `every` é o intervalo da busca, em minutos. Quem entra na nuvem é a identidade de quem roda: a
 gerenciada, no job; a do seu login (`az login`, por exemplo), no seu computador.
 
-No agendador de cada ambiente, depois dos pipelines e na mesma máquina que os rodou:
+No agendador de cada ambiente, depois dos pipelines:
 
 ```bash
 daedaluspy monitor --collect --publish --env prod
 ```
+
+Não precisa ser a máquina que rodou os pipelines: veja a seção seguinte.
 
 Na máquina da TI:
 
@@ -345,6 +347,43 @@ eles buscam o que foi publicado. Sem ele, medem o ambiente deste computador.
 
 > Medir lê o lake: numa nuvem paga, isso gera leitura cobrada. A qualidade só é relida quando há partição nova ou regravada. No
 > automático, a auditoria da nuvem e a guarda são medidas uma vez por dia.
+
+### Lib, pipelines e monitor em repositórios separados
+
+É o caso comum em Databricks, Synapse e funções serverless. O pipeline roda só com o wheel da lib, sem o DaedalusPy, e o disco
+some no fim. O que liga os três é o lake:
+
+| Repositório | O que tem | Depende de |
+| --- | --- | --- |
+| Lib corporativa | Entidades, contratos, donos e máscaras | Nada do DaedalusPy |
+| Pipelines, um por time | Os steps e o job | O wheel da lib |
+| Governança | `monitor_source.json` e a cópia dos outros dois | O DaedalusPy |
+
+**No job do pipeline**, passe um logger que grava no lake, na pasta `logs/<nome do pipeline>`:
+
+```python
+logger = Logger([StorageDestination(VendaCliente.sample().storage_provider, lake, prefix="logs/vendas_venda_cliente_clear")])
+main(data, lake=lake, mask_key=mask_key, logger=logger)
+```
+
+Cada execução fica registrada ali, também quando falha.
+
+**No job de governança**, coloque o código da lib e dos pipelines lado a lado e rode o comando da raiz:
+
+```text
+governanca/
+  monitor_source.json
+  repo-lib/corp_data/
+  repo-vendas/vendas_venda_cliente_clear/
+  repo-fiscal/fiscal_item_nota_fiscal_clear/
+```
+
+- O `--collect` lê `logs/<pipeline>/` no lake do alvo e das fontes. Na primeira vez, busca os últimos 90 dias; depois, só o que é
+  novo. São no máximo 90 execuções por pipeline a cada leitura.
+- O job pode ser descartável: a data da última leitura vai junto com a publicação.
+- Só a lib instalada não basta para o monitor. Ele precisa do código dela, para apontar o arquivo e a linha.
+- Pipeline que grava só em banco ou catálogo tem o registro lido no lake das fontes. Se nenhuma fonte é arquivo, a execução não
+  aparece.
 
 ### Metas e cores
 

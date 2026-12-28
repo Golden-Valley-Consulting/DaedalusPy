@@ -11,7 +11,8 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
   cores vêm da meta de cada indicador, por área do DAMA-DMBOK. Mostra os ambientes e as nuvens lado a lado: cada ambiente mede e publica com
   `--collect --publish`, e a página busca pelo botão ou sozinha. O lugar é cadastrado na tela Fonte (`monitor_source.json`), em Azure,
   Fabric, AWS, Google Cloud, Databricks ou Snowflake. Uma falha fica à vista até a mesma data ser refeita. `--output` grava a
-  página, e `--check` sai com 3 se há problema crítico.
+  página, e `--check` sai com 3 se há problema crítico. O `--collect` lê no lake as execuções que o `Logger` da lib gravou: a lib, os
+  pipelines e o monitor podem ficar em repositórios separados, e o pipeline pode rodar em serverless, sem o DaedalusPy.
 - **`daedaluspy privacy erase`**: elimina um titular a pedido dele, em arquivo e tabela, com plano, protocolo e conferência no
   fim. Respeita `legal_hold` e `--keep`.
 - **`daedaluspy privacy incident`**: registro de incidente com os dados afetados tirados do código e os prazos da LGPD e da GDPR.

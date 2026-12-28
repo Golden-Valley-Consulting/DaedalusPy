@@ -265,7 +265,10 @@ def publish(root: Path, place: Place, environment: str) -> Dict[str, int]:
     for target, path in sorted(runs.items()):
         if f"{environment}/{target}" not in known:
             send(target, read_json(path), "execuções")
-    send(ENVIRONMENT_FILE, {"name": environment, "published_at": now_utc(), "git_commit": git_commit(root), "daedaluspy_version": __version__})
+    before = place.document(f"{environment}/{ENVIRONMENT_FILE}") or {}
+    until = (read_json(artifacts_dir(root) / "runs.json") or {}).get("read_until") or before.get("runs_read_until")
+    send(ENVIRONMENT_FILE, {"name": environment, "published_at": now_utc(), "git_commit": git_commit(root), "daedaluspy_version": __version__,
+                            "runs_read_until": until})
     return sent
 
 
