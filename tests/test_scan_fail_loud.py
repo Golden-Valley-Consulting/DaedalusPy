@@ -241,3 +241,12 @@ def test_service_may_parse_a_response_in_memory_but_not_read_a_path():
     assert scan.parse_reads(em_memoria)  # em step, o dado vem pela fonte
     for code in ('pl.read_csv("raw/notas.csv")', "pl.read_parquet(caminho)", 'spark.read.parquet("raw/notas")'):
         assert scan.parse_reads(code, service=True), code
+
+
+@pytest.mark.parametrize("above", ["normal", "tests", "governance"])
+def test_folder_above_the_project_does_not_turn_the_scan_off(tmp_path, above):
+    root = tmp_path / above / "projeto"
+    root.mkdir(parents=True)
+    (root / "ler.py").write_text('import pandas as pd\nx = pd.read_parquet("clear/x.parquet")\nm = "joao.silva@gmail.com"\n')
+    assert [h.file for h in scan.lake_bypass(root, [root], [])] == ["ler.py"]
+    assert [h.kind for h in scan.personal_data(root, [])] == ["e-mail"]

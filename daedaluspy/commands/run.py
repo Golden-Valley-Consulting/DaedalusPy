@@ -65,6 +65,8 @@ def _not_done(result: NodeResult) -> Optional[str]:
     if result.phase != "run":
         return None
     files = (result.run or {}).get("files") or []
+    if any(f.get("output_path") for f in files if f.get("status") != "success"):
+        return "A saída nova foi gravada, mas a antiga do mesmo arquivo continua no lake: rode de novo para apagá-la."
     written = [f for f in files if f.get("status") == "success"]
     if written:
         return (f"Os {len(written)} arquivo(s) que passaram foram gravados e estão no controle; "

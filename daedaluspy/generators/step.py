@@ -59,6 +59,12 @@ class PipelineSpec:
     target_class: Optional[str]
     sources: Dict[str, SourceSpec] = field(default_factory=dict)  # atributo do config → a fonte
     imports: Dict[str, str] = field(default_factory=dict)  # classe → módulo
+    originals: Dict[str, str] = field(default_factory=dict)  # apelido do import → nome da classe na lib
+
+    def import_line(self, cls: str) -> str:
+        """O import da classe como o config o faz, com o apelido quando há."""
+        original = self.originals.get(cls, cls)
+        return f"from {self.imports[cls]} import {original}" + (f" as {cls}" if original != cls else "")
 
 
 def _call_name(node: ast.AST) -> Optional[str]:
@@ -111,6 +117,7 @@ def read_config(config_file: Path) -> PipelineSpec:
         if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             for alias in node.names:
                 spec.imports[alias.asname or alias.name] = node.module
+                spec.originals[alias.asname or alias.name] = alias.name
             if spec.lib is None and node.module.endswith((".governance.masks", ".tools.logger")):
                 spec.lib = node.module.split(".", 1)[0]  # o config importa MaskKey e Logger da lib
         if not isinstance(node, ast.Assign) or len(node.targets) != 1 or not isinstance(node.value, ast.Call):
@@ -150,8 +157,8 @@ class StepGenerator:
         self.spec = read_config(self.pipeline_dir / "config.py")
         self.reads = self._reads(reads)
         self.description = description or f"{self.step}: faça uma coisa só e devolva o alvo atualizado."
-        if any(ch in self.description for ch in ('"""', "\\", "\n")):
-            raise usage("--description: use uma linha, sem aspas triplas nem barra invertida.", "--description",
+        if any(ch in self.description for ch in ('"""', "\\", "\n")) or self.description.endswith('"'):
+            raise usage("--description: use uma linha, sem aspas triplas, sem barra invertida e sem aspas no fim.", "--description",
                         '--description "Remove pedidos cancelados"', "TEXT_INVALID")
         self.add_to_flow = add_to_flow
         self.force = force
@@ -225,7 +232,7 @@ class StepGenerator:
         target = self.spec.target_class
         if not lib or not target or target not in self.spec.imports:
             raise DaedalusError("config.py fora do formato gerado: não achei o import da lib nem o Target(...).")
-        imports = {f"from {self.spec.imports[target]} import {target}"}
+        imports = {self.spec.import_line(target)}
         pipeline_names = {"PipelineData", "Engine"} if self._pandas else {"PipelineData"}
         engine, fake = ("engine=Engine.PANDAS, ", 'engine="pandas", ') if self._pandas else ("", "")
         sources, adds = [], []
@@ -238,7 +245,7 @@ class StepGenerator:
             sources.append(f"    {name} = {built}")
             for cls in (source.entity, source.method.split(".", 1)[0] if source.method else None, source.model):
                 if cls and cls in self.spec.imports:
-                    imports.add(f"from {self.spec.imports[cls]} import {cls}")
+                    imports.add(self.spec.import_line(cls))
             if source.kind == "service":
                 imports.add("import pandas as pd" if self._pandas else "import polars as pl")
                 adds.append(f"        .add({name}, {self._frame}())  # fonte de serviço: monte aqui o dado de teste")

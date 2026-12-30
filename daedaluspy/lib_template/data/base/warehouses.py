@@ -390,7 +390,7 @@ class LoadArea:
     @contextmanager
     def file(self, data: Any) -> Iterator[str]:
         """Grava o Parquet e devolve o endereço dele; apaga no fim."""
-        path = f"{self.prefix.strip('/')}/{_temporary()}.parquet"
+        path = f"{self.prefix.strip('/')}/{_temporary()}.parquet".lstrip("/")
         try:
             self.storage.save_data_buffer(_parquet(data), path, self.client)
             yield self.storage.url(path, self.client)

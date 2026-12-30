@@ -7,7 +7,16 @@ import pytest
 
 from daedaluspy.governance.artifacts import run_results_dir
 from daedaluspy.governance.contract import to_yaml
-from daedaluspy.governance.quality import CONSISTENCY, VALIDITY, build_scores, dimension_of
+from daedaluspy.governance.quality import (
+    CONSISTENCY,
+    FAILED,
+    NOT_MEASURED,
+    VALIDITY,
+    EntityScore,
+    _apply,
+    build_scores,
+    dimension_of,
+)
 from tests.test_example_vendas import PIPELINE
 from tests.test_privacy_commands import DATE, _json, _ok, lake, lib, project, stdin  # noqa: F401 - fixtures
 
@@ -146,3 +155,10 @@ class TestContract:
 
 def test_pipeline_run_alone_is_enough_to_score_the_target(lake, cli_runner):  # noqa: F811
     assert PIPELINE and _quality(cli_runner, lake["root"])[1]["VendaCliente"]["score"] == 100.0
+
+
+@pytest.mark.parametrize("freshness, status", [("ok", NOT_MEASURED), ("warn", NOT_MEASURED), ("error", FAILED)])
+def test_freshness_alone_never_approves(freshness, status):
+    score = EntityScore(entity="VendaCliente", lib="corp", tier="clear", domain="vendas")
+    _apply(score, {}, freshness)
+    assert score.status == status and (score.score is None) == (status == NOT_MEASURED)

@@ -653,3 +653,56 @@ def test_connection_config_error_is_not_hidden_as_read_error(lake, tmp_path, mon
         flow().run(DIA)
     assert isinstance(caught.value.cause, ConfigError) and not isinstance(caught.value.cause, SourceReadError)
     assert "AZURE_APP_CLIENT_SECRET" in str(caught.value) and "daedaluspy doctor" in str(caught.value)
+
+
+def _one_changed_file(lake, value):
+    NotaFiscalCsv(datetime(2026, 12, 18)).write_data_by_file(
+        pl.DataFrame({"chave": ["a"], "valor": [value]}), RECIBOS["a"], lake, MASK)
+
+
+def _values(lake):
+    entity = _NotaClear(datetime(2026, 12, 18))
+    return sorted(float(v) for n in entity.list_files_by_date(lake) for v in entity.read_data_by_file(n, lake, MASK)["valor"])
+
+
+def test_old_output_that_cannot_be_deleted_is_not_forgotten(lake, tmp_path, monkeypatch):
+    """Presa por outro processo, a saída antiga ficaria no lake para sempre, com as linhas repetidas."""
+    _one_changed_file(lake, 1.0)
+    flow = _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_NotaClear, client=lake))
+    flow().run(DIA)
+    delete = AzureStorageProvider.delete
+
+    def locked(self, path, client):
+        raise PermissionError(32, "em uso")
+
+    monkeypatch.setattr(AzureStorageProvider, "delete", locked)
+    for value in (2.0, 3.0):  # duas vezes seguidas: as duas saídas ficam anotadas
+        _one_changed_file(lake, value)
+        with pytest.raises(PipelineFailed) as failed:
+            flow().run(DIA)
+        assert "linhas repetidas" in str(failed.value.run_result.files[0]["error"])
+    assert _values(lake) == [1.0, 2.0, 3.0]
+    monkeypatch.setattr(AzureStorageProvider, "delete", delete)
+    assert flow().run(DIA).ok and _values(lake) == [3.0]
+    assert flow().run(DIA).files == () and [r["leftover"] for r in _control(tmp_path)] == [None]
+
+
+def test_failed_file_fixed_at_the_source_runs_even_without_reprocessing(lake, tmp_path):
+    class _Falha(_Copia):
+        """Falha enquanto o valor for 1.0."""
+
+        def execute(self, data):
+            frame = data.read(self.notas)
+            if float(frame["valor"][0]) == 1.0:
+                raise ValueError("ruim")
+            return frame
+
+    flow = _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_NotaClear, client=lake), steps=(_Falha,),
+                 reprocess_changed_files=False)
+    _one_changed_file(lake, 1.0)
+    with pytest.raises(PipelineFailed):
+        flow().run(DIA)
+    _one_changed_file(lake, 2.0)
+    assert flow().run(DIA).files[0]["status"] == "success" and _values(lake) == [2.0]
+    _one_changed_file(lake, 3.0)  # já processado: aqui a opção vale
+    assert flow().run(DIA).files[0]["status"] == "skipped_changed" and _values(lake) == [2.0]

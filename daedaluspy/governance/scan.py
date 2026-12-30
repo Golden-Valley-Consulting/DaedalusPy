@@ -219,8 +219,9 @@ def _is_pipeline_base(path: Path) -> bool:
     return path.as_posix().endswith("/" + stamp.file) and stamp.digest == content_digest(body_of(text))
 
 
-def _is_test(path: Path) -> bool:
-    return "tests" in path.parts or path.name.startswith("test_") or path.name == "conftest.py"
+def _is_test(path: Path, root: Path) -> bool:
+    """Pela pasta dentro do projeto: uma pasta ``tests`` acima dele não desliga a varredura."""
+    return "tests" in path.relative_to(root).parts or path.name.startswith("test_") or path.name == "conftest.py"
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +340,7 @@ def lake_bypass(root: Path, code_dirs: Sequence[Path], lib_dirs: Sequence[Path])
                 for line, call in reads:
                     hits.append(Hit(rel, line, "leitura direta", f"célula {cell}: {call}"))
             continue
-        if not _is_code(path, roots, lib_dirs):
+        if not _is_code(path, root, roots, lib_dirs):
             continue
         try:
             reads = parse_reads(path.read_text(encoding=_encoding(path), errors="replace"), service=_is_service(path, lib_dirs))
@@ -354,7 +355,7 @@ def lake_bypass(root: Path, code_dirs: Sequence[Path], lib_dirs: Sequence[Path])
     # do que a listagem não leu, interessa ao PRIV-07 a pasta (pode ter código) e o código ou notebook
     code_skips = [
         h for h in skipped
-        if h.file.endswith(".ipynb") or (root / h.file).suffix == "" or _is_code(root / h.file, roots, lib_dirs)
+        if h.file.endswith(".ipynb") or (root / h.file).suffix == "" or _is_code(root / h.file, root, roots, lib_dirs)
     ]
     return hits + code_skips
 
@@ -365,9 +366,9 @@ def _is_service(path: Path, lib_dirs: Sequence[Path]) -> bool:
     return any(lib.resolve() / "service" in resolved.parents for lib in lib_dirs)
 
 
-def _is_code(path: Path, roots: Sequence[Path], lib_dirs: Sequence[Path]) -> bool:
+def _is_code(path: Path, root: Path, roots: Sequence[Path], lib_dirs: Sequence[Path]) -> bool:
     """Arquivo ``.py`` de pipeline ou lib que o PRIV-07 confere (sem testes e sem a base gerada, intacta)."""
-    if path.suffix != ".py" or _is_test(path) or _is_managed(path, lib_dirs) or _is_pipeline_base(path):
+    if path.suffix != ".py" or _is_test(path, root) or _is_managed(path, lib_dirs) or _is_pipeline_base(path):
         return False
     resolved = path.resolve()
     return any(folder == resolved or folder in resolved.parents for folder in roots)
@@ -442,7 +443,7 @@ def personal_data(root: Path, lib_dirs: Sequence[Path], identifiers: Sequence[Id
         if _is_managed(path, lib_dirs):
             continue
         rel = path.resolve().relative_to(root).as_posix()
-        in_governance = "governance" in path.parts or path.name in ("setup.py", "pyproject.toml", "setup.cfg")
+        in_governance = "governance" in path.relative_to(root).parts or path.name in ("setup.py", "pyproject.toml", "setup.cfg")
         suffix = path.suffix.lower()
         try:
             for number, line in enumerate(text_lines(path), start=1):

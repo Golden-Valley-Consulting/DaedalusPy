@@ -16,6 +16,11 @@ $ daedaluspy test --unit
 O `--dry-run` mostra o diff de cada arquivo sem gravar. Arquivo base editado à mão é recusado, e
 nada é gravado. Revise o diff e só então use `--force`, que descarta a sua edição.
 
+## Da 2.3 para a 2.4
+
+O seu código não muda. O `upgrade` troca a base da lib e a dos pipelines. Para usar o step em SQL, instale o extra `step-sql` da sua lib. Veja
+[Pipeline](pipeline_system.md).
+
 ## Da 2.2 para a 2.3
 
 O seu código não muda. O `upgrade` troca a base da lib e a dos pipelines. Depois dele:

@@ -93,8 +93,8 @@ class VendaClienteConfig(PipelineConfig):
 - O config é validado no `__init__`: nome fora de `<sistema>_<dado>_<camada>`, fonte sem
   entidade, alvo ausente ou modo inválido levantam `PipelineConfigError` na hora.
 
-- `engine` diz em que DataFrame os steps trabalham: `Engine.POLARS` (padrão), `Engine.PANDAS` ou `Engine.SPARK`.
-  Veja [Motores](clouds.md#motores-polars-pandas-e-spark).
+- `engine` diz em que DataFrame os steps trabalham: `Engine.POLARS` (padrão), `Engine.PANDAS`, `Engine.SPARK`
+  ou `Engine.SQL`, que roda dentro do Snowflake ou do Redshift. Veja [Motores](clouds.md#motores-polars-pandas-e-spark).
 
 Dado pessoal chega aos steps **já mascarado**: a leitura passa pela entidade, que aplica as
 máscaras do contrato com a chave que o config recebeu. Não existe opção de leitura em claro;

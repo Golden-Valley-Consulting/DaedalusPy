@@ -179,6 +179,12 @@ def lib_entities(lib_dir: Path) -> Dict[str, List[str]]:
     return found
 
 
+# atributos do PipelineConfig: uma fonte com um destes nomes seria trocada sem aviso
+RESERVED_SOURCE_NAMES = frozenset({
+    "target", "name", "tags", "logger", "engine", "mask_key", "lineage", "spark_session", "sources", "success_message", "error_message",
+})
+
+
 def parse_sources(raw: Iterable[str], target_tier: str) -> Dict[str, EntityRef]:
     """``["pedidos=PedidoVenda", "clientes=Cliente:raw"]`` → nome da fonte → entidade."""
     sources: Dict[str, EntityRef] = {}
@@ -192,6 +198,9 @@ def parse_sources(raw: Iterable[str], target_tier: str) -> Dict[str, EntityRef]:
                 raise usage(f"--sources: '{item}' inválido; use nome=Entidade[:camada].", f"--sources {item}",
                             "--sources pedidos=PedidoVenda:raw clientes=Cliente", "SOURCES_INVALID")
             name = validate_identifier(match["name"], "Nome da fonte")
+            if name in RESERVED_SOURCE_NAMES:
+                raise usage(f"--sources: '{name}' já é um atributo do config; dê outro nome à fonte.", f"--sources {item}",
+                            "--sources pedidos=PedidoVenda:raw clientes=Cliente", "SOURCES_INVALID")
             if name in sources:
                 raise usage(f"--sources: fonte '{name}' repetida.", f"--sources {item}",
                             "declare cada fonte uma vez", "SOURCE_DUPLICATE")

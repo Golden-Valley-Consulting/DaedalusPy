@@ -69,6 +69,9 @@ O pipeline guarda o que já processou em `_control/<pipeline>/arquivos.parquet`,
 de origem aparece ali só por uma chave HMAC do caminho, nunca pelo nome. Se o processo cair no meio
 de uma gravação, a próxima execução apaga a saída incompleta e processa o arquivo de novo.
 
+Se a saída antiga não puder ser apagada (arquivo aberto, falta de permissão), o run falha e avisa que o alvo está com linhas repetidas.
+O controle guarda o caminho dela, e a próxima execução tenta de novo.
+
 ## Mensagens de erro
 
 O step lê o arquivo de origem aberto, e o texto de uma exceção pode trazer um valor dele. Por isso

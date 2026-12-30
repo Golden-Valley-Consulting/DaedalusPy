@@ -1,4 +1,4 @@
-# daedaluspy-template: base/config.py v2.3.0 sha256:06f2b5a72709db0a
+# daedaluspy-template: base/config.py v2.3.0 sha256:5b487f93b3234506
 """
 O que o config.py do pipeline declara: ``PipelineConfig``, ``Engine``, ``Source``, ``Target``, ``Window`` e
 ``WriteMode``.
@@ -571,7 +571,7 @@ class Source(_EntityAtDate):
         window = self.window or Window.day()
         days = window.dates(date_reference)
         if window.kind == "latest":
-            days = [self._latest_day(sample, date_reference, client)]
+            days = self._latest_day(sample, date_reference, client)
         attempts = []
         for day in days:
             entity = self.entity_for(day)
@@ -611,7 +611,8 @@ class Source(_EntityAtDate):
         folder = _located(f"{sample.partition_prefix()}/", sample, client)
         return SourceNotFound(f"Fonte {self.label}: nenhum arquivo da janela em {folder}", entity=self.entity)
 
-    def _latest_day(self, sample: BaseEntity, date_reference: date, client: Any) -> date:
+    def _latest_day(self, sample: BaseEntity, date_reference: date, client: Any) -> List[date]:
+        """A última data com dado, numa lista. Vazia se não há nenhuma e a fonte é ``optional``."""
         prefix = sample.partition_prefix()
         found = []
         if sample.is_table:
@@ -622,12 +623,14 @@ class Source(_EntityAtDate):
                 day = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
                 if day <= date_reference:
                     found.append(day)
+        if not found and self.optional:
+            return []
         if not found:
             raise SourceNotFound(
                 f"Fonte {self.label}: nenhuma partição até {date_reference} em "
                 f"{_located(prefix, sample, client)}/", entity=self.entity
             )
-        return max(found)
+        return [max(found)]
 
     def _file_attempts(
         self, entity: BaseEntity, client: Any, mask_key: Optional[MaskKey], names: Optional[SourceNamer] = None

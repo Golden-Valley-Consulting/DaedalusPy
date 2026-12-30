@@ -84,8 +84,10 @@ class SqlEngine:
             parts = [layout.partition_value()]
         else:
             window = source.window or Window.day()
-            days = [source._latest_day(sample, date_reference, client)] if window.kind == "latest" else window.dates(date_reference)
+            days = source._latest_day(sample, date_reference, client) if window.kind == "latest" else window.dates(date_reference)
             parts = [source.entity_for(day).save_by.partition_value() for day in days]
+            if not parts:  # optional sem nenhuma data: sem parte nenhuma, a consulta leria a tabela inteira
+                return SqlRelation.nothing(sample, client, source.columns)
         handler, table = SqlRelation.handler_of(sample, client)
         if handler.columns(table) is None:
             if source.optional:

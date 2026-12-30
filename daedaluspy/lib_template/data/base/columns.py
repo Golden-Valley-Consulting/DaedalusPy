@@ -580,8 +580,7 @@ def _convert_columnar(values: pl.Series, column: Column) -> Optional[pl.Series]:
             return values.str.to_lowercase().replace_strict(_BOOLEANS, default=None, return_dtype=pl.Boolean)
         found = values.cast(target, strict=False)
         if dtype is int and found.null_count() > values.null_count():  # "3.0" é inteiro
-            numbers = values.cast(pl.Float64, strict=False)
-            found = found.zip_with(found.is_not_null() | (numbers % 1 != 0).fill_null(True), numbers.cast(pl.Int64, strict=False))
+            found = values.str.replace(r"^([+-]?\d+)\.0*$", "$1").cast(target, strict=False)  # sem passar por real, que arredonda
         return found
     if dtype is bool:
         return values if kind == pl.Boolean else None
@@ -634,6 +633,28 @@ def _moment(value: Any, date_format: Optional[str]) -> Any:
     return pd.to_datetime(found, errors="raise")
 
 
+def _whole(value: Any) -> Optional[int]:
+    """
+    O inteiro exato. Um a um, e nunca por número real: um texto vazio na coluna levaria todas as linhas para real, que
+    arredonda acima de 2^53 (o id de 17 dígitos mudaria sem erro).
+    """
+    if is_null(value) or (isinstance(value, str) and value.strip().lower() in ("", "nan")):
+        return None
+    if isinstance(value, int):
+        return int(value)
+    if not isinstance(value, (str, float, _PyDecimal)) or "_" in str(value):
+        raise ValueError("valor não é inteiro")
+    try:
+        number = _PyDecimal(value.strip() if isinstance(value, str) else value)
+    except InvalidOperation:
+        raise ValueError("valor não é número") from None
+    if number.is_nan():
+        return None
+    if not number.is_finite() or number.adjusted() > 18 or number != number.to_integral_value():
+        raise ValueError("valor não é inteiro")
+    return int(number)
+
+
 def _convert_values(values: List[Any], column: Column) -> List[Any]:
     """O caminho lento, valor a valor, com o que o Polars não converte: texto fora do padrão (" 1e3", "18-dez-2026")."""
     import pandas as pd
@@ -654,12 +675,7 @@ def _convert_values(values: List[Any], column: Column) -> List[Any]:
 
         return [to_bool(value) for value in values]
     if dtype is int:
-        numbers = pd.to_numeric(series, errors="raise")
-        if numbers.dtype.kind == "f":
-            fractional = numbers.notna() & (numbers % 1 != 0)
-            if fractional.any():
-                raise ValueError(f"valor {numbers[fractional].iloc[0]!r} não é inteiro")
-        return list(numbers.astype("Int64"))
+        return [_whole(value) for value in values]
     if dtype is float:
         return list(pd.to_numeric(series, errors="raise").astype("float64"))
     if dtype in (datetime, date):

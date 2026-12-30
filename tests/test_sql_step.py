@@ -324,6 +324,17 @@ class TestSameAsPython:
         flow(dw, target, step("SELECT COUNT(*) AS x FROM {vendas} v"), source=source, engine=engine).run(DIA)
         assert everything(target, dw) == [(0,)]
 
+    @pytest.mark.parametrize("engine", [Engine.POLARS, Engine.SQL])
+    def test_latest_without_a_day_yet(self, dw, engine):
+        """A tabela existe, mas só com data depois do run: a opcional entra vazia, nunca com a tabela inteira."""
+        Venda(OUTRO).write_data_by_date(rows([1, 2], ["a", "b"]), dw)
+        target = one(int)
+        conta = step("SELECT COUNT(*) AS x FROM {vendas} v")
+        flow(dw, target, conta, source=Source(Venda, client=dw, window=Window.latest(), optional=True), engine=engine).run(DIA)
+        assert everything(target, dw) == [(0,)]
+        with pytest.raises(PipelineFailed, match="nenhuma partição até"):
+            flow(dw, target, conta, source=Source(Venda, client=dw, window=Window.latest()), engine=engine).run(DIA)
+
     @pytest.mark.parametrize("sufix", ["norte", None])
     def test_other_layouts(self, dw, sufix):
         class Alvo(one(int)):

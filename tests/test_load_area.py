@@ -3,7 +3,6 @@ A carga por arquivo (``LoadArea``): os comandos de cada banco, o que vai no arqu
 
 Prova o que a lib envia; o ``COPY`` de verdade só o Redshift, o Synapse e o Fabric executam.
 """
-import inspect
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
@@ -12,10 +11,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from daedaluspy.lib_template.config.config import FabricWarehouseConfig, RedshiftConfig, SynapseConfig
+from daedaluspy.lib_template.config.config import FabricWarehouseConfig, RedshiftConfig, SynapseConfig, TSQLConfig
 from daedaluspy.lib_template.data.base import CatalogWarning, LoadArea, StorageError, StorageNotFound
 from daedaluspy.lib_template.data.base.tables import TableRef
 from daedaluspy.lib_template.data.base.warehouses import FabricWarehouseHandler, RedshiftHandler, SynapseHandler
+from tests.test_cloud_secrets import DictProvider
 
 DIA = date(2026, 12, 18)
 ROLE = "arn:aws:iam::123456789012:role/carga"
@@ -168,5 +168,24 @@ def test_attached_to_the_engine():
     engine = area.attach(sa.create_engine("sqlite://"))
     with engine.connect() as connection:
         assert LoadArea.of(connection.execution_options(isolation_level="AUTOCOMMIT")) is area
-    for config in (RedshiftConfig, SynapseConfig, FabricWarehouseConfig):
-        assert "load_area" in inspect.signature(config.from_env).parameters
+
+
+def test_from_env_attaches_the_area(monkeypatch):
+    """O ``load_area`` do ``from_env`` chega à conexão, nos três bancos."""
+    sa = pytest.importorskip("sqlalchemy")
+    pytest.importorskip("sqlalchemy_redshift")
+    monkeypatch.setattr(TSQLConfig, "_connect", lambda *a, **k: sa.create_engine("sqlite://"))
+    area = LoadArea(Lake(ADLS), client=None)
+    vault = DictProvider({"REDSHIFT_PASSWORD": "senha-rs"})
+    redshift = {"REDSHIFT_HOST": "h", "REDSHIFT_USER": "job"}
+    for config, environ, secrets in ((RedshiftConfig, redshift, vault), (SynapseConfig, {"SYNAPSE_HOST": "h"}, None),
+                                     (FabricWarehouseConfig, {"FABRIC_WAREHOUSE_HOST": "h"}, None)):
+        assert LoadArea.of(config.from_env(environ, "dw", secrets, load_area=area)) is area
+        assert LoadArea.of(config.from_env(environ, "dw", secrets)) is None
+
+
+def test_area_at_the_root_of_the_container():
+    lake = Lake(S3)
+    with LoadArea(lake, client=None, prefix="").file(rows()) as url:
+        assert url.startswith(f"{S3}/") and "//" not in url.split("://")[1]
+    assert lake.files == {}

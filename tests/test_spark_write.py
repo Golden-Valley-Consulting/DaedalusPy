@@ -345,3 +345,15 @@ def test_error_inside_a_rule_never_shows_the_value(lib, lake, motor):  # noqa: F
         else:
             SaldoComRegraQuebrada(DAY).write_data_by_date(_rows(1, 2), lake, MASK)
     assert "Canarina" not in str(error.value) and error.value.__cause__ is None
+
+
+def test_raw_keeps_the_column_the_contract_does_not_declare(lib, lake):  # noqa: F811
+    """O raw é o dado de origem: acrescentar pelo Spark não pode apagar a coluna que já estava lá."""
+    seen = {"observacao": ["veio da origem"], "quando": [datetime(2026, 12, 18, 23, 30)], "lista": [[1, 2]]}
+    _write(lib, lake, _rows(1, **seen), entity=SaldoRaw)
+    for number, mode in ((2, WriteMode.APPEND), (3, WriteMode.MERGE)):
+        _write(lib, lake, _rows(number, observacao=[f"linha {number}"]), entity=SaldoRaw, mode=mode)
+    files = [p for p in _files(lake) if p.endswith(".parquet")]
+    kept = pl.concat([pl.read_parquet(io.BytesIO(lake.read_bytes(p))) for p in files], how="diagonal_relaxed").sort("conta")
+    assert kept["observacao"].to_list() == ["veio da origem", "linha 2", "linha 3"]
+    assert kept["quando"][0] == datetime(2026, 12, 18, 23, 30) and kept["lista"][0].to_list() == [1, 2]
