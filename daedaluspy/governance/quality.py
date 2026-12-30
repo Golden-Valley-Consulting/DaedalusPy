@@ -111,7 +111,8 @@ def _apply(score: EntityScore, report: Dict[str, Any], freshness: Optional[str])
     score.rules = {name: len(values) for name, values in parts.items()}
     score.dimensions = {name: round(sum(values) / len(values), 1) if values else None for name, values in parts.items()}
     measured = [value for value in score.dimensions.values() if value is not None]
-    if measured:
+    # o frescor sozinho não aprova: sem nenhuma regra do contrato medida, a entidade está sem medição
+    if blocked or any(parts[name] for name in DIMENSIONS if name != TIMELINESS):
         score.score = round(sum(measured) / len(measured), 1)
         score.status = FAILED if blocked else PASSED
 

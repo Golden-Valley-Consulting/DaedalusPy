@@ -192,6 +192,7 @@ class BackfillCommand(Command):
         if failed_dates or not_run:
             ok = len(days) - len(failed_dates) - len(not_run)
             selection = " ".join(parts) if len(parts) == 1 and not arg(args, "select") else "--select " + " ".join(parts)
+            selection += f" --exclude {' '.join(arg(args, 'exclude'))}" if arg(args, "exclude") else ""
             retry = f"daedaluspy backfill {selection} --dates {','.join(failed_dates + not_run)}"
             if failed_dates:
                 lines.append(f"{len(failed_dates)} data(s) falharam: {', '.join(failed_dates)}")

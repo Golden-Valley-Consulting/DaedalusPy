@@ -437,3 +437,22 @@ def test_save_by_file_rejects_path_in_name():
 
 def test_datetime_layout_label():
     assert SaveByDatetime(date(2026, 1, 2)).folder() == "2026/01/2026.01.02"
+
+
+@pytest.mark.parametrize("values, expected", [
+    (["123456789012345678", ""], [123456789012345678, None]),
+    (["123456789012345678.0", " 7 ", "-3.00", "1e3"], [123456789012345678, 7, -3, 1000]),
+    (pl.Series([123456789012345678, "5", None], dtype=pl.Object), [123456789012345678, 5, None]),
+])
+def test_big_whole_number_is_never_rounded(values, expected):
+    from daedaluspy.lib_template.data.base.columns import _convert_series
+
+    assert _convert_series(pl.Series("id", values), Column("id", int)).to_list() == expected
+
+
+@pytest.mark.parametrize("wrong", ["1.5", "abc", "1e400", "1_000", "99999999999999999999", "inf"])
+def test_text_that_is_not_a_whole_number(wrong):
+    from daedaluspy.lib_template.data.base.columns import _convert_series
+
+    with pytest.raises((ValueError, OverflowError)):
+        _convert_series(pl.Series("id", [wrong, ""]), Column("id", int))

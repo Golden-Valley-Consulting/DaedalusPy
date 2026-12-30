@@ -321,7 +321,7 @@ class SparkEngine:
             window = source.window or Window.day()
             days = window.dates(date_reference)
             if window.kind == "latest":
-                days = [source._latest_day(sample, date_reference, client)]
+                days = source._latest_day(sample, date_reference, client)
             for day in days:
                 entity = source._entity_for(day)
                 if isinstance(layout, SaveByFile):

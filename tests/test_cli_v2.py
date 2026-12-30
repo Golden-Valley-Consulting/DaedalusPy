@@ -616,3 +616,24 @@ class TestRender:
         code = render("service/db_service.py.tmpl", **ServiceGenerator.template_values(ServiceNames("Pg")))
         assert 'sql.SQL("SELECT {} FROM {}")' in code
         compile(code, "pg_service.py", "exec")
+
+
+def test_step_with_the_same_class_in_two_tiers_and_quotes(temp_workspace, cli_runner):
+    """O teste gerado importa a fonte com o apelido do config, e a descrição não quebra o steps.py."""
+    import ast
+
+    for command in (["create-lib", "duo"],
+                    ["create-data", "Pedido", "--tier", "raw", "--cloud", "azure", "--columns", "id:int"],
+                    ["create-data", "Pedido", "--tier", "clear", "--cloud", "azure", "--columns", "id:int"],
+                    ["create-pipeline", "duo", "Pedido", "--tier", "clear", "--sources", "pedidos=Pedido:raw", "--output", "jobs"]):
+        assert cli_runner(command)["returncode"] == 0
+    step = ["create-step", "duo_pedido_clear", "Limpa", "--reads", "pedidos", "--description"]
+    refused = cli_runner([*step, 'Tira os "cancelados"'])
+    assert refused["returncode"] == 2 and "aspas no fim" in refused["stdout"] + refused["stderr"]
+    assert cli_runner([*step, 'Tira os "cancelados" do dia'])["returncode"] == 0
+    folder = temp_workspace / "jobs" / "duo_pedido_clear"
+    ast.parse((folder / "steps.py").read_text(encoding="utf-8"))
+    written = "".join(p.read_text(encoding="utf-8") for p in (folder / "tests").rglob("*limpa*.py"))
+    assert "from duo.data.raw.pedido import Pedido as PedidoRaw" in written
+    reserved = cli_runner(["create-pipeline", "duo", "Pedido", "--tier", "clear", "--sources", "target=Pedido:raw", "--output", "x"])
+    assert reserved["returncode"] == 2

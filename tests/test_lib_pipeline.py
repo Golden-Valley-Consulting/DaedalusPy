@@ -741,6 +741,8 @@ class TestSourcesAndModes:
         assert len(Source(PedidoVenda, window=Window.days(3), optional=True).read(DIA, lake, MASK)) == 4
         empty = Source(PedidoVenda, optional=True).read(date(2026, 1, 1), lake, MASK)
         assert empty.is_empty() and list(empty.columns) == PedidoVenda.column_names()
+        latest = Source(PedidoVenda, window=Window.latest(), optional=True).read(date(2020, 1, 1), lake, MASK)
+        assert latest.is_empty() and list(latest.columns) == PedidoVenda.column_names()
 
     def test_window_latest_and_columns(self, lake):
         Cliente(date_reference=datetime(2026, 12, 10)).write_data_by_date(Cliente.fake(rows=2, seed=1), lake, MASK)
