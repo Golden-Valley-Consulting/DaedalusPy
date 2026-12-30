@@ -38,6 +38,17 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 
 ### Corrigido
 - **Managed identity no SQL Server, no Synapse e no Fabric**: sem usuário, a conexão era recusada pelo driver ODBC. Agora conecta.
+- **Inteiro acima de 2^53** não é mais arredondado na conversão para o tipo do contrato.
+- **Raw pelo Spark** mantém a coluna que a origem mandou e o contrato não declara, como já fazia nos outros motores.
+- **Arquivo a arquivo**: a saída antiga que não pôde ser apagada fica anotada e é apagada no run seguinte, em vez de deixar o dado em dobro.
+  O arquivo que falhou e foi corrigido na origem volta a ser processado, mesmo com `reprocess_changed_files=False`.
+- **`optional` com `Window.latest()`**: a fonte ainda sem partição entra vazia, em vez de parar o run.
+- **`backfill --exclude`** vale também na execução, e não só no plano.
+- **`governance quality`**: uma entidade só com `freshness` medida não é mais aprovada.
+- **Política da empresa que não carrega** agora é erro no `check`. Antes, as regras dela ficavam de fora sem aviso.
+- **Projeto dentro de uma pasta `tests` ou `governance`**: o nome da pasta de cima não desliga mais a varredura de privacidade.
+- **`create-step`**: o teste gerado importa a fonte com o apelido do config, e a descrição que quebraria o `steps.py` é recusada.
+  O `create-pipeline` recusa fonte com nome de atributo do config, como `target`.
 - **README do pipeline com Fabric Warehouse**: mostra `FabricWarehouseConfig.from_env(..., database=...)`. O nome antigo, `warehouse=`,
   parava com `TypeError`.
 - **Segredos no Synapse com Spark 3.5**: a leitura do Key Vault com linked service falhava, porque o `notebookutils` novo não o

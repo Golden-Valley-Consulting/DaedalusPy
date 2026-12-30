@@ -1,4 +1,4 @@
-# daedaluspy-template: base/engines.py v2.3.0 sha256:bdb34207982e7b4b
+# daedaluspy-template: base/engines.py v2.3.0 sha256:d71fd2f8f0557b59
 """Motores de DataFrame: Polars (padrão), pandas e Spark (Synapse, Databricks, Fabric)."""
 
 from __future__ import annotations
@@ -322,7 +322,7 @@ class SparkEngine:
             window = source.window or Window.day()
             days = window.dates(date_reference)
             if window.kind == "latest":
-                days = [source._latest_day(sample, date_reference, client)]
+                days = source._latest_day(sample, date_reference, client)
             for day in days:
                 entity = source._entity_for(day)
                 if isinstance(layout, SaveByFile):

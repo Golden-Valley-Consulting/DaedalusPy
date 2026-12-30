@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/spark.py v2.3.0 sha256:5f2a5108d768f463
+# daedaluspy-template: data/base/spark.py v2.3.0 sha256:6c2caf63ce15ff4a
 """
 Gravação direta pelo Spark: cada nó confere, mascara e grava a sua parte (Parquet, Delta e Unity Catalog).
 
@@ -436,7 +436,8 @@ class SparkWriter:
             return frame
         paths = entity.part_paths(path, client) or [path]
         existing = self._session.read.parquet(*[spark_path(entity.storage_provider.spark_uri(p, client)) for p in paths])
-        existing = existing.select(*[f"`{c}`" for c in entity.column_names() if c in existing.columns])
+        if entity.data_layer is not DataLayerOptions.RAW:  # o raw guarda também o que o contrato não declara
+            existing = existing.select(*[f"`{c}`" for c in entity.column_names() if c in existing.columns])
         if mode == "merge":
             keys = [str(k) for k in entity.primary_key]
             current = self._texts(entity, existing, keys, keep=True, mask_key=mask_key)
@@ -464,12 +465,15 @@ class SparkWriter:
         """O alvo como vai para o disco, com as marcas da máscara no metadata das colunas."""
         import pyarrow as pa
         from pyspark.sql import types as T  # noqa: N812
-        from pyspark.sql.pandas.types import from_arrow_schema
+        from pyspark.sql.pandas.types import from_arrow_schema, to_arrow_schema
 
         personal = personal_columns(entity)
         hidden = masked if entity.data_layer is DataLayerOptions.RAW else set(personal)
         types = entity._arrow_types(hidden)
         schema = pa.schema([pa.field(c, types.get(c, pa.string())) for c in entity.column_names()])
+        extras = [f for f in frame.schema.fields if f.name not in schema.names]  # só no raw: nas outras camadas é erro antes daqui
+        for item in to_arrow_schema(T.StructType([T.StructField(f.name, self._without_zone(f.dataType)) for f in extras])):
+            schema = schema.append(item)
         kid = mask_key.key_id() if mask_key is not None else None
         fields = [
             T.StructField(f.name, f.dataType, True,
@@ -477,6 +481,19 @@ class SparkWriter:
             for f in from_arrow_schema(schema, prefer_timestamp_ntz=True).fields
         ]
         return frame.mapInArrow(WriteBatches(entity, mask_key, schema), T.StructType(fields))
+
+    @classmethod
+    def _without_zone(cls, kind: Any) -> Any:
+        """O tipo do Spark com data e hora sem fuso, como a lib grava."""
+        from pyspark.sql import types as T  # noqa: N812
+
+        if isinstance(kind, T.TimestampType):
+            return T.TimestampNTZType()
+        if isinstance(kind, T.ArrayType):
+            return T.ArrayType(cls._without_zone(kind.elementType), kind.containsNull)
+        if isinstance(kind, T.StructType):
+            return T.StructType([T.StructField(f.name, cls._without_zone(f.dataType), f.nullable) for f in kind.fields])
+        return kind
 
     def _save_parts(self, entity: BaseEntity, frame: Any, path: str, client: Any, mask_key: Any, masked: Set[str]) -> None:
         """Parquet: cada nó grava um arquivo numa pasta nova, que só passa a valer no fim."""

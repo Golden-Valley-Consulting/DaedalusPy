@@ -1,4 +1,4 @@
-# daedaluspy-template: base/each_file.py v2.3.0 sha256:39c98b12ebba7ed2
+# daedaluspy-template: base/each_file.py v2.3.0 sha256:5caf338f9d052bdb
 """Arquivo a arquivo (``Source.each_file``): uma saída por arquivo de origem e o controle em ``_control/``."""
 
 from __future__ import annotations
@@ -6,7 +6,7 @@ from __future__ import annotations
 import difflib
 import logging
 import time as _time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from io import BytesIO
 from typing import (
@@ -50,7 +50,7 @@ from corp_data.tools.text import plural
 from .cli import _describe_failure, _exit_code, _InputFile
 from .config import _ONE_MICROSECOND, Window, _as_datetime, raise_read_failure
 from .data import PipelineData
-from .errors import FilesFailed, UnknownFile
+from .errors import FilesFailed, PipelineError, UnknownFile
 from .step import StepResult, StepStatus
 
 if TYPE_CHECKING:
@@ -77,6 +77,7 @@ class FileRecord:
     error: Optional[str] = None
     output_path: Optional[str] = None
     invocation_id: str = ""
+    leftover: Tuple[str, ...] = ()  # saídas antigas deste arquivo que não puderam ser apagadas: o próximo run tenta de novo
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -90,6 +91,7 @@ class FileRecord:
             "rows": self.rows,
             "error": self.error,
             "invocation_id": self.invocation_id,
+            "leftover": "\n".join(self.leftover or ()) or None,
         }
 
 
@@ -112,6 +114,7 @@ class FileLedger:
         "rows",
         "error",
         "invocation_id",
+        "leftover",
     )
     MAX_ERROR = 500
 
@@ -166,6 +169,7 @@ class FileLedger:
             error=None if values["error"] is None else str(values["error"]),
             output_path=None if values["output_path"] is None else str(values["output_path"]),
             invocation_id=str(values["invocation_id"] or ""),
+            leftover=tuple(str(values["leftover"]).split("\n")) if values["leftover"] else (),
         )
 
     @staticmethod
@@ -228,7 +232,7 @@ class FileLedger:
             self._dropped = [r for r in self._dropped if r is not old]
         for record in records:
             if record.error and len(record.error) > self.MAX_ERROR:
-                record = FileRecord(**{**record.to_dict(), "error": record.error[: self.MAX_ERROR] + "..."})
+                record = replace(record, error=record.error[: self.MAX_ERROR] + "...")
             current[record.source_key] = record
         rows = [current[k].to_dict() for k in sorted(current)]
         types = {name: pl.Int64 if name == "rows" else pl.String for name in self.COLUMNS}
@@ -366,7 +370,7 @@ class EachFileRun:
         def replaces(item: _InputFile, etag: str) -> Optional[FileRecord]:
             previous = ledger.get(item.key)
             if previous is not None:
-                return previous if previous.output_path else None
+                return previous if previous.output_path or previous.leftover else None
             return ledger.predecessor(item.day.isoformat(), etag, current)
 
         if only is not None:
@@ -388,7 +392,8 @@ class EachFileRun:
             if previous is None:
                 change, process = "novo", True
             elif previous.etag != etag:
-                change, process = "alterado", bool(self.flow.reprocess_changed_files)
+                # o que falhou ou não foi confirmado ainda não foi processado: roda mesmo sem reprocess_changed_files
+                change, process = "alterado", bool(self.flow.reprocess_changed_files) or previous.status != "success"
             elif previous.status != "success":
                 change, process = "nova tentativa", True
             else:
@@ -404,25 +409,36 @@ class EachFileRun:
             )
         return plan
 
-    def _remove_replaced_output(self, item: "_InputFile", replaced: Optional[FileRecord]) -> Optional[str]:
-        """Apaga a saída antiga do mesmo arquivo de origem depois que a nova foi gravada (AUD-39)."""
+    def _remove_replaced_output(
+        self, item: "_InputFile", replaced: Optional[FileRecord], leftover: Sequence[str] = ()
+    ) -> Tuple[Optional[str], List[str]]:
+        """
+        Apaga a saída antiga do mesmo arquivo de origem depois que a nova foi gravada (AUD-39), e as de ``leftover``.
+        Devolve a que saiu, para mostrar, e os caminhos que não deu para apagar.
+        """
         target = self.flow.config.target
         entity = target.entity_for(item.day)
         client = self.flow._client(target)
         old = replaced.output_path if replaced is not None else None
-        if old is None and isinstance(entity.save_by, SaveByFile):
+        if isinstance(entity.save_by, SaveByFile):
             legacy = entity.path_by_file(f"{split_extension(item.name)[0]}.{entity.file_handler.extension}")
             if not entity.is_output_name(legacy.rsplit("/", 1)[-1]) and entity.storage_provider.exists(legacy, client):
-                old = legacy
-        if not old or old == self.flow._saved_path:
-            return None
-        try:
-            entity.storage_provider.delete(old, client)
-        except StorageNotFound:
-            return None
-        shown = shown_entity_path(entity, old)
-        logger.info("saída antiga do mesmo arquivo de origem apagada: %s", shown)
-        return shown
+                leftover = [*leftover, legacy]
+        shown, kept = None, []
+        for path in dict.fromkeys([*([old] if old else []), *leftover]):
+            if path == self.flow._saved_path:
+                continue
+            try:
+                entity.storage_provider.delete(path, client)
+            except StorageNotFound:
+                continue
+            except Exception as exc:  # aberta por outro processo, sem permissão: o controle guarda, e o próximo run tenta
+                logger.warning("saída antiga não apagada (%s): %s", type(exc).__name__, shown_entity_path(entity, path))
+                kept.append(path)
+                continue
+            shown = shown_entity_path(entity, path)
+            logger.info("saída antiga do mesmo arquivo de origem apagada: %s", shown)
+        return shown, kept
 
     def run(self, source_name: str, only: Optional[str] = None) -> None:
         source = self.flow.config.sources[source_name]
@@ -492,20 +508,32 @@ class EachFileRun:
             "change": entry["change"],
             "date_reference": item.day.isoformat(),
         }
-        if previous is not None and previous.status == FILE_PENDING:
-            removed_pending = self._remove_uncommitted_output(item, previous)
-            if removed_pending:
-                record["removed_uncommitted"] = removed_pending
+        leftover = list(previous.leftover) if previous is not None else []
+        saved = False
         try:
+            if previous is not None and previous.status == FILE_PENDING:
+                removed_pending = self._remove_uncommitted_output(item, previous, leftover)
+                if removed_pending:
+                    record["removed_uncommitted"] = removed_pending
             self.collect(source_name, item, output_name, shared=shared)
             for step in self.flow.steps:
                 self.flow.process(step)
-            self._write_ahead(ledger, item, entry, previous, output_name, record["written_at"])
+            self._write_ahead(ledger, item, entry, previous, output_name, record["written_at"], leftover)
             self.flow.save(file_name=output_name, date_reference=item.day)
+            saved = True
             record.update(status="success", rows=self.flow._rows_written, output_path=self.flow._saved_path)
-            removed = self._remove_replaced_output(item, entry.get("replaces"))
+            removed, leftover = self._remove_replaced_output(item, entry.get("replaces"), leftover)
             if removed:
                 record["replaced_output"] = removed
+            stuck = len(leftover)
+            # a saída da versão 2.0 tem o nome de origem, que não vai para o controle: ela é achada de novo por ele
+            leftover = [p for p in leftover if self._naming_entity(item).is_output_name(p.rsplit("/", 1)[-1])]
+            if stuck:
+                raise PipelineError(
+                    f"a saída nova foi gravada, mas {plural(stuck, 'saída antiga')} do mesmo arquivo não pôde ser apagada: "
+                    "o alvo está com linhas repetidas. Como corrigir: feche quem está com o arquivo aberto, ou dê a permissão de "
+                    "apagar, e rode de novo; o pipeline tenta outra vez."
+                )
         except Exception as exc:
             record.update(
                 status="failed",
@@ -532,8 +560,9 @@ class EachFileRun:
                 error=record.get("error"),
                 output_path=output_path,
                 invocation_id=self.flow.invocation_id,
+                leftover=tuple(leftover),
             ),
-            replaces=replaced if ok and replaced is not None and replaced.source_key != item.key else None,
+            replaces=replaced if saved and replaced is not None and replaced.source_key != item.key else None,
         )
         if not ok and self.flow.stop_on_file_error:
             raise FilesFailed([output_name], self.flow.config.name, stop=True, exit_code=record["exit_code"])
@@ -546,6 +575,7 @@ class EachFileRun:
         previous: Optional[FileRecord],
         output_name: str,
         written_at: str,
+        leftover: Sequence[str] = (),
     ) -> None:
         """Registra no controle o nome da saída antes de gravar, com status ``pending`` (FILE-07)."""
         if not isinstance(self.flow.config.target.entity_for(item.day).save_by, SaveByFile):
@@ -560,11 +590,15 @@ class EachFileRun:
                 status=FILE_PENDING,
                 output_path=previous.output_path if previous is not None else None,
                 invocation_id=self.flow.invocation_id,
+                leftover=tuple(leftover),
             )
         )
 
-    def _remove_uncommitted_output(self, item: "_InputFile", pending: FileRecord) -> Optional[str]:
-        """A saída de um registro ``pending`` (o run anterior caiu entre a gravação da saída e a do controle)."""
+    def _remove_uncommitted_output(self, item: "_InputFile", pending: FileRecord, leftover: List[str]) -> Optional[str]:
+        """
+        A saída de um registro ``pending`` (o run anterior caiu entre a gravação da saída e a do controle). Se não der para
+        apagar, ela entra em ``leftover``.
+        """
         entity = self.flow.config.target.entity_for(item.day)
         if not isinstance(entity.save_by, SaveByFile) or not entity.is_output_name(pending.output_name):
             return None
@@ -574,6 +608,9 @@ class EachFileRun:
         try:
             entity.storage_provider.delete(path, self.flow._client(self.flow.config.target))
         except StorageNotFound:
+            return None
+        except Exception:
+            leftover.append(path)
             return None
         shown = shown_entity_path(entity, path)
         logger.warning(
