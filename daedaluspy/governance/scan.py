@@ -24,7 +24,7 @@ import stat
 import subprocess  # noqa: S404  (git ls-files, sem shell)
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Any, Callable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from daedaluspy.lib_template import MANAGED_FILES
 from daedaluspy.project.discovery import _SKIP
@@ -403,7 +403,7 @@ def _identifiers_in_line(text: str, suffix: str, identifiers: Sequence[Identifie
     return found
 
 
-def _personal_in_line(text: str, suffix: str, in_governance: bool) -> List[str]:
+def _personal_in_line(text: str, suffix: str, in_governance: bool, contacts: AbstractSet[str] = frozenset()) -> List[str]:
     kinds = []
     for match in _CPF_FORMATTED.finditer(text):
         if cpf_valid("".join(match.groups())):
@@ -419,7 +419,7 @@ def _personal_in_line(text: str, suffix: str, in_governance: bool) -> List[str]:
                     break
     if not in_governance and suffix != ".md":
         for match in _EMAIL.finditer(_LAKE_URL.sub("", text)):
-            if not reserved_email_domain(match.group(1)):
+            if not reserved_email_domain(match.group(1)) and match.group(0).lower() not in contacts:
                 kinds.append("e-mail")
                 break
     if suffix in DATA_SUFFIXES or suffix == ".py":
@@ -428,9 +428,11 @@ def _personal_in_line(text: str, suffix: str, in_governance: bool) -> List[str]:
     return kinds
 
 
-def personal_data(root: Path, lib_dirs: Sequence[Path], identifiers: Sequence[Identifier] = ()) -> List[Hit]:
+def personal_data(root: Path, lib_dirs: Sequence[Path], identifiers: Sequence[Identifier] = (),
+                  contacts: AbstractSet[str] = frozenset()) -> List[Hit]:
     """
     PRIV-09: CPF válido, e-mail real, telefone ou identificador declarado em arquivos versionados.
+    ``contacts``: caixas de grupo que a governança declara, em minúsculas; aparecem no contrato ODCS e não são achado.
     O que não pôde ser varrido (sem permissão, acima de ``MAX_BYTES``) volta como ``SKIPPED``.
     """
     root = Path(root).resolve()
@@ -444,7 +446,7 @@ def personal_data(root: Path, lib_dirs: Sequence[Path], identifiers: Sequence[Id
         suffix = path.suffix.lower()
         try:
             for number, line in enumerate(text_lines(path), start=1):
-                for kind in _personal_in_line(line, suffix, in_governance):
+                for kind in _personal_in_line(line, suffix, in_governance, contacts):
                     hits.append(Hit(rel, number, kind))
                 for item in _identifiers_in_line(line, suffix, identifiers):
                     hits.append(Hit(rel, number, item.name, unverified=item.valid is None))
