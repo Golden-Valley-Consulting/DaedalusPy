@@ -9,13 +9,13 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+# Sem concurrency de propósito: cancelar a execução anterior a cada push deixava o commit com o
+# gate vermelho sem nenhum teste ter falhado, inclusive na main (dois merges seguidos).
 
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +39,7 @@ jobs:
   test:
     name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -68,13 +69,15 @@ jobs:
       - name: Run pytest
         # inclui tests/test_docs.py, que executa o Quick start dos READMEs e o guia docs/getting_started.md.
         # Sem o extra cloud-tests, os testes de nuvem são pulados com o motivo (-rs mostra).
-        run: pytest tests/ --tb=short -rs
+        # Um processo por núcleo; loadfile mantém cada arquivo (e a sessão do Spark) num processo só.
+        run: pytest tests/ -n logical --dist loadfile --tb=short -rs
 
   integration:
     # Testes de nuvem com emuladores reais: Azurite (Azure Blob), moto (S3), gcp-storage-emulator,
     # Spark local (Java 17+) e o roteiro ponta a ponta do CLI (scripts/e2e.sh).
     name: Integração (Azurite, Spark, e2e)
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,7 +106,7 @@ jobs:
           echo "AZURITE_BLOB_BIN=$RUNNER_TEMP/azurite/node_modules/.bin/azurite-blob" >> "$GITHUB_ENV"
 
       - name: Run pytest (com emuladores)
-        run: pytest tests/ --tb=short -rs
+        run: pytest tests/ -n logical --dist loadfile --tb=short -rs
 
       - name: Roteiro ponta a ponta do CLI
         run: bash scripts/e2e.sh

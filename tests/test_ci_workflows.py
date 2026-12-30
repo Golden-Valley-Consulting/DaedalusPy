@@ -59,3 +59,9 @@ def test_rulesets_require_the_gate_jobs_that_exist():
         assert "if: always()" in gate  # sem isso, job que falha deixa o gate pulado, e pulado conta como aprovado
     assert required == gates
     assert ruleset["bypass_actors"] == []
+
+
+@pytest.mark.parametrize("name", ["test.yml", "security.yml"])
+def test_gate_workflows_never_cancel_a_running_commit(name):
+    """Execução cancelada deixa o gate vermelho sem teste ter falhado (15 vezes até 2026-12-28)."""
+    assert not re.search(r"^\s*concurrency:", (WORKFLOWS / name).read_text(encoding="utf-8"), re.MULTILINE)

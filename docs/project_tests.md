@@ -6,12 +6,15 @@ Esta página é para quem contribui com o DaedalusPy. Para testar o seu projeto,
 
 ```bash
 pip install -e ".[dev]"
-pytest -rs                # cobertura mínima de 85%; -rs mostra o motivo de cada teste pulado
+pytest -n logical --dist loadfile -rs   # em paralelo, como no CI; cobertura mínima de 85%; -rs mostra o motivo de cada teste pulado
 pytest -m "not slow"      # pula os testes que instalam a lib gerada num venv temporário
 ruff check .
 mypy daedaluspy
 bash scripts/e2e.sh       # roteiro ponta a ponta do CLI (todos os comandos e busca de dado pessoal vazado)
 ```
+
+`make ci` roda o lint, os testes e o roteiro, que é o que o CI exige. Rode antes do push, com o Azurite e o Java
+instalados: a maior parte das falhas do CI era de teste que ninguém tinha rodado antes.
 
 Os testes de nuvem pedem dependências extras e, sem elas, são pulados: veja [Testes de nuvem](#testes-de-nuvem).
 

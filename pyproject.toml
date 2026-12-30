@@ -36,6 +36,7 @@ dependencies = [
 dev = [
     "pytest>=9.0.3",
     "pytest-cov>=4.0",
+    "pytest-xdist>=3.9",  # pytest -n logical: a suíte em paralelo, como no CI
     # Ferramentas de lint com faixa fechada: release novo de mypy ou ruff não quebra o CI
     # sem ninguém mudar código. O job lint do CI usa as versões exatas de constraints-lint.txt.
     "ruff>=0.17.8,<0.18",
