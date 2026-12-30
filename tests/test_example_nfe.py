@@ -156,7 +156,7 @@ def test_ledger_and_masked_target(project, cli_runner, tmp_path):
     _run(cli_runner, project)
     rows = control(tmp_path)
     assert set(rows[0]) == {"source_key", "date_reference", "etag", "output_name", "output_path", "written_at",
-                            "status", "rows", "error", "invocation_id"}  # nenhuma coluna com o nome de origem
+                            "status", "rows", "error", "invocation_id", "leftover"}  # nenhuma coluna com o nome de origem
     ok = [row for row in rows if row["status"] == "success"]
     bad = next(row for row in rows if row["status"] == "failed")
     assert sorted(row["rows"] for row in ok) == [1, 2]

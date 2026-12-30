@@ -530,8 +530,8 @@ class EachFileRun:
             if stuck:
                 raise PipelineError(
                     f"a saída nova foi gravada, mas {plural(stuck, 'saída antiga')} do mesmo arquivo não pôde ser "
-                    "apagada: o alvo está com linhas repetidas. Como corrigir: feche quem está com o arquivo aberto, ou dê a "
-                    "permissão de apagar, e rode de novo; o pipeline tenta outra vez."
+                    "apagada: o alvo está com linhas repetidas. Como corrigir: feche quem está com o arquivo aberto, "
+                    "ou dê a permissão de apagar, e rode de novo; o pipeline tenta outra vez."
                 )
         except Exception as exc:
             record.update(
