@@ -542,7 +542,8 @@ class TestConfig:
     def test_managed_identity_is_the_default(self):
         pytest.importorskip("pyodbc")
         engine = TSQLConfig.from_env({"MSSQL_HOST": "x.database.windows.net"}, "dw")
-        assert engine.url.query["Authentication"] == "ActiveDirectoryMsi" and engine.url.username is None
+        sent = engine.dialect.create_connect_args(engine.url)[0][0]  # o que vai mesmo para o driver
+        assert "Authentication=ActiveDirectoryMsi" in sent and "Trusted_Connection" not in sent and engine.url.username is None
 
     def test_iceberg_rest_uses_the_vault(self, monkeypatch):
         catalog = pytest.importorskip("pyiceberg.catalog")

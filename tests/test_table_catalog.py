@@ -471,7 +471,8 @@ class TestConfig:
     def test_managed_identity_is_the_default(self, config, prefix):
         pytest.importorskip("pyodbc")
         engine = config.from_env({f"{prefix}_HOST": "h"}, "dw")
-        assert engine.url.query["Authentication"] == "ActiveDirectoryMsi" and engine.url.username is None
+        sent = engine.dialect.create_connect_args(engine.url)[0][0]  # o que vai mesmo para o driver
+        assert "Authentication=ActiveDirectoryMsi" in sent and "Trusted_Connection" not in sent and engine.url.username is None
         engine = config.from_env({f"{prefix}_HOST": "h", f"{prefix}_USER": "app",
                                   f"{prefix}_AUTHENTICATION": "ActiveDirectoryServicePrincipal"}, "dw",
                                  DictProvider({f"{prefix}_PASSWORD": "segredo-sp"}))

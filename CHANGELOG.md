@@ -43,6 +43,7 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   sentido, em português e em inglês.
 
 ### Corrigido
+- **Managed identity no SQL Server, no Synapse e no Fabric**: sem usuário, a conexão era recusada pelo driver ODBC. Agora conecta.
 - **README do pipeline com Fabric Warehouse**: mostra `FabricWarehouseConfig.from_env(..., database=...)`. O nome antigo, `warehouse=`,
   parava com `TypeError`.
 - **Segredos no Synapse com Spark 3.5**: a leitura do Key Vault com linked service falhava, porque o `notebookutils` novo não o
