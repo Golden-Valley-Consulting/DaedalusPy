@@ -1,4 +1,4 @@
-# daedaluspy-template: base/each_file.py v2.4.0 sha256:5caf338f9d052bdb
+# daedaluspy-template: base/each_file.py v2.4.0 sha256:11272ecf3c1af92a
 """Arquivo a arquivo (``Source.each_file``): uma saída por arquivo de origem e o controle em ``_control/``."""
 
 from __future__ import annotations
@@ -77,7 +77,7 @@ class FileRecord:
     error: Optional[str] = None
     output_path: Optional[str] = None
     invocation_id: str = ""
-    leftover: Tuple[str, ...] = ()  # saídas antigas deste arquivo que não puderam ser apagadas: o próximo run tenta de novo
+    leftover: Tuple[str, ...] = ()  # saídas antigas que não puderam ser apagadas: o próximo run tenta de novo
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -432,7 +432,7 @@ class EachFileRun:
                 entity.storage_provider.delete(path, client)
             except StorageNotFound:
                 continue
-            except Exception as exc:  # aberta por outro processo, sem permissão: o controle guarda, e o próximo run tenta
+            except Exception as exc:  # aberta por outro, sem permissão: o controle guarda, e o próximo run tenta
                 logger.warning("saída antiga não apagada (%s): %s", type(exc).__name__, shown_entity_path(entity, path))
                 kept.append(path)
                 continue
@@ -530,9 +530,9 @@ class EachFileRun:
             leftover = [p for p in leftover if self._naming_entity(item).is_output_name(p.rsplit("/", 1)[-1])]
             if stuck:
                 raise PipelineError(
-                    f"a saída nova foi gravada, mas {plural(stuck, 'saída antiga')} do mesmo arquivo não pôde ser apagada: "
-                    "o alvo está com linhas repetidas. Como corrigir: feche quem está com o arquivo aberto, ou dê a permissão de "
-                    "apagar, e rode de novo; o pipeline tenta outra vez."
+                    f"a saída nova foi gravada, mas {plural(stuck, 'saída antiga')} do mesmo arquivo não pôde ser "
+                    "apagada: o alvo está com linhas repetidas. Como corrigir: feche quem está com o arquivo aberto, ou dê a "
+                    "permissão de apagar, e rode de novo; o pipeline tenta outra vez."
                 )
         except Exception as exc:
             record.update(
@@ -596,8 +596,8 @@ class EachFileRun:
 
     def _remove_uncommitted_output(self, item: "_InputFile", pending: FileRecord, leftover: List[str]) -> Optional[str]:
         """
-        A saída de um registro ``pending`` (o run anterior caiu entre a gravação da saída e a do controle). Se não der para
-        apagar, ela entra em ``leftover``.
+        A saída de um registro ``pending`` (o run anterior caiu entre a gravação da saída e a do controle).
+        Se não der para apagar, ela entra em ``leftover``.
         """
         entity = self.flow.config.target.entity_for(item.day)
         if not isinstance(entity.save_by, SaveByFile) or not entity.is_output_name(pending.output_name):

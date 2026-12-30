@@ -278,7 +278,7 @@ class SqlStep(ProcessStep):
     Um step escrito em SQL: um ``SELECT`` que devolve o alvo atualizado.
 
     A subclasse só declara ``sql``: o nome de um arquivo da pasta ``sql/`` do pipeline, ou o próprio texto. Cada fonte
-    entra pelo nome que o flowbuilder deu a ela, entre chaves, já filtrada na data do run; ``{alvo}`` é o alvo em montagem::
+    entra pelo nome que o flowbuilder deu a ela, entre chaves, já filtrada na data do run; ``{alvo}`` é o alvo::
 
         class SomaPorTipo(SqlStep):
             sql = "soma_por_tipo.sql"  # SELECT tipo, SUM(valor) AS valor FROM {vendas} v GROUP BY tipo
@@ -326,7 +326,8 @@ class SqlStep(ProcessStep):
         """O SQL do step, do arquivo ou da própria classe."""
         given = self.sql.strip()
         if not given:
-            raise PipelineConfigError(f"{self.name}: declare sql = \"<arquivo>.sql\" (na pasta sql/ do pipeline) ou o texto.")
+            raise PipelineConfigError(
+                f"{self.name}: declare sql = \"<arquivo>.sql\" (na pasta sql/ do pipeline) ou o texto.")
         if not given.endswith(".sql") or len(given.split()) > 1:
             return given
         if not re.fullmatch(r"[\w-]+\.sql", given):
@@ -433,7 +434,8 @@ def _describe_error(
     identifiers: Sequence[Identifier] = (),
     has_values: bool = False,
 ) -> str:
-    if raw_file is None and step is not None and issubclass(step, SqlStep) and has_values and not isinstance(exc, (PipelineError, StorageError)):
+    from_the_engine = has_values and not isinstance(exc, (PipelineError, StorageError))
+    if raw_file is None and step is not None and issubclass(step, SqlStep) and from_the_engine:
         raw_file = "no SQL do step"  # o motor repete na mensagem o SQL já com os valores do Python
     if raw_file is not None and not isinstance(exc, (DataCheckFailed, ContractError, StepReturnError)):
         return _closed_error(exc, raw_file, step, identifiers)

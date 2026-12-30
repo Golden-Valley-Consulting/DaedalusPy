@@ -1,4 +1,4 @@
-# daedaluspy-template: base/sql.py v2.4.0 sha256:6606c30fef69fae1
+# daedaluspy-template: base/sql.py v2.4.0 sha256:34f6e4134a9ce070
 """Motor SQL: o step roda dentro do banco, e o dado não passa por esta máquina."""
 
 from __future__ import annotations
@@ -85,7 +85,9 @@ class SqlEngine:
             parts = [layout.partition_value()]
         else:
             window = source.window or Window.day()
-            days = source._latest_day(sample, date_reference, client) if window.kind == "latest" else window.dates(date_reference)
+            days = window.dates(date_reference)
+            if window.kind == "latest":
+                days = source._latest_day(sample, date_reference, client)
             parts = [source.entity_for(day).save_by.partition_value() for day in days]
             if not parts:  # optional sem nenhuma data: sem parte nenhuma, a consulta leria a tabela inteira
                 return SqlRelation.nothing(sample, client, source.columns)
@@ -99,8 +101,8 @@ class SqlEngine:
         absent = [] if source.optional else relation.missing(parts)
         if absent or (not parts and not source.optional and relation.count() == 0):
             shown = ", ".join(table.part_name(part) for part in absent) or table.name
-            raise SourceNotFound(f"Fonte {source.label}: dado não encontrado em {shown}. Confira a data, o pipeline que grava "
-                                 "essa entidade ou declare optional=True.", entity=source.entity)
+            raise SourceNotFound(f"Fonte {source.label}: dado não encontrado em {shown}. Confira a data, o pipeline que "
+                                 "grava essa entidade ou declare optional=True.", entity=source.entity)
         return relation
 
     def _learn(self, entity: BaseEntity) -> None:
@@ -127,8 +129,9 @@ def require_sql_pipeline(config: PipelineConfig, steps: Sequence[Any]) -> None:
         if source.client is not config.target.client:
             problems.append(f"a fonte '{name}' usa outro cliente: a fonte e o alvo ficam no mesmo banco (client=)")
     if problems:
-        raise PipelineConfigError(f"{label}: engine=Engine.SQL não atende este pipeline ({plural(len(problems), 'problema')}): "
-                                  f"{'; '.join(problems)}. Como corrigir: ajuste, ou use Engine.POLARS ou Engine.SPARK.")
+        raise PipelineConfigError(
+            f"{label}: engine=Engine.SQL não atende este pipeline ({plural(len(problems), 'problema')}): "
+            f"{'; '.join(problems)}. Como corrigir: ajuste, ou use Engine.POLARS ou Engine.SPARK.")
     try:
         SqlContract.require(config.target.entity.sample())
     except StorageUnsupported as exc:
