@@ -858,11 +858,12 @@ class BaseEntity:
             return handler.load(table, self._table_part(path))
         return self._load_file(path, storage_client)
 
-    def _load_file(self, path: str, storage_client: Any) -> Any:
-        """O arquivo da partição, ou as partes que o Spark gravou, juntas."""
+    def _load_file(self, path: str, storage_client: Any, exact: bool = False) -> Any:
+        """O arquivo da partição, ou as partes que o Spark gravou, juntas. ``exact``: para regravar, sem adivinhar tipo."""
+        load = self.file_handler.read_exact if exact else self.file_handler.read_data
+
         def read(paths: Sequence[str]) -> List[Any]:
-            return [self.file_handler.read_data(self.storage_provider.get_data_buffer(p, storage_client), self._read_dtypes())
-                    for p in paths]
+            return [load(self.storage_provider.get_data_buffer(p, storage_client), self._read_dtypes()) for p in paths]
 
         parts = self.part_paths(path, storage_client)
         try:
@@ -877,7 +878,7 @@ class BaseEntity:
     def _save_table(self, data: Any, path: str, storage_client: Any, mode: str = "overwrite") -> None:
         """Grava as linhas na parte da tabela que ``path`` diz, com as colunas da lib."""
         handler, table = self._table(storage_client)
-        part = self._table_part(path)
+        part = self._required_part(table, path)
         frame = to_polars(data)
         columns = [frame[c] if c in frame.columns else pl.Series(c, [None] * len(frame), dtype=pl.Null) for c in table.contract]
         if table.partition is not None:
@@ -888,7 +889,14 @@ class BaseEntity:
 
     def _delete_table_part(self, path: str, storage_client: Any) -> None:
         handler, table = self._table(storage_client)
-        handler.delete(table, self._table_part(path))
+        handler.delete(table, self._required_part(table, path))
+
+    def _required_part(self, table: TableRef, path: str) -> Any:
+        """A parte que ``path`` diz. Sem ela, numa tabela com partes, a gravação trocaria a tabela inteira."""
+        part = self._table_part(path)
+        if part is None and table.partition is not None:
+            raise StorageUnsupported(f"{self.name}: o caminho não diz a parte ({table.partition}) da tabela {table.name}. Nada foi alterado.")
+        return part
 
     def _purge_table(self, storage_client: Any) -> None:
         """Apaga as versões antigas da tabela: depois da retenção, o histórico não pode guardar o que ela apagou."""
@@ -1297,7 +1305,7 @@ class BaseEntity:
             )
         if not self.path_exists(path, storage_client):
             return None
-        data = self._load_file(path, storage_client)
+        data = self._load_file(path, storage_client, exact=True)
         return self._coerce(data) if self.is_typed() else data
 
     def comparable_keys(self, data: pl.DataFrame, mask_key: Optional[MaskKey]) -> pl.DataFrame:

@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal as _PyDecimal
 from decimal import InvalidOperation
 from functools import wraps
+from numbers import Integral
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import polars as pl
@@ -591,7 +592,10 @@ def _convert_columnar(values: pl.Series, column: Column) -> Optional[pl.Series]:
     if not kind.is_numeric() and kind != pl.Boolean:
         return None
     if dtype is int and (kind.is_float() or kind.is_decimal()):
-        whole = values.fill_nan(None) if kind.is_float() else values
+        if kind.is_decimal():  # comparado em decimal: por real, 90071992547409930.5 pareceria inteiro
+            found = values.cast(pl.Int64, strict=False)
+            return found if found.cast(kind, strict=False).eq_missing(values).all() else None
+        whole = values.fill_nan(None)
         found = whole.cast(pl.Int64, strict=False)
         return found if (found.cast(pl.Float64) == whole.cast(pl.Float64)).all() else None
     return values.cast(target, strict=False)
@@ -640,7 +644,7 @@ def _whole(value: Any) -> Optional[int]:
     """
     if is_null(value) or (isinstance(value, str) and value.strip().lower() in ("", "nan")):
         return None
-    if isinstance(value, int):
+    if isinstance(value, Integral):  # também o np.int64
         return int(value)
     if not isinstance(value, (str, float, _PyDecimal)) or "_" in str(value):
         raise ValueError("valor não é inteiro")

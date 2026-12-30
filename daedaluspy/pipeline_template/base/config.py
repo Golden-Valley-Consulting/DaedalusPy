@@ -743,6 +743,8 @@ class Target(_EntityAtDate):
     def _combine(
         self, entity: BaseEntity, mask_key: Optional[MaskKey], existing: pl.DataFrame, new: pl.DataFrame
     ) -> pl.DataFrame:
+        if entity.is_typed():  # no tipo do contrato antes de juntar: o dado gravado não passa pelo tipo do que chegou
+            new = entity._coerce(to_polars(new))
         if self.mode is WriteMode.MERGE:
             keys = [str(k) for k in entity.primary_key]
             position = "__daedalus_posicao__"
