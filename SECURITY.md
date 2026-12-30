@@ -6,8 +6,8 @@ Correções de segurança são feitas apenas na versão mais recente publicada n
 
 | Versão | Suporte |
 | ------ | ------- |
-| 2.1.x  | Sim     |
-| < 2.1  | Não     |
+| A mais recente no PyPI | Sim |
+| As anteriores | Não |
 
 ## Como reportar uma vulnerabilidade
 
