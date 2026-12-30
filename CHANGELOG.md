@@ -31,6 +31,8 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   passa a trazer as colunas reais de JSON e Excel. Rode `daedaluspy upgrade`: a base da lib passa à 2.3.0.
 
 ### Corrigido
+- **README do pipeline com Fabric Warehouse**: mostra `FabricWarehouseConfig.from_env(..., database=...)`. O nome antigo, `warehouse=`,
+  parava com `TypeError`.
 - **Segredos no Synapse com Spark 3.5**: a leitura do Key Vault com linked service falhava, porque o `notebookutils` novo não o
   aceita. A lib agora usa o `mssparkutils`. Rode `daedaluspy upgrade` na lib.
 - **`freshness` numa entidade sem prazo** agora diz a partição mais nova que existe, em vez de sair sem data. A entidade segue sem

@@ -9,10 +9,11 @@ o cliente do lake no ``__init__`` e guarda cada fonte num atributo e o alvo em
 arquivo por tema, com carimbo) e os testes dos steps. Entidades, máscara e logger vêm da lib; o pipeline
 não depende do pacote ``daedaluspy`` em produção, e nada nele lê variável de ambiente.
 """
+import inspect
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from daedaluspy import __version__
 from daedaluspy._validation import (
@@ -229,7 +230,9 @@ def _lake_snippet(client: _Client, name: str, lib: str) -> "tuple[str, str]":
     """Como o notebook ou o job monta o cliente do lake, do banco ou do catálogo, no README do pipeline: (imports, montagem)."""
     cloud = client.store
     if cloud in _CLIENT_OF:
-        place = f'{TABLE_STORES[cloud][1]}="{client.place or "<nome>"}"'
+        config: Any = CONFIG_BY_PROVIDER[cloud]
+        argument = list(inspect.signature(config.from_env).parameters)[1]  # o nome que a config usa
+        place = f'{argument}="{client.place or "<nome>"}"'
         if cloud == "unity":
             return (f"from {lib}.config.config import {CONNECTIONS[cloud]}",
                     f"{name} = {CONNECTIONS[cloud]}.from_spark(spark, {place})  # sem Spark: from_env, por um SQL warehouse")

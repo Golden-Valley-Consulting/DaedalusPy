@@ -188,7 +188,7 @@ trecho pronto:
 | Redshift | `banco` | `RedshiftConfig.from_env(os.environ, database="dw", secrets=cofre)` |
 | Glue | `catalogo` | `GlueConfig.from_env(os.environ, bucket="corp-tabelas")` |
 | Synapse | `banco` | `SynapseConfig.from_env(os.environ, database="dw", secrets=cofre)` |
-| Fabric Warehouse | `banco` | `FabricWarehouseConfig.from_env(os.environ, warehouse="dw", secrets=cofre)` |
+| Fabric Warehouse | `banco` | `FabricWarehouseConfig.from_env(os.environ, database="dw", secrets=cofre)` |
 
 | Config | Variáveis | No cofre |
 | --- | --- | --- |
