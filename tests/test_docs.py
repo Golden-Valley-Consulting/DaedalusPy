@@ -125,7 +125,7 @@ def shell(tmp_path):
 
     def run(script):
         result = subprocess.run([bash, "-e", "-c", script], cwd=project, env=env, capture_output=True, text=True,
-                                encoding="utf-8")
+                                encoding="utf-8", timeout=300)  # um comando que não termina falha, em vez de travar o CI
         assert result.returncode == 0, f"{script}\n{result.stdout}\n{result.stderr}"
         return result.stdout
 

@@ -73,6 +73,9 @@ daedaluspy docs generate                                             # catalog a
 daedaluspy build-wheel corp_data                                     # package the library
 ```
 
+`daedaluspy monitor` opens the governance page in the browser: what failed and who owns it, quality, lineage and privacy.
+It refreshes on its own.
+
 The [tutorial](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/getting_started.md) (in Portuguese) goes through each step, including the business
 rule. A complete example, with 7 steps and masked personal data, lives in [`examples/vendas/`](https://github.com/Golden-Valley-Consulting/DaedalusPy/tree/main/examples/vendas).
 
@@ -81,7 +84,7 @@ rule. A complete example, with 7 steps and masked personal data, lives in [`exam
 | Getting started | Day to day | Governance |
 | --- | --- | --- |
 | `create-lib`, `create-domain`, `discover`, `create-data`, `create-pipeline`, `create-step` | `build`, `backfill` | `governance export`, `governance quality`, `governance report`, `governance contract` |
-| `check` | `ls`, `lineage`, `freshness`, `docs` | `privacy ropa`, `privacy subject`, `privacy erase`, `privacy incident`, `privacy ripd` |
+| `check` | `ls`, `lineage`, `freshness`, `monitor`, `docs` | `privacy ropa`, `privacy subject`, `privacy erase`, `privacy incident`, `privacy ripd` |
 | `seed`, `run`, `show`, `path` | `doctor`, `upgrade` | `retention` |
 | `test` | `create-service`, `build-wheel`, `install-library` | `audit cloud`, `audit lake` |
 

@@ -27,6 +27,7 @@ _BY_RULE = {
     **{name: VALIDITY for name in ("ge", "le", "between", "accepted", "regex", "email", "cpf", "identifier", "tipo", "cabeçalho",
                                    "coluna a mais")},
 }
+NOT_TABULAR = frozenset({"json", "xml", "pdf", "zip"})  # sem coluna, não há regra para medir
 _FRESHNESS = {"ok": 100.0, "warn": 50.0, "error": 0.0}
 
 
@@ -143,6 +144,23 @@ def build_scores(manifest: Any, scope: Optional[Any] = None) -> Tuple[List[Entit
     return scores, warnings
 
 
+def score_history(manifest: Any) -> Dict[str, List[Dict[str, Any]]]:
+    """A nota de cada entidade por data, só pelas regras do contrato (sem o frescor, que é de agora). Da mais antiga para a mais nova."""
+    graph = project_graph(manifest)
+    latest: Dict[Tuple[str, str], Tuple[str, Dict[str, Any]]] = {}
+    for when, day, node, pipeline, report in _reports(manifest.root):
+        key = _node(graph, node, pipeline, str(report.get("entity") or ""))
+        if key is not None and day and when >= latest.get((key, day), ("", {}))[0]:
+            latest[key, day] = (when, report)
+    found: Dict[str, List[Dict[str, Any]]] = {}
+    for (key, day), (_, report) in sorted(latest.items()):
+        score = EntityScore("", key, "", None)
+        _apply(score, report, None)
+        if score.score is not None:
+            found.setdefault(key, []).append({"date": day, "score": score.score, "rows": report.get("rows"), "status": score.status})
+    return found
+
+
 def score_rows(scores: Any) -> List[Dict[str, Any]]:
     """Linhas de ``gov_quality_score``: uma por dimensão, e a ``nota`` da entidade."""
     rows = []
@@ -160,4 +178,5 @@ def average(scores: Any) -> Optional[float]:
     return round(sum(values) / len(values), 1) if values else None
 
 
-__all__ = ["DIMENSIONS", "EntityScore", "FAILED", "NOT_MEASURED", "PASSED", "average", "build_scores", "dimension_of", "score_rows"]
+__all__ = ["DIMENSIONS", "EntityScore", "FAILED", "NOT_MEASURED", "PASSED", "average", "build_scores", "dimension_of", "score_history",
+           "score_rows"]

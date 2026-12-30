@@ -262,6 +262,181 @@ Dá uma nota de 0 a 100 a cada entidade, com as regras que já rodaram no `run`,
 Dimensão sem regra não entra na conta. Regra obrigatória que falha **reprova** a entidade, com qualquer nota. Com `--min 95`, o
 comando sai com 3 se alguma entidade ficar abaixo, reprovada ou sem medição.
 
+## Monitor
+
+```bash
+daedaluspy monitor
+```
+
+Abre em `http://127.0.0.1:8090` a página que a TI usa para governar os dados. Ela confere os resultados a cada 15 segundos.
+
+Cada tela tem os gráficos em cima e a lista embaixo. Clique num gráfico para filtrar a lista; clique de novo para soltar.
+O ambiente, o domínio, a nuvem e o período, no alto, valem para a tela inteira.
+
+| Tela | O que mostra |
+| --- | --- |
+| Visão geral | O que pede ação, de quem é e o comando que resolve |
+| Governança | Os indicadores por área e por domínio, contra a meta |
+| Ambientes | Os ambientes e as nuvens lado a lado |
+| Execuções | Cada pipeline por data do dado, com o erro, a duração e as linhas |
+| Qualidade | A nota de cada entidade por dimensão e a idade do dado |
+| Catálogo | Entidades, colunas, donos e glossário, com busca |
+| Linhagem | De onde o dado vem e para onde vai |
+| Privacidade | Dado pessoal, incidentes, relatórios de impacto, eliminações e guarda |
+| Conformidade | O resultado do `check` e das auditorias, e a data de cada medição |
+
+- Uma falha fica na lista até a **mesma data** ser refeita. O sucesso do dia seguinte não a esconde.
+- A qualidade é medida em toda entidade de tabela, inclusive a bruta. Arquivo JSON, XML, PDF ou ZIP não tem coluna para medir.
+- O monitor não roda pipeline nem altera o lake.
+- Não mostra quem tem acesso a cada storage.
+- **Não tem senha.** Por padrão só abre no próprio computador. Com `--host 0.0.0.0`, quem alcança a porta vê a página, e o
+  botão de atualizar some; ponha atrás do login da empresa.
+
+### Como os dados chegam
+
+1. **Medir.** Cada ambiente mede a si mesmo, com a própria identidade: as execuções gravadas no lake, a atualização, a qualidade
+   da partição nova, a nuvem contra o código e os prazos de guarda.
+2. **Publicar.** Só os resultados vão para um lugar comum. Nenhuma linha do lake nem exemplo de valor é enviado.
+3. **Mostrar.** O monitor busca os ambientes nesse lugar. Ele precisa de leitura só ali, e não em cada lake.
+
+### Cadastrar o lugar na nuvem
+
+Abra `daedaluspy monitor` e clique em **Fonte**. Escolha a nuvem, preencha os campos, clique em **Testar** e depois em **Salvar e
+usar**. O lugar pode ficar numa nuvem diferente da do lake.
+
+| Nuvem | Campos | Quem abre o monitor | O job de cada ambiente |
+| --- | --- | --- | --- |
+| `azure` | `account`, `container` | Storage Blob Data Reader | Storage Blob Data Contributor |
+| `onelake` | `workspace`, `lakehouse` | Viewer no workspace, com acesso ao item | Contributor no workspace |
+| `aws` | `region`, `bucket` | `s3:ListBucket` e `s3:GetObject` | os mesmos e `s3:PutObject` |
+| `google` | `project`, `bucket` | Storage Object Viewer | Storage Object User |
+| `databricks` | `host`, `volume` | READ VOLUME | READ VOLUME e WRITE VOLUME |
+| `snowflake` | `account`, `stage` | READ no stage | READ e WRITE no stage |
+
+O cadastro fica em `monitor_source.json`, na raiz do projeto. Ele não tem segredo: envie para o git, e todos os ambientes usam o
+mesmo. Também dá para escrever o arquivo à mão:
+
+```json
+{"cloud": "azure", "account": "corplake", "container": "governanca", "folder": "monitor", "every": 15}
+```
+
+`folder` e `every` são opcionais. `every` é o intervalo da busca, em minutos. Quem entra na nuvem é a identidade de quem roda: a
+gerenciada, no job; a do seu login (`az login`, por exemplo), no seu computador.
+
+No agendador de cada ambiente, depois dos pipelines:
+
+```bash
+daedaluspy monitor --collect --publish --env prod
+```
+
+Não precisa ser a máquina que rodou os pipelines: veja a seção seguinte.
+
+Na máquina da TI:
+
+```bash
+daedaluspy monitor
+```
+
+Com o cadastro, o monitor nunca mostra os dados do computador. Se a nuvem não responde, a página avisa e mantém a última cópia que
+buscou. Com `LAKE_LOCAL_ROOT` definida, `--publish` recusa: resultado de lake simulado não vai para o lugar de verdade.
+
+Para usar outro lugar só uma vez, passe uma pasta ou `<nuvem>:<container>/<pasta>` em `--from` ou `--publish`. Nesse caso a conta é
+a do ambiente que roda.
+
+O botão **Atualizar** faz o mesmo na hora, e **Automático** escolhe o intervalo, de 5 minutos a um dia. Com um lugar cadastrado,
+eles buscam o que foi publicado. Sem ele, medem o ambiente deste computador.
+
+> Medir lê o lake: numa nuvem paga, isso gera leitura cobrada. A qualidade só é relida quando há partição nova ou regravada. No
+> automático, a auditoria da nuvem e a guarda são medidas uma vez por dia.
+
+### Lib, pipelines e monitor em repositórios separados
+
+É o caso comum em Databricks, Synapse e funções serverless. O pipeline roda só com o wheel da lib, sem o DaedalusPy, e o disco
+some no fim. O que liga os três é o lake:
+
+| Repositório | O que tem | Depende de |
+| --- | --- | --- |
+| Lib corporativa | Entidades, contratos, donos e máscaras | Nada do DaedalusPy |
+| Pipelines, um por time | Os steps e o job | O wheel da lib |
+| Governança | `monitor_source.json` e a cópia dos outros dois | O DaedalusPy |
+
+**No job do pipeline**, passe um logger que grava no lake, na pasta `logs/<nome do pipeline>`:
+
+```python
+logger = Logger([StorageDestination(VendaCliente.sample().storage_provider, lake, prefix="logs/vendas_venda_cliente_clear")])
+main(data, lake=lake, mask_key=mask_key, logger=logger)
+```
+
+Cada execução fica registrada ali, também quando falha.
+
+**No job de governança**, coloque o código da lib e dos pipelines lado a lado e rode o comando da raiz:
+
+```text
+governanca/
+  monitor_source.json
+  repo-lib/corp_data/
+  repo-vendas/vendas_venda_cliente_clear/
+  repo-fiscal/fiscal_item_nota_fiscal_clear/
+```
+
+- O `--collect` lê `logs/<pipeline>/` no lake do alvo e das fontes. Na primeira vez, busca os últimos 90 dias; depois, só o que é
+  novo. São no máximo 90 execuções por pipeline a cada leitura.
+- O job pode ser descartável: a data da última leitura vai junto com a publicação.
+- Só a lib instalada não basta para o monitor. Ele precisa do código dela, para apontar o arquivo e a linha.
+- No Databricks, rode a coleta num job de lá: a tabela do Unity Catalog é lida pelo Spark do próprio job, sem SQL warehouse. Para publicar
+  no Azure sem senha, crie um volume externo do Unity Catalog sobre o container do cadastro e passe-o em `--publish`, como
+  `databricks:main.governanca.externo/monitor`.
+- Pipeline que grava só em banco ou catálogo tem o registro lido no lake das fontes. Se nenhuma fonte é arquivo, a execução não
+  aparece.
+
+### Metas e cores
+
+A cor vem da meta, e não do gosto: verde atingiu a **meta**, âmbar está entre a meta e a **tolerância**, vermelho está abaixo da
+tolerância e cinza não foi medido. O azul mostra quantidade. O amarelo da marca marca o que você escolheu.
+
+As áreas seguem o DAMA-DMBOK, com a privacidade à parte. O DAMA-DMBOK não fixa números: estas metas são o padrão do DaedalusPy.
+
+| Indicador | Área | O que conta | Meta (%) | Tolerância (%) |
+| --- | --- | --- | --- | --- |
+| `dono` | Governança de dados | Dono definido: entidades com um papel responsável | 100 | 90 |
+| `steward` | Governança de dados | Steward definido: entidades com quem cuida do dia a dia | 90 | 70 |
+| `dominio` | Arquitetura de dados | Domínio definido: entidades ligadas a um domínio de negócio | 100 | 90 |
+| `origem` | Arquitetura de dados | Origem conhecida: entidades tratadas e de modelo com o pipeline que as grava | 100 | 90 |
+| `chave` | Modelagem e desenho | Chave primária: entidades de tabela com chave primária declarada | 95 | 80 |
+| `regras` | Modelagem e desenho | Regra de contrato: entidades de tabela com pelo menos uma regra em coluna | 90 | 70 |
+| `carga` | Armazenamento e operações | Carga sem falha aberta: pipelines que já rodaram e não têm data por refazer | 100 | 95 |
+| `prazo` | Armazenamento e operações | Dado no prazo: entidades com prazo de atualização medidas dentro dele | 95 | 85 |
+| `classificacao` | Segurança de dados | Classificação definida: entidades com o nível de sigilo declarado | 100 | 90 |
+| `nuvem` | Segurança de dados | Nuvem conforme: entidades auditadas em que a nuvem é igual ao código | 100 | 95 |
+| `ligacoes` | Integração e interoperabilidade | Entrada e saída declaradas: pipelines com fontes e destino no código | 100 | 90 |
+| `descricao` | Metadados | Entidade descrita: entidades com descrição de negócio | 100 | 90 |
+| `colunas` | Metadados | Colunas descritas: entidades de tabela com todas as colunas descritas | 90 | 70 |
+| `termos` | Metadados | Ligada ao glossário: entidades de tabela com alguma coluna ligada a um termo de negócio | 80 | 50 |
+| `medida` | Qualidade de dados | Qualidade medida: entidades de tabela com nota de qualidade | 95 | 80 |
+| `aprovada` | Qualidade de dados | Aprovada no contrato: entidades medidas sem regra obrigatória quebrada | 95 | 85 |
+| `base_legal` | Privacidade | Base legal: entidades com dado pessoal e base legal declarada | 100 | 90 |
+| `finalidade` | Privacidade | Finalidade: entidades com dado pessoal e finalidade declarada | 100 | 90 |
+| `guarda` | Privacidade | Prazo de guarda: entidades com dado pessoal e prazo de guarda | 100 | 90 |
+| `nota` | Qualidade de dados | Nota de qualidade: nota média das regras, por dimensão | 95 | 85 |
+
+Para mudar, crie `monitor_targets.json` na raiz do projeto, com a meta e a tolerância:
+
+```json
+{"dono": [100, 90], "nota": [98, 90]}
+```
+
+O que o monitor não mede aparece como não medido, com o motivo: documentos e conteúdo, dados mestres e de referência, e BI. A
+**acurácia** também fica de fora, porque exige comparar o dado com uma fonte de verdade.
+
+### Publicar a página ou avisar
+
+```bash
+daedaluspy monitor --output ./monitor
+daedaluspy monitor --check
+```
+
+O primeiro grava um retrato, que não se atualiza. O segundo sai com 3 se há problema crítico. Os dois usam o lugar cadastrado, se houver.
+
 ## Relatório do comitê
 
 ```bash

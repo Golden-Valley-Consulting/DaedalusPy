@@ -148,8 +148,8 @@ lake = AzureConfig.from_spark(spark, "datalake", "corplake")   # abfss:// com a 
   e `SYNAPSE_KEY_VAULT_LINKED_SERVICE=ls_keyvault`. São só nomes e URLs. Sem o linked service, o Synapse lê o
   cofre com a credencial de quem roda o notebook, e não com a identidade do workspace.
   Segredo não vai em configuração do pool.
-- Segredos: `NotebookKeyVaultProvider` usa `notebookutils.credentials.getSecret` (ou
-  `mssparkutils` em runtime antigo) com o nome do cofre. O `DefaultAzureCredential` não
+- Segredos: `NotebookKeyVaultProvider` usa `mssparkutils.credentials.getSecret`, com o nome
+  do cofre e o linked service. O `DefaultAzureCredential` não
   pega a identidade do workspace dentro do notebook. Por isso o lake vai por `from_spark` e
   os segredos por `SECRETS_PROVIDER=synapse`.
 - Papéis (menor privilégio), na identidade gerenciada do workspace:

@@ -288,6 +288,16 @@ def test_priv09_real_looking_personal_data_in_versioned_files(governed, cli_runn
     assert "PRIV-09" not in _codes(findings)
 
 
+def test_priv09_lake_url_is_not_an_email(governed, cli_runner):
+    job = governed / "job.json"
+    job.write_text('{"file": "abfss://jobs@contalake.dfs.core.windows.net/job.py"}\n', encoding="utf-8")
+    _, findings = _check(cli_runner)
+    assert "PRIV-09" not in _codes(findings)
+    job.write_text('{"file": "abfss://jobs@contalake.dfs.core.windows.net/fulana@empresa.com.br"}\n', encoding="utf-8")
+    _, findings = _check(cli_runner)
+    assert any(f["code"] == "PRIV-09" and f["file"].endswith("job.json") for f in findings)
+
+
 def _laws(root: Path, laws: str) -> None:
     _edit(root / "shop" / "governance" / "organization.py", "laws=(LGPD,))", f"laws={laws})")
 

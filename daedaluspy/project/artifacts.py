@@ -10,11 +10,13 @@ chamada do CLI e é o mesmo no envelope ``--json`` e nos artefatos daquela chama
 import json
 import os
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
 from daedaluspy import __version__
 
@@ -65,8 +67,24 @@ def current_invocation() -> Invocation:
     return _current
 
 
+_reading: ContextVar[Optional[Path]] = ContextVar("daedaluspy_reading", default=None)
+
+
+@contextmanager
+def reading(folder: Optional[Path]) -> Iterator[None]:
+    """Dentro do bloco, os artefatos são os de ``folder`` (os de outro ambiente, trazidos pelo ``monitor --from``). ``None`` não muda nada."""
+    token = _reading.set(None if folder is None else Path(folder))
+    try:
+        yield
+    finally:
+        _reading.reset(token)
+
+
 def artifacts_dir(project_dir: Path) -> Path:
     """``$DAEDALUSPY_ARTIFACTS_DIR`` ou ``<projeto>/.daedaluspy``."""
+    chosen = _reading.get()
+    if chosen is not None:
+        return chosen
     folder = os.environ.get(ARTIFACTS_ENV)
     return Path(folder) if folder else Path(project_dir).resolve() / ARTIFACTS_DIR
 
@@ -74,7 +92,7 @@ def artifacts_dir(project_dir: Path) -> Path:
 def run_results_dir(project_dir: Path) -> Path:
     """``$DAEDALUSPY_RUN_RESULTS_DIR`` ou a pasta de artefatos."""
     folder = os.environ.get(RUN_RESULTS_ENV)
-    return Path(folder) if folder else artifacts_dir(project_dir)
+    return Path(folder) if folder and _reading.get() is None else artifacts_dir(project_dir)
 
 
 ARTIFACTS_GITIGNORE = "# Artefatos do DaedalusPy (manifest, run_results, freshness...): fora do git.\n*\n"

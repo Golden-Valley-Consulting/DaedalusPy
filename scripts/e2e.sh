@@ -354,7 +354,7 @@ MOSTRA="--help" caso 2 "E2E-00 sem comando sai com 2 e aponta o --help" -- "$DAE
 # --help de todos os comandos e subcomandos pelo mesmo main() do executável, num processo só
 HELP_DIR="$OUT/ajuda"
 HELP_CMDS=(create-lib discover create-data create-service create-pipeline create-step build-wheel install-library check run
-    test doctor path upgrade ls lineage build backfill freshness show docs "docs generate" "docs serve" privacy
+    test doctor path upgrade ls lineage build backfill freshness show monitor docs "docs generate" "docs serve" privacy
     "privacy ropa" "privacy subject" "privacy erase" "privacy incident" "privacy ripd" retention governance "governance export" "governance quality" "governance report"
     "governance contract" audit "audit lake")
 apoio ajuda "$HELP_DIR" "${HELP_CMDS[@]}"

@@ -79,3 +79,20 @@ def test_open_client_local_root_and_failure_without_secret(rot, monkeypatch, tmp
         open_client("rot", Provider("azure", "datalake"), rot)
     assert info.value.code == "CONNECTION_FAILED"
     assert SECRET not in str(info.value) and SECRET not in str(info.value.fix)
+
+
+@pytest.mark.parametrize("path, expected", [(None, "spark"), ("/sql/1.0/warehouses/x", "env")])
+def test_unity_table_inside_databricks_uses_the_job_spark(monkeypatch, path, expected):
+    from daedaluspy.project import connections
+    from daedaluspy.project.runtime import Runtime
+
+    class Factory:
+        from_spark = staticmethod(lambda spark, catalog: ("spark", spark, catalog))
+        from_env = staticmethod(lambda environ, catalog, secrets=None: ("env", None, catalog))
+
+    monkeypatch.setattr(connections, "config_for", lambda *_: Factory)
+    monkeypatch.setattr(Runtime, "spark_session", lambda self: "session")
+    monkeypatch.setattr(Runtime, "secrets", lambda self, lib: None)
+    environ = {"DATABRICKS_RUNTIME_VERSION": "client.4", **({"DATABRICKS_HTTP_PATH": path} if path else {})}
+    client = open_client("rot", Provider("unity", "main"), None, environ)
+    assert client[0] == expected and client[2] == "main"

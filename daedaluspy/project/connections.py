@@ -13,14 +13,15 @@ e o cofre (``SECRETS_PROVIDER``) a ``<Config>.from_env(environ, container, secre
 Snowflake). Com ``LAKE_LOCAL_ROOT`` no ambiente, o lake é o local
 (``LocalConfig.from_env``), em qualquer provedor; banco e catálogo Iceberg viram um sqlite
 nessa pasta (``from_local``). ``LocalStorageProvider`` dispensa
-fábrica: ``provider.client()``. Credencial nunca passa pela mensagem de erro: ela
+fábrica: ``provider.client()``. Dentro do Databricks, sem ``DATABRICKS_HTTP_PATH``, a tabela do
+Unity Catalog abre pelo Spark do job (``from_spark``), sem SQL warehouse. Credencial nunca passa pela mensagem de erro: ela
 leva só o tipo da exceção.
 """
 import importlib
 import os
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from daedaluspy._validation import DaedalusError
 from daedaluspy.project.discovery import importable
@@ -88,15 +89,15 @@ def local_place(provider: Any, client: Any, path: str) -> str:
     return f"{folder.as_posix()} (tabela {path})"
 
 
-def open_client(lib: str, provider: Any, folder: Optional[Path] = None) -> Any:
-    """Cliente do container do ``provider`` (o mesmo que o pipeline usaria em produção)."""
+def open_client(lib: str, provider: Any, folder: Optional[Path] = None, environ: Optional[Mapping[str, str]] = None) -> Any:
+    """Cliente do container do ``provider`` (o mesmo que o pipeline usaria em produção), pelo ``environ`` recebido ou pelo do processo."""
     from daedaluspy.project.runtime import Runtime
 
     name = getattr(provider, "provider_name", "")
     local_client = getattr(provider, "client", None)
     if name == "local" and callable(local_client):
         return local_client()
-    environ = os.environ
+    environ = os.environ if environ is None else environ
     local = bool((environ.get(LOCAL_ROOT_ENV) or "").strip())
     files = getattr(provider, "stores_files", True)  # banco e catálogo Iceberg têm o local deles (from_local)
     factory = config_for(lib, "local" if local and files else name, folder)
@@ -106,7 +107,10 @@ def open_client(lib: str, provider: Any, folder: Optional[Path] = None) -> Any:
             raise ValueError("entidade sem container no storage_provider")
         if local:
             return factory.from_env(environ, container) if files else factory.from_local(environ, container)
-        secrets = Runtime(lambda _lib: folder, environ).secrets(lib)
+        runtime = Runtime(lambda _lib: folder, environ)
+        if name == "unity" and environ.get("DATABRICKS_RUNTIME_VERSION") and not environ.get("DATABRICKS_HTTP_PATH"):
+            return factory.from_spark(runtime.spark_session(), container)  # dentro do Databricks, a identidade é a do job
+        secrets = runtime.secrets(lib)
         return factory.from_env(environ, container, secrets=secrets)
     except Exception as exc:  # config ausente: só o tipo; a lib nunca põe valor de segredo na mensagem
         raise DaedalusError(

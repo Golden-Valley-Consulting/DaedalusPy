@@ -50,6 +50,8 @@ STORAGE_METHODS = {
 
 _CPF_FORMATTED = re.compile(r"(?<![\d.])(\d{3})\.(\d{3})\.(\d{3})-(\d{2})(?![\d])")
 _CPF_DIGITS = re.compile(r"(?<![\d])(\d{11})(?![\d])")
+# container@conta depois de abfss:// (abfs, wasb, wasbs) é endereço do Azure, não e-mail
+_LAKE_URL = re.compile(r"\b(?:abfss?|wasbs?)://[A-Za-z0-9\-$]+@")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@((?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,})")
 _PHONE = re.compile(r"(?<![\d])(?:\+55\s?)?\(?\d{2}\)?\s?9\d{4}-\d{4}(?![\d])")
 _RESERVED_DOMAINS = ("example.com", "example.org", "example.net", "exemplo.com", "exemplo.com.br")
@@ -245,6 +247,12 @@ def _parses_source(call: ast.Call) -> bool:
     )
 
 
+def _in_memory(call: ast.Call) -> bool:
+    """``pl.read_csv(io.BytesIO(resposta.content))``: abre o que já está em memória, não um caminho do lake."""
+    first = call.args[0] if call.args else None
+    return isinstance(first, ast.Call) and _dotted(first.func).split(".")[-1] in ("BytesIO", "StringIO")
+
+
 def direct_reads(source: str) -> List[Tuple[int, str]]:
     """``(linha, chamada)`` de cada leitura direta do lake no código (código que não compila: lista vazia)."""
     try:
@@ -253,8 +261,12 @@ def direct_reads(source: str) -> List[Tuple[int, str]]:
         return []
 
 
-def parse_reads(source: str) -> List[Tuple[int, str]]:
-    """Como ``direct_reads``, mas código que não compila levanta ``SyntaxError`` (quem chama avisa)."""
+def parse_reads(source: str, service: bool = False) -> List[Tuple[int, str]]:
+    """
+    Como ``direct_reads``, mas código que não compila levanta ``SyntaxError`` (quem chama avisa).
+    ``service``: código de ``<lib>/service/``, que abre a resposta da origem em memória; quem mascara é o
+    ``Source.service`` do pipeline.
+    """
     tree = ast.parse(source)
     found = []
     for node in ast.walk(tree):
@@ -270,7 +282,7 @@ def parse_reads(source: str) -> List[Tuple[int, str]]:
         head = owner.split(".")[0] if owner else ""
         last = owner.split(".")[-1] if owner else ""
         if name in READ_FUNCS and (head in READ_MODULES or last in READ_MODULES):
-            if _parses_source(node):
+            if _parses_source(node) or (service and _in_memory(node)):
                 continue
             found.append((node.lineno, f"{owner}.{name}"))
         elif name in ARROW_FUNCS and (head in ARROW_MODULES or last in ARROW_MODULES):
@@ -330,7 +342,7 @@ def lake_bypass(root: Path, code_dirs: Sequence[Path], lib_dirs: Sequence[Path])
         if not _is_code(path, roots, lib_dirs):
             continue
         try:
-            reads = parse_reads(path.read_text(encoding=_encoding(path), errors="replace"))
+            reads = parse_reads(path.read_text(encoding=_encoding(path), errors="replace"), service=_is_service(path, lib_dirs))
         except OSError as exc:
             hits.append(Hit(rel, 0, SKIPPED, f"sem acesso ao arquivo ({type(exc).__name__})"))
             continue
@@ -345,6 +357,12 @@ def lake_bypass(root: Path, code_dirs: Sequence[Path], lib_dirs: Sequence[Path])
         if h.file.endswith(".ipynb") or (root / h.file).suffix == "" or _is_code(root / h.file, roots, lib_dirs)
     ]
     return hits + code_skips
+
+
+def _is_service(path: Path, lib_dirs: Sequence[Path]) -> bool:
+    """Arquivo de ``<lib>/service/``."""
+    resolved = path.resolve()
+    return any(lib.resolve() / "service" in resolved.parents for lib in lib_dirs)
 
 
 def _is_code(path: Path, roots: Sequence[Path], lib_dirs: Sequence[Path]) -> bool:
@@ -400,7 +418,7 @@ def _personal_in_line(text: str, suffix: str, in_governance: bool) -> List[str]:
                     kinds.append("CPF")
                     break
     if not in_governance and suffix != ".md":
-        for match in _EMAIL.finditer(text):
+        for match in _EMAIL.finditer(_LAKE_URL.sub("", text)):
             if not reserved_email_domain(match.group(1)):
                 kinds.append("e-mail")
                 break
