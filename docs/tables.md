@@ -203,9 +203,6 @@ trecho pronto:
 | `SynapseConfig` | `SYNAPSE_HOST`, `SYNAPSE_USER`, `SYNAPSE_AUTHENTICATION`, `SYNAPSE_DRIVER` | `SYNAPSE_PASSWORD`, só quando há `SYNAPSE_USER`. Sem usuário, vale a managed identity |
 | `FabricWarehouseConfig` | As mesmas, com `FABRIC_WAREHOUSE_` no lugar de `SYNAPSE_` | `FABRIC_WAREHOUSE_PASSWORD`, idem |
 
-Para agir com um app registration ou com o login da pessoa, passe `access=`: veja
-[Credencial do pipeline](clouds.md#credencial-do-pipeline-app-registration-ou-a-pessoa).
-
 Cada conexão é de um banco só. Quando a fonte está num banco e o alvo em outro, o `create-pipeline` cria um
 parâmetro para cada um, com o nome do banco: `banco_erp` e `banco_dw`.
 

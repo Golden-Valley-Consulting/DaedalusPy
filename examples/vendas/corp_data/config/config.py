@@ -1,4 +1,4 @@
-# daedaluspy-template: config/config.py v2.3.0 sha256:120187d5d6f9bbd1
+# daedaluspy-template: config/config.py v2.3.0 sha256:cbd4c7db76572dcc
 """
 Conexões da biblioteca com os sistemas.
 
@@ -40,12 +40,6 @@ Ordem de cada ``from_env`` (a primeira que se aplica), no ambiente recebido:
    string, chave privada ou client secret (Key Vault, Secrets Manager, Secret
    Manager, Databricks secrets).
 
-Quem quer dizer a credencial do pipeline passa ``access`` (ou define a variável ``*_ACCESS`` da plataforma, que é
-o que o CLI lê). Com ela, a ordem acima não vale: só a credencial pedida é usada, e a falta dela é erro::
-
-    lake = AzureConfig.from_env(os.environ, container="datalake", secrets=cofre, access=Access.APP)  # app registration
-    lake = AzureConfig.from_env(os.environ, container="datalake", access=Access.USER)                # login da pessoa
-
 Tabela em banco ou em catálogo Iceberg recebe o ``Engine`` do SQLAlchemy ou o ``Catalog`` do pyiceberg::
 
     banco = TSQLConfig.from_env(os.environ, database="dw", secrets=cofre)
@@ -70,9 +64,6 @@ Variáveis (só nomes ficam no código; ``daedaluspy doctor`` diz quais estão d
 
 =================================== ===================================================
 LAKE_LOCAL_ROOT                     pasta do lake local (dev/CI), lida por LocalConfig.from_env
-AZURE_ACCESS, AWS_ACCESS, GOOGLE_ACCESS, DATABRICKS_ACCESS, SNOWFLAKE_ACCESS, MSSQL_ACCESS, SYNAPSE_ACCESS,
-FABRIC_WAREHOUSE_ACCESS             app (app registration ou equivalente) ou user (OAuth da pessoa); as variáveis
-                                    de cada modo estão em docs/clouds.md do DaedalusPy
 AZURE_STORAGE_ACCOUNT_URL           https://<conta>.blob.core.windows.net (managed identity)
 AZURE_STORAGE_ACCOUNT_NAME          conta, para o Spark montar abfss://
 AZURE_CLIENT_ID                     managed identity atribuída pelo usuário (opcional)
@@ -97,11 +88,7 @@ SECRETS_PROVIDER                    keyvault | synapse | fabric | aws | gcp | da
 """
 from __future__ import annotations
 
-import contextlib
-import json
 import os
-import struct
-import sys
 from dataclasses import MISSING, Field, dataclass, field, fields
 from enum import Enum
 from pathlib import Path
@@ -163,132 +150,6 @@ def _import(module: str, extra: str, package: str) -> Any:
         return __import__(module, fromlist=["_"])
     except ImportError as exc:
         raise ConfigError(f"Instale {package} para esta conexão: pip install <sua_lib>[{extra}].") from exc
-
-
-# --- a credencial do pipeline -------------------------------------------------------
-
-
-class Access(Enum):
-    """Com que credencial o pipeline age na plataforma. Sem ``access``, vale a identidade do ambiente ou o cofre."""
-
-    APP = "app"    # app registration, ou o equivalente: service principal, service account, access key, client OAuth
-    USER = "user"  # OAuth com a própria pessoa, pelo navegador da máquina dela; não serve para job agendado
-
-
-def _access(environ: Mapping[str, str], variable: str, access: Optional[Access]) -> Optional[Access]:
-    """O ``access`` recebido; sem ele, o da variável da plataforma; sem os dois, ``None`` (a ordem do ``from_env``)."""
-    if access is not None:
-        if not isinstance(access, Access):
-            raise ConfigError(f"access inválido: {access!r}. Use Access.APP ou Access.USER.")
-        return access
-    text = _get(environ, variable)
-    if text is None:
-        return None
-    try:
-        return Access(text.lower())
-    except ValueError:
-        raise ConfigError(f"{variable} deve ser app (app registration) ou user (OAuth da pessoa).") from None
-
-
-def _needed(environ: Mapping[str, str], access: Access, *names: str) -> Tuple[str, ...]:
-    """As variáveis que o ``access`` pede; a mensagem diz todas as que faltam de uma vez."""
-    values = {name: _get(environ, name) for name in names}
-    missing = [name for name, value in values.items() if not value]
-    if missing:
-        raise ConfigError(f"Acesso '{access.value}' incompleto: defina {', '.join(missing)}.")
-    return tuple(str(value) for value in values.values())
-
-
-def _login(what: str, sign_in: Callable[[], Any]) -> Any:
-    """O login da pessoa. O que o SDK escreve vai para o stderr (o stdout é do ``--json``); no erro sai só o tipo."""
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
-            return sign_in()
-    except Exception as exc:  # o texto do SDK pode trazer código ou token do login
-        raise ConfigError(f"O login {what} não terminou ({type(exc).__name__}). Ele abre o navegador da máquina que roda o "
-                          "pipeline: em servidor ou job agendado, use Access.APP.") from None
-
-
-_STORAGE_SCOPE = "https://storage.azure.com/.default"
-
-
-def _entra_credential(environ: Mapping[str, str], access: Access, secrets: Optional[SecretProvider], extra: str,
-                      scope: str) -> Any:
-    """A credencial do Entra ID: o app registration com o secret do cofre, ou a pessoa pelo navegador."""
-    tenant, client_id = _needed(environ, access, "AZURE_APP_TENANT", "AZURE_APP_CLIENT_ID")
-    identity = _import("azure.identity", extra, "azure-identity")
-    if access is Access.USER:
-        person = identity.InteractiveBrowserCredential(tenant_id=tenant, client_id=client_id)
-        _login("do Entra ID", lambda: person.authenticate(scopes=[scope]))  # um login só, na abertura; depois o SDK renova
-        return person
-    secret = _vault(secrets, "AZURE_APP_CLIENT_SECRET").get_secret("AZURE_APP_CLIENT_SECRET")
-    return identity.ClientSecretCredential(tenant_id=tenant, client_id=client_id, client_secret=secret)
-
-
-def _aws_session(environ: Mapping[str, str], access: Optional[Access], secrets: Optional[SecretProvider], extra: str,
-                 region: Optional[str]) -> Any:
-    """A sessão do boto3: a cadeia padrão, a access key da aplicação ou o login do IAM Identity Center."""
-    session = _import("boto3", extra, "boto3").session.Session
-    if access is None:
-        return session(region_name=region)
-    if access is Access.APP:
-        (key,) = _needed(environ, access, "AWS_ACCESS_KEY_ID")
-        secret = _vault(secrets, "AWS_SECRET_ACCESS_KEY").get_secret("AWS_SECRET_ACCESS_KEY")
-        return session(aws_access_key_id=key, aws_secret_access_key=secret, region_name=region)
-    (profile,) = _needed(environ, access, "AWS_PROFILE")
-    try:
-        opened = session(profile_name=profile, region_name=region)
-        credentials = opened.get_credentials()
-        if credentials is not None:
-            credentials.get_frozen_credentials()
-    except Exception as exc:  # perfil que não existe, login vencido: o tipo basta
-        raise ConfigError(f"O perfil de AWS_PROFILE não tem login válido ({type(exc).__name__}): rode "
-                          f"'aws sso login --profile {profile}'.") from None
-    if credentials is None or credentials.method in ("shared-credentials-file", "config-file", "env"):
-        raise ConfigError("O perfil de AWS_PROFILE não usa o login da pessoa: configure com 'aws configure sso', ou use "
-                          "Access.APP para access key.")
-    return opened
-
-
-_GOOGLE_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
-_LOGIN_SECONDS = 300  # o mesmo limite do azure-identity: login abandonado não prende o processo
-
-
-def _google_credentials(environ: Mapping[str, str], access: Access, secrets: Optional[SecretProvider], extra: str) -> Any:
-    """A service account com a chave do cofre, ou a pessoa pelo client OAuth do tipo desktop."""
-    if access is Access.APP:
-        text = _vault(secrets, "GOOGLE_SERVICE_ACCOUNT_KEY").get_secret("GOOGLE_SERVICE_ACCOUNT_KEY")
-        module = _import("google.oauth2.service_account", extra, "google-auth")
-        try:
-            return module.Credentials.from_service_account_info(json.loads(text), scopes=list(_GOOGLE_SCOPES))
-        except (ValueError, TypeError, AttributeError):  # sem "from exc": o texto do parser pode citar a chave
-            raise ConfigError("GOOGLE_SERVICE_ACCOUNT_KEY não é o JSON de uma chave de service account (o valor não é "
-                              "mostrado).") from None
-    (client_id,) = _needed(environ, access, "GOOGLE_APP_CLIENT_ID")
-    secret = _vault(secrets, "GOOGLE_APP_CLIENT_SECRET").get_secret("GOOGLE_APP_CLIENT_SECRET")
-    flow = _import("google_auth_oauthlib.flow", extra, "google-auth-oauthlib").InstalledAppFlow.from_client_config(
-        {"installed": {"client_id": client_id, "client_secret": secret, "redirect_uris": ["http://localhost"],
-                       "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-                       "token_uri": "https://oauth2.googleapis.com/token"}}, scopes=list(_GOOGLE_SCOPES))
-    return _login("do Google", lambda: flow.run_local_server(port=0, timeout_seconds=_LOGIN_SECONDS))
-
-
-_DATABRICKS_LOGIN = "databricks-cli"  # o client público do SDK: sem ele, o SDK usaria o service principal do ambiente
-
-
-def _databricks_workspace(environ: Mapping[str, str], access: Access, secrets: Optional[SecretProvider], extra: str) -> Any:
-    """``WorkspaceClient`` com o service principal (OAuth M2M) ou com a pessoa (OAuth U2M, pelo navegador)."""
-    if access is Access.APP:
-        host, client_id = _needed(environ, access, "DATABRICKS_HOST", "DATABRICKS_CLIENT_ID")
-        settings = {"client_id": client_id, "auth_type": "oauth-m2m",
-                    "client_secret": _vault(secrets, "DATABRICKS_CLIENT_SECRET").get_secret("DATABRICKS_CLIENT_SECRET")}
-    else:
-        (host,) = _needed(environ, access, "DATABRICKS_HOST")
-        settings = {"auth_type": "external-browser", "client_id": _DATABRICKS_LOGIN}
-    client = _import("databricks.sdk", extra, "databricks-sdk").WorkspaceClient
-    if access is Access.USER:
-        return _login("do Databricks", lambda: client(host=host, **settings))
-    return client(host=host, **settings)
 
 
 # --- configs lidas de variáveis (modelo da 1.x) -------------------------------------
@@ -451,14 +312,8 @@ class AzureConfig(BaseConfig, CloudConfig):
         "AZURE_STORAGE_ACCOUNT_URL": "conta (https://<conta>.blob.core.windows.net), com managed identity",
         "AZURE_STORAGE_ACCOUNT_NAME": "conta, para o Spark (abfss://)",
         "AZURE_CLIENT_ID": "managed identity atribuída pelo usuário (opcional)",
-        "AZURE_ACCESS": "app (app registration) ou user (OAuth da pessoa); sem ela, a identidade do ambiente",
-        "AZURE_APP_TENANT": "tenant do app registration (com AZURE_ACCESS)",
-        "AZURE_APP_CLIENT_ID": "client id do app registration (com AZURE_ACCESS)",
     }
-    secrets = {
-        "AZURE_STORAGE_CONNECTION_STRING": "connection string (Azurite ou chave de conta), do cofre",
-        "AZURE_APP_CLIENT_SECRET": "secret do app registration, do cofre (AZURE_ACCESS=app)",
-    }
+    secrets = {"AZURE_STORAGE_CONNECTION_STRING": "connection string (Azurite ou chave de conta), do cofre"}
 
     def container_client(self, account_url: str, container: str) -> Any:
         """``ContainerClient`` do container, com o service principal desta config (``credential()``)."""
@@ -467,36 +322,12 @@ class AzureConfig(BaseConfig, CloudConfig):
             raise ConfigError("account_url do Azure: https://<conta>.blob.core.windows.net.")
         return blob.ContainerClient(account_url, container_name=_container(container), credential=self.credential())
 
-    def spark_file_system(self, spark: Any, container: str, account: str) -> SparkFileSystem:
-        """Lake pelo Spark em ``abfss://``, com o app registration desta config no lugar da identidade do cluster.
-
-        Chame antes de o Spark abrir a conta: o Hadoop guarda o acesso já aberto. Só no Spark clássico.
-        """
-        lake = self.from_spark(spark, container, account)
-        host = f"{account}.dfs.core.windows.net"
-        hadoop = spark.sparkContext._jsc.hadoopConfiguration()  # vale nos nós e não aparece em spark.conf
-        for key, value in (
-            ("account.auth.type", "OAuth"),
-            ("account.oauth.provider.type", "org.apache.hadoop.fs.azurebfs.oauth2.ClientCredsTokenProvider"),
-            ("account.oauth2.client.endpoint", f"https://login.microsoftonline.com/{self.AZURE_APP_TENANT}/oauth2/token"),
-            ("account.oauth2.client.id", self.AZURE_APP_CLIENT_ID),
-            ("account.oauth2.client.secret", self.AZURE_APP_CLIENT_SECRET),
-        ):
-            hadoop.set(f"fs.azure.{key}.{host}", value)
-        return lake
-
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], container: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
-        """``ContainerClient`` do container pelo ambiente recebido, com a credencial de ``access`` se vier."""
+    def from_env(cls, environ: Mapping[str, str], container: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """``ContainerClient`` do container pelo ambiente recebido."""
         name = _container(container)
-        chosen = _access(environ, "AZURE_ACCESS", access)
         blob = _import("azure.storage.blob", "azure", "azure-storage-blob")
         account_url = _get(environ, "AZURE_STORAGE_ACCOUNT_URL")
-        if chosen is not None:
-            (account_url,) = _needed(environ, chosen, "AZURE_STORAGE_ACCOUNT_URL")
-            return blob.ContainerClient(account_url, container_name=name,
-                                        credential=_entra_credential(environ, chosen, secrets, cls.extra, _STORAGE_SCOPE))
         if account_url:
             identity = _import("azure.identity", "azure", "azure-identity")
             credential = identity.DefaultAzureCredential(exclude_interactive_browser_credential=True)
@@ -545,24 +376,16 @@ class OneLakeConfig(CloudConfig):
     variables = {
         "ONELAKE_WORKSPACE": "workspace do Fabric (nome ou GUID)",
         "ONELAKE_LAKEHOUSE": "lakehouse, para o Spark (abfss://)",
-        "AZURE_ACCESS": "app (app registration) ou user (OAuth da pessoa); sem ela, a identidade do ambiente",
-        "AZURE_APP_TENANT": "tenant do app registration (com AZURE_ACCESS)",
-        "AZURE_APP_CLIENT_ID": "client id do app registration (com AZURE_ACCESS)",
     }
-    secrets = {"AZURE_APP_CLIENT_SECRET": "secret do app registration, do cofre (AZURE_ACCESS=app)"}
     BLOB_ENDPOINT: ClassVar[str] = "https://onelake.blob.fabric.microsoft.com"
     DFS_HOST: ClassVar[str] = "onelake.dfs.fabric.microsoft.com"
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], workspace: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
-        """``ContainerClient`` do workspace no OneLake, com a identidade do Fabric ou a credencial de ``access``."""
-        chosen = _access(environ, "AZURE_ACCESS", access)
+    def from_env(cls, environ: Mapping[str, str], workspace: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """``ContainerClient`` do workspace no OneLake, com a identidade do Fabric (o ambiente não muda nada)."""
+        _get(environ, "ONELAKE_WORKSPACE")  # confere que o ambiente veio, como nas outras fábricas
         name = _container(workspace, "workspace")
         blob = _import("azure.storage.blob", "azure", "azure-storage-blob")
-        if chosen is not None:
-            return blob.ContainerClient(cls.BLOB_ENDPOINT, container_name=name,
-                                        credential=_entra_credential(environ, chosen, secrets, cls.extra, _STORAGE_SCOPE))
         identity = _import("azure.identity", "azure", "azure-identity")
         credential = identity.DefaultAzureCredential(exclude_interactive_browser_credential=True)
         return blob.ContainerClient(cls.BLOB_ENDPOINT, container_name=name, credential=credential)
@@ -591,18 +414,14 @@ class AWSConfig(BaseConfig, CloudConfig):
         "AWS_REGION": "região do bucket",
         "AWS_PROFILE": "perfil local (só dev; no job vale o papel IAM)",
         "AWS_ENDPOINT_URL_S3": "endpoint alternativo (MinIO/LocalStack em dev)",
-        "AWS_ACCESS": "app (access key da aplicação) ou user (login do IAM Identity Center); sem ela, o papel IAM",
-        "AWS_ACCESS_KEY_ID": "access key da aplicação (AWS_ACCESS=app)",
     }
-    secrets = {"AWS_SECRET_ACCESS_KEY": "secret da access key, do cofre (AWS_ACCESS=app)"}
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], container: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
+    def from_env(cls, environ: Mapping[str, str], container: str, secrets: Optional[SecretProvider] = None) -> Any:
         """``Bucket`` do boto3, na região do ambiente recebido (AWS_REGION ou AWS_DEFAULT_REGION)."""
         name = _container(container)
-        session = _aws_session(environ, _access(environ, "AWS_ACCESS", access), secrets, cls.extra,
-                               _get(environ, "AWS_REGION") or _get(environ, "AWS_DEFAULT_REGION"))
+        boto3 = _import("boto3", "aws", "boto3")
+        session = boto3.session.Session(region_name=_get(environ, "AWS_REGION") or _get(environ, "AWS_DEFAULT_REGION"))
         return session.resource("s3").Bucket(name)
 
     @classmethod
@@ -627,26 +446,14 @@ class GoogleConfig(BaseConfig, CloudConfig):
     variables = {
         "GOOGLE_CLOUD_PROJECT": "projeto do GCP",
         "GOOGLE_APPLICATION_CREDENTIALS": "arquivo de credencial (só dev; no job vale a service account)",
-        "GOOGLE_ACCESS": "app (chave da service account) ou user (OAuth da pessoa); sem ela, a service account do job",
-        "GOOGLE_APP_CLIENT_ID": "client OAuth do tipo desktop (GOOGLE_ACCESS=user)",
-    }
-    secrets = {
-        "GOOGLE_SERVICE_ACCOUNT_KEY": "JSON da chave da service account, do cofre (GOOGLE_ACCESS=app)",
-        "GOOGLE_APP_CLIENT_SECRET": "secret do client OAuth, do cofre (GOOGLE_ACCESS=user)",
     }
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], container: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
+    def from_env(cls, environ: Mapping[str, str], container: str, secrets: Optional[SecretProvider] = None) -> Any:
         """``Bucket`` do google-cloud-storage, no projeto do ambiente recebido (GOOGLE_CLOUD_PROJECT)."""
         name = _container(container)
         storage = _import("google.cloud.storage", "gcp", "google-cloud-storage")
-        project = _get(environ, "GOOGLE_CLOUD_PROJECT")
-        chosen = _access(environ, "GOOGLE_ACCESS", access)
-        if chosen is not None:
-            (project,) = _needed(environ, chosen, "GOOGLE_CLOUD_PROJECT")
-            return storage.Client(project=project, credentials=_google_credentials(environ, chosen, secrets, cls.extra)).bucket(name)
-        return storage.Client(project=project).bucket(name)
+        return storage.Client(project=_get(environ, "GOOGLE_CLOUD_PROJECT")).bucket(name)
 
     @classmethod
     def from_spark(cls, spark: Any, container: str) -> SparkFileSystem:
@@ -664,18 +471,13 @@ class DatabricksConfig(CloudConfig):
         "DATABRICKS_RUNTIME_VERSION": "presente no cluster (lê o volume montado)",
         "DATABRICKS_HOST": "workspace (fora do cluster)",
         "DATABRICKS_CLIENT_ID": "service principal OAuth M2M (fora do cluster)",
-        "DATABRICKS_ACCESS": "app (service principal) ou user (OAuth da pessoa)",
     }
     secrets = {"DATABRICKS_CLIENT_SECRET": "secret do service principal, do cofre (fora do cluster)"}
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], volume: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
+    def from_env(cls, environ: Mapping[str, str], volume: str, secrets: Optional[SecretProvider] = None) -> Any:
         """``DatabricksVolume`` do volume (``catalogo.schema.volume``), pelo ambiente recebido."""
         name = _container(volume, "volume (catalogo.schema.volume)")
-        chosen = _access(environ, "DATABRICKS_ACCESS", access)
-        if chosen is not None:  # também no cluster: o volume montado usaria a identidade dele, não a pedida
-            return DatabricksVolume(name, workspace=_databricks_workspace(environ, chosen, secrets, cls.extra))
         if _get(environ, "DATABRICKS_RUNTIME_VERSION"):
             return DatabricksVolume(name)
         sdk = _import("databricks.sdk", "databricks", "databricks-sdk")
@@ -706,20 +508,15 @@ class SnowflakeConfig(CloudConfig):
         "SNOWFLAKE_WAREHOUSE": "warehouse (opcional para PUT/GET)",
         "SNOWFLAKE_AUTHENTICATOR": "WORKLOAD_IDENTITY (sem segredo) ou SNOWFLAKE_JWT (padrão)",
         "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": "AWS, AZURE ou GCP (com WORKLOAD_IDENTITY)",
-        "SNOWFLAKE_ACCESS": "app (client OAuth do app registration) ou user (OAuth da pessoa), no lugar de SNOWFLAKE_AUTHENTICATOR",
-        "SNOWFLAKE_OAUTH_CLIENT_ID": "client id do app registration (SNOWFLAKE_ACCESS=app)",
-        "SNOWFLAKE_OAUTH_TOKEN_URL": "endereço do token no provedor de identidade (SNOWFLAKE_ACCESS=app)",
-        "SNOWFLAKE_OAUTH_SCOPE": "escopo do token (SNOWFLAKE_ACCESS=app)",
     }
     secrets = {
         "SNOWFLAKE_PRIVATE_KEY": "chave privada PEM do usuário de serviço, do cofre (SNOWFLAKE_JWT)",
         "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE": "senha da chave privada, se houver",
-        "SNOWFLAKE_OAUTH_CLIENT_SECRET": "secret do app registration, do cofre (SNOWFLAKE_ACCESS=app)",
     }
 
     @classmethod
     def connect(cls, environ: Mapping[str, str], secrets: Optional[SecretProvider] = None,
-                database: Optional[str] = None, access: Optional[Access] = None) -> Any:
+                database: Optional[str] = None) -> Any:
         """Conexão do snowflake-connector-python pelo ambiente recebido, sem senha, no banco ``database`` se vier."""
         connector = _import("snowflake.connector", "snowflake", "snowflake-connector-python")
         account = _get(environ, "SNOWFLAKE_ACCOUNT")
@@ -731,19 +528,6 @@ class SnowflakeConfig(CloudConfig):
         for key, var in (("role", "SNOWFLAKE_ROLE"), ("warehouse", "SNOWFLAKE_WAREHOUSE")):
             if _get(environ, var):
                 params[key] = _get(environ, var)
-        chosen = _access(environ, "SNOWFLAKE_ACCESS", access)
-        if chosen is Access.USER:  # a integração SNOWFLAKE$LOCAL_APPLICATION já vem na conta: nada a registrar
-            if _get(environ, "SNOWFLAKE_USER"):
-                params["user"] = _get(environ, "SNOWFLAKE_USER")
-            return _login("do Snowflake", lambda: connector.connect(authenticator="OAUTH_AUTHORIZATION_CODE", **params))
-        if chosen is Access.APP:
-            client_id, token_url, scope = _needed(
-                environ, chosen, "SNOWFLAKE_OAUTH_CLIENT_ID", "SNOWFLAKE_OAUTH_TOKEN_URL", "SNOWFLAKE_OAUTH_SCOPE")
-            if urlsplit(token_url).scheme != "https":
-                raise ConfigError("SNOWFLAKE_OAUTH_TOKEN_URL precisa começar com https://: o secret vai nesse pedido.")
-            secret = _vault(secrets, "SNOWFLAKE_OAUTH_CLIENT_SECRET").get_secret("SNOWFLAKE_OAUTH_CLIENT_SECRET")
-            return connector.connect(authenticator="OAUTH_CLIENT_CREDENTIALS", oauth_client_id=client_id,
-                                     oauth_client_secret=secret, oauth_token_request_url=token_url, oauth_scope=scope, **params)
         authenticator = (_get(environ, "SNOWFLAKE_AUTHENTICATOR") or "SNOWFLAKE_JWT").upper()
         if authenticator == "WORKLOAD_IDENTITY":
             provider = _get(environ, "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER")
@@ -779,11 +563,10 @@ class SnowflakeConfig(CloudConfig):
         return der
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], stage: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
+    def from_env(cls, environ: Mapping[str, str], stage: str, secrets: Optional[SecretProvider] = None) -> Any:
         """``SnowflakeStage`` do stage (``banco.schema.stage``), pela conexão do ambiente recebido."""
         name = _container(stage, "stage (banco.schema.stage)")
-        return SnowflakeStage(cls.connect(environ, secrets, access=access), name)
+        return SnowflakeStage(cls.connect(environ, secrets), name)
 
 
 def _engine(url: Any, extra: str, **options: Any) -> Any:
@@ -897,13 +680,8 @@ class TSQLConfig(BaseConfig, CloudConfig):
         "MSSQL_AUTHENTICATION": "modo do Entra ID (padrão ActiveDirectoryMsi sem usuário; ActiveDirectoryServicePrincipal)",
         "MSSQL_DRIVER": "driver ODBC instalado (padrão ODBC Driver 18 for SQL Server)",
         "MSSQL_TRUST_SERVER_CERTIFICATE": "yes aceita certificado próprio (só dev)",
-        "MSSQL_ACCESS": "app (app registration) ou user (OAuth da pessoa)",
-        "AZURE_APP_TENANT": "tenant do app registration (MSSQL_ACCESS=user)",
-        "AZURE_APP_CLIENT_ID": "client id do app registration (MSSQL_ACCESS=user)",
     }
     secrets = {"MSSQL_PASSWORD": "senha do usuário ou secret do service principal, do cofre"}
-    ENTRA_SCOPE: ClassVar[str] = "https://database.windows.net/.default"
-    ACCESS_TOKEN: ClassVar[int] = 1256  # SQL_COPT_SS_ACCESS_TOKEN, do driver ODBC da Microsoft
 
     def engine(self) -> Any:
         """O ``Engine`` do banco MSSQL_NAME, com o usuário e a senha desta config."""
@@ -919,47 +697,28 @@ class TSQLConfig(BaseConfig, CloudConfig):
         return _engine(url, "tsql", fast_executemany=True, **options)
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
-        """``Engine`` do SQL Server pelo ambiente recebido: managed identity, usuário com a senha do cofre, ou ``access``."""
-        return cls._from_variables("MSSQL", "SQL Server", environ, database, secrets, access)
+    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """``Engine`` do SQL Server pelo ambiente recebido: managed identity, ou usuário com a senha do cofre."""
+        return cls._from_variables("MSSQL", "SQL Server", environ, database, secrets)
 
     @classmethod
     def _from_variables(cls, prefix: str, label: str, environ: Mapping[str, str], database: str,
-                        secrets: Optional[SecretProvider], access: Optional[Access], **options: Any) -> Any:
+                        secrets: Optional[SecretProvider], **options: Any) -> Any:
         """O ``Engine`` com as variáveis ``<prefix>_*``: SQL Server, Synapse e Fabric falam o mesmo protocolo."""
         name = _container(database, "banco")
         host = _get(environ, f"{prefix}_HOST")
         if not host:
             raise ConfigError(f"{label} não configurado: defina {prefix}_HOST (e {prefix}_USER, se não usar managed identity).")
-        chosen = _access(environ, f"{prefix}_ACCESS", access)
         user, authentication = _get(environ, f"{prefix}_USER"), _get(environ, f"{prefix}_AUTHENTICATION")
-        if chosen is Access.APP:
-            (user,), authentication = _needed(environ, chosen, f"{prefix}_USER"), "ActiveDirectoryServicePrincipal"
-        elif chosen is Access.USER:  # o token vai na conexão: o driver ODBC só abre o navegador no Windows
-            user = authentication = None
         managed = (authentication or "").lower() in ("activedirectorymsi", "activedirectorymanagedidentity")
         password = _vault(secrets, f"{prefix}_PASSWORD").get_secret(f"{prefix}_PASSWORD") if user and not managed else None
         query = {"driver": _get(environ, f"{prefix}_DRIVER") or "ODBC Driver 18 for SQL Server"}
-        if chosen is not Access.USER and (authentication or not user):
+        if authentication or not user:
             query["Authentication"] = authentication or "ActiveDirectoryMsi"
         trust = _get(environ, f"{prefix}_TRUST_SERVER_CERTIFICATE")
         if trust:
             query["TrustServerCertificate"] = trust
-        port = _port(environ, f"{prefix}_PORT") or 1433
-        if chosen is not Access.USER:
-            return cls._connect(host, port, name, query, user, password, **options)
-        credential = _entra_credential(environ, chosen, secrets, cls.extra, cls.ENTRA_SCOPE)
-        engine = cls._connect(host, port, name, query, None, None, **options)
-
-        def with_token(_dialect: Any, _record: Any, args: Any, params: Dict[str, Any]) -> None:
-            """Cada conexão nova leva um token válido, que a credencial renova sozinha."""
-            args[0] = args[0].replace(";Trusted_Connection=Yes", "")  # o driver recusa os dois juntos
-            token = credential.get_token(cls.ENTRA_SCOPE).token.encode("utf-16-le")
-            params["attrs_before"] = {cls.ACCESS_TOKEN: struct.pack(f"<I{len(token)}s", len(token), token)}
-
-        _import("sqlalchemy.event", cls.extra, "sqlalchemy").listen(engine, "do_connect", with_token)
-        return engine
+        return cls._connect(host, _port(environ, f"{prefix}_PORT") or 1433, name, query, user, password, **options)
 
     @classmethod
     def from_local(cls, environ: Mapping[str, str], database: str) -> Any:
@@ -1027,32 +786,25 @@ class UnityCatalogConfig(CloudConfig):
         "DATABRICKS_HOST": "workspace",
         "DATABRICKS_HTTP_PATH": "SQL warehouse (/sql/1.0/warehouses/<id>)",
         "DATABRICKS_CLIENT_ID": "service principal OAuth M2M",
-        "DATABRICKS_ACCESS": "app (service principal) ou user (OAuth da pessoa)",
     }
     secrets = {"DATABRICKS_CLIENT_SECRET": "secret do service principal, do cofre"}
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], catalog: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
-        """``Engine`` do SQL warehouse no catálogo ``catalog``, com o service principal ou, em ``Access.USER``, a pessoa."""
+    def from_env(cls, environ: Mapping[str, str], catalog: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """``Engine`` do SQL warehouse no catálogo ``catalog``, com o service principal do ambiente recebido."""
         name = _container(catalog, "catálogo")
-        person = _access(environ, "DATABRICKS_ACCESS", access) is Access.USER
-        names = ("DATABRICKS_HOST", "DATABRICKS_HTTP_PATH") + (() if person else ("DATABRICKS_CLIENT_ID",))
+        names = ("DATABRICKS_HOST", "DATABRICKS_HTTP_PATH", "DATABRICKS_CLIENT_ID")
         values = {n: _get(environ, n) for n in names}
         missing = [n for n, value in values.items() if not value]
         if missing:
-            raise ConfigError(f"SQL warehouse não configurado: defina {', '.join(missing)}"
-                              f"{'' if person else ', com DATABRICKS_CLIENT_SECRET no cofre'}. No notebook ou no job, use UnityCatalogConfig.from_spark(spark, catalog).")
+            raise ConfigError(f"SQL warehouse não configurado: defina {', '.join(missing)}, com DATABRICKS_CLIENT_SECRET no "
+                              "cofre. No notebook ou no job, use UnityCatalogConfig.from_spark(spark, catalog).")
         host = str(values["DATABRICKS_HOST"]).removeprefix("https://").rstrip("/")
-        secret = None if person else _vault(secrets, "DATABRICKS_CLIENT_SECRET").get_secret("DATABRICKS_CLIENT_SECRET")
+        secret = _vault(secrets, "DATABRICKS_CLIENT_SECRET").get_secret("DATABRICKS_CLIENT_SECRET")
         _import("databricks.sqlalchemy", cls.extra, "databricks-sqlalchemy")
         core = _import("databricks.sdk.core", cls.extra, "databricks-sdk")
-        signed_in = _login("do Databricks", lambda: core.Config(
-            host=f"https://{host}", auth_type="external-browser", client_id=_DATABRICKS_LOGIN)) if person else None
 
         def credentials() -> Any:
-            if signed_in is not None:  # um login só; o SDK renova o token em cada pedido
-                return signed_in.authenticate
             return core.oauth_service_principal(
                 core.Config(host=f"https://{host}", client_id=values["DATABRICKS_CLIENT_ID"], client_secret=secret))
 
@@ -1077,13 +829,12 @@ class SnowflakeDatabaseConfig(SnowflakeConfig):
     cloud = "snowflake_db"
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
+    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None) -> Any:
         """Conexão do snowflake-connector-python no banco ``database``, pelo ambiente recebido."""
         name = _container(database, "banco")
         if not _get(environ, "SNOWFLAKE_WAREHOUSE"):
             raise ConfigError("Defina SNOWFLAKE_WAREHOUSE: ler e gravar tabela usa um warehouse.")
-        return cls.connect(environ, secrets, database=name, access=access)
+        return cls.connect(environ, secrets, database=name)
 
     @classmethod
     def from_local(cls, environ: Mapping[str, str], database: str) -> Any:
@@ -1100,25 +851,14 @@ class BigQueryConfig(CloudConfig):
     variables = {
         "BIGQUERY_LOCATION": "região dos datasets (ex.: southamerica-east1); sem ela vale o padrão do projeto",
         "GOOGLE_APPLICATION_CREDENTIALS": "arquivo de credencial (só dev; no job vale a service account)",
-        "GOOGLE_ACCESS": "app (chave da service account) ou user (OAuth da pessoa); sem ela, a service account do job",
-        "GOOGLE_APP_CLIENT_ID": "client OAuth do tipo desktop (GOOGLE_ACCESS=user)",
-    }
-    secrets = {
-        "GOOGLE_SERVICE_ACCOUNT_KEY": "JSON da chave da service account, do cofre (GOOGLE_ACCESS=app)",
-        "GOOGLE_APP_CLIENT_SECRET": "secret do client OAuth, do cofre (GOOGLE_ACCESS=user)",
     }
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], project: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
+    def from_env(cls, environ: Mapping[str, str], project: str, secrets: Optional[SecretProvider] = None) -> Any:
         """``Client`` do google-cloud-bigquery no projeto ``project``."""
         name = _container(project, "projeto")
         location = _get(environ, "BIGQUERY_LOCATION")
-        client = _import("google.cloud.bigquery", cls.extra, "google-cloud-bigquery").Client
-        chosen = _access(environ, "GOOGLE_ACCESS", access)
-        if chosen is not None:
-            return client(project=name, location=location, credentials=_google_credentials(environ, chosen, secrets, cls.extra))
-        return client(project=name, location=location)
+        return _import("google.cloud.bigquery", cls.extra, "google-cloud-bigquery").Client(project=name, location=location)
 
     @classmethod
     def from_local(cls, environ: Mapping[str, str], project: str) -> Any:
@@ -1139,24 +879,14 @@ class RedshiftConfig(CloudConfig):
         "REDSHIFT_CLUSTER": "cluster provisionado, para a credencial temporária do papel IAM",
         "REDSHIFT_USER": "usuário de serviço, no lugar do papel IAM",
         "AWS_REGION": "região do Redshift",
-        "AWS_PROFILE": "perfil do aws configure sso (AWS_ACCESS=user)",
-        "AWS_ACCESS": "app (access key da aplicação) ou user (login do IAM Identity Center); sem ela, o papel IAM",
-        "AWS_ACCESS_KEY_ID": "access key da aplicação (AWS_ACCESS=app)",
     }
-    secrets = {
-        "REDSHIFT_PASSWORD": "senha do usuário de serviço, do cofre (só com REDSHIFT_USER)",
-        "AWS_SECRET_ACCESS_KEY": "secret da access key, do cofre (AWS_ACCESS=app)",
-    }
+    secrets = {"REDSHIFT_PASSWORD": "senha do usuário de serviço, do cofre (só com REDSHIFT_USER)"}
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
+    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None) -> Any:
         """``Engine`` do banco ``database`` pelo ambiente recebido. O TLS é o do dialeto, que confere o certificado."""
         name = _container(database, "banco")
         host, user = _get(environ, "REDSHIFT_HOST"), _get(environ, "REDSHIFT_USER")
-        chosen = _access(environ, "AWS_ACCESS", access)
-        if chosen is not None:  # quem age é a credencial pedida, não o usuário do banco
-            user = None
         workgroup, cluster = _get(environ, "REDSHIFT_WORKGROUP"), _get(environ, "REDSHIFT_CLUSTER")
         if not host or not (user or workgroup or cluster):
             raise ConfigError("Redshift não configurado: defina REDSHIFT_HOST e REDSHIFT_WORKGROUP ou REDSHIFT_CLUSTER (papel "
@@ -1168,7 +898,7 @@ class RedshiftConfig(CloudConfig):
             database=name)
         engine = _engine(url, cls.extra)
         if not user:
-            session = _aws_session(environ, chosen, secrets, cls.extra, _get(environ, "AWS_REGION"))
+            session = _import("boto3", cls.extra, "boto3").session.Session(region_name=_get(environ, "AWS_REGION"))
 
             def temporary(_dialect: Any, _record: Any, _args: Any, params: Dict[str, Any]) -> None:
                 """Cada conexão nova pede a própria credencial, que vale por pouco tempo."""
@@ -1197,18 +927,13 @@ class GlueConfig(CloudConfig):
     packages = ("pyiceberg", "boto3")
     variables = {
         "AWS_REGION": "região do Glue e do bucket",
-        "AWS_PROFILE": "perfil do aws configure sso (AWS_ACCESS=user)",
-        "AWS_ACCESS": "app (access key da aplicação) ou user (login do IAM Identity Center); sem ela, o papel IAM",
-        "AWS_ACCESS_KEY_ID": "access key da aplicação (AWS_ACCESS=app)",
         "GLUE_CATALOG_ID": "conta dona do catálogo, se não for a do job (opcional)",
         "AWS_ENDPOINT_URL_GLUE": "endpoint alternativo do Glue (LocalStack em dev)",
         "AWS_ENDPOINT_URL_S3": "endpoint alternativo do S3 (MinIO/LocalStack em dev)",
     }
-    secrets = {"AWS_SECRET_ACCESS_KEY": "secret da access key, do cofre (AWS_ACCESS=app)"}
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], bucket: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
+    def from_env(cls, environ: Mapping[str, str], bucket: str, secrets: Optional[SecretProvider] = None) -> Any:
         """``Catalog`` do pyiceberg sobre o Glue; as tabelas ficam em ``s3://<bucket>/<banco>.db/<tabela>``."""
         name = _container(bucket, "bucket")
         properties = {"type": "glue", "warehouse": f"s3://{name}"}
@@ -1217,16 +942,7 @@ class GlueConfig(CloudConfig):
             value = _get(environ, variable)
             if value:
                 properties[key] = value
-        chosen = _access(environ, "AWS_ACCESS", access)
-        if chosen is None:
-            _import("boto3", cls.extra, "boto3")
-        else:  # o pyiceberg usa a mesma credencial no Glue e no S3; a da pessoa vale até o login vencer
-            keys = _aws_session(environ, chosen, secrets, cls.extra, _get(environ, "AWS_REGION")).get_credentials().get_frozen_credentials()
-            for part, value in (("access-key-id", keys.access_key), ("secret-access-key", keys.secret_key), ("session-token", keys.token)):
-                if value:
-                    properties[f"client.{part}"] = value
-                    if part != "access-key-id":
-                        register_secret(value)
+        _import("boto3", cls.extra, "boto3")
         return _import("pyiceberg.catalog", cls.extra, "pyiceberg[pyarrow,glue]").load_catalog(name, **properties)
 
     @classmethod
@@ -1246,19 +962,15 @@ class SynapseConfig(CloudConfig):
         "SYNAPSE_USER": "client id do service principal, ou da managed identity com ActiveDirectoryMsi; sem ele vale a do sistema",
         "SYNAPSE_AUTHENTICATION": "modo do Entra ID (padrão ActiveDirectoryMsi sem usuário; ActiveDirectoryServicePrincipal)",
         "SYNAPSE_DRIVER": "driver ODBC instalado (padrão ODBC Driver 18 for SQL Server)",
-        "SYNAPSE_ACCESS": "app (app registration) ou user (OAuth da pessoa)",
-        "AZURE_APP_TENANT": "tenant do app registration (SYNAPSE_ACCESS=user)",
-        "AZURE_APP_CLIENT_ID": "client id do app registration (SYNAPSE_ACCESS=user)",
     }
     secrets = {"SYNAPSE_PASSWORD": "secret do service principal, do cofre (só com SYNAPSE_USER)"}
     PREFIX: ClassVar[str] = "SYNAPSE"
     LABEL: ClassVar[str] = "SQL pool do Synapse"
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None,
-                 access: Optional[Access] = None) -> Any:
-        """``Engine`` do banco ``database`` pelo ambiente recebido: managed identity, service principal ou a pessoa."""
-        return TSQLConfig._from_variables(cls.PREFIX, cls.LABEL, environ, database, secrets, access,
+    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None) -> Any:
+        """``Engine`` do banco ``database`` pelo ambiente recebido: managed identity, ou service principal."""
+        return TSQLConfig._from_variables(cls.PREFIX, cls.LABEL, environ, database, secrets,
                                           ignore_no_transaction_on_rollback=True)  # o servidor desfaz sozinho no erro
 
     @classmethod
@@ -1276,19 +988,10 @@ class FabricWarehouseConfig(SynapseConfig):
         "FABRIC_WAREHOUSE_USER": "client id do service principal, ou da managed identity com ActiveDirectoryMsi; sem ele vale a do sistema",
         "FABRIC_WAREHOUSE_AUTHENTICATION": "modo do Entra ID (padrão ActiveDirectoryMsi sem usuário; ActiveDirectoryServicePrincipal)",
         "FABRIC_WAREHOUSE_DRIVER": "driver ODBC instalado (padrão ODBC Driver 18 for SQL Server)",
-        "FABRIC_WAREHOUSE_ACCESS": "app (app registration) ou user (OAuth da pessoa)",
-        "AZURE_APP_TENANT": "tenant do app registration (FABRIC_WAREHOUSE_ACCESS=user)",
-        "AZURE_APP_CLIENT_ID": "client id do app registration (FABRIC_WAREHOUSE_ACCESS=user)",
     }
     secrets = {"FABRIC_WAREHOUSE_PASSWORD": "secret do service principal, do cofre (só com FABRIC_WAREHOUSE_USER)"}
     PREFIX = "FABRIC_WAREHOUSE"
     LABEL = "Warehouse do Fabric"
-
-    @classmethod
-    def from_env(cls, environ: Mapping[str, str], warehouse: str, secrets: Optional[SecretProvider] = None,  # type: ignore[override]
-                 access: Optional[Access] = None) -> Any:
-        """``Engine`` do Warehouse ``warehouse`` pelo ambiente recebido, como no Synapse."""
-        return super().from_env(environ, warehouse, secrets, access)
 
 
 class LocalConfig(CloudConfig):
@@ -1333,7 +1036,6 @@ CONFIG_BY_PROVIDER: Dict[str, type] = {
 
 __all__ = [
     "AWSConfig",
-    "Access",
     "AzureConfig",
     "BaseConfig",
     "BigQueryConfig",

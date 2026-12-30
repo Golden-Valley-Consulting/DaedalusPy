@@ -29,13 +29,8 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - **CSV com outro separador e encoding**: `HandlerFactory.get_file_handler("csv", separator=";", encoding="cp1252")` lê e grava o
   CSV que o Excel em português exporta, em todos os motores, na auditoria e na retenção. O `discover` reconhece os dois sozinho e
   passa a trazer as colunas reais de JSON e Excel. Rode `daedaluspy upgrade`: a base da lib passa à 2.3.0.
-- **Credencial do pipeline**: `access=Access.APP` (app registration ou equivalente) ou `access=Access.USER` (OAuth da pessoa) no
-  `from_env` de Azure, OneLake, SQL Server, Synapse, Fabric, AWS, Google, Databricks e Snowflake, ou a variável `*_ACCESS` de cada
-  uma. O `doctor` diz o que falta. Lib que já existe: o `setup.py` é seu, então ponha `google-auth-oauthlib` nos extras `gcp` e
-  `bigquery`, e `azure-identity` no `tsql`, se for usar.
 
 ### Corrigido
-- `FabricWarehouseConfig.from_env` aceita `warehouse=`, como o README do pipeline mostra. Antes, parava com `TypeError`.
 - **Segredos no Synapse com Spark 3.5**: a leitura do Key Vault com linked service falhava, porque o `notebookutils` novo não o
   aceita. A lib agora usa o `mssparkutils`. Rode `daedaluspy upgrade` na lib.
 - **`freshness` numa entidade sem prazo** agora diz a partição mais nova que existe, em vez de sair sem data. A entidade segue sem

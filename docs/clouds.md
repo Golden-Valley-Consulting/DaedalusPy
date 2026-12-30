@@ -83,52 +83,6 @@ As outras nuvens seguem a mesma forma. Para o lake em disco do dev e do CI, use
 devolve um `SparkFileSystem` na URI do lake (Hadoop FileSystem, com a identidade do cluster).
 Ele precisa do Spark clássico (py4j). No Spark Connect e no serverless, use `from_env`.
 
-## Credencial do pipeline: app registration ou a pessoa
-
-Quem monta o cliente do pipeline diz com que credencial ele age. O pipeline lê e grava com ela, e só com ela:
-
-```python
-from corp_data.config.config import Access, AzureConfig
-
-lake = AzureConfig.from_env(os.environ, container="datalake", secrets=cofre, access=Access.APP)   # app registration
-lake = AzureConfig.from_env(os.environ, container="datalake", access=Access.USER)                 # OAuth da pessoa
-```
-
-- **`Access.APP`**: o app registration, ou o equivalente da plataforma. É o modo do job agendado. O secret vem do cofre.
-- **`Access.USER`**: a pessoa entra pelo navegador da máquina que roda o pipeline. Serve para rodar à mão, no notebook local ou
-  no `daedaluspy run`. Em servidor não há navegador. A lib não grava o token; o SDK do Databricks e a AWS CLI guardam o deles
-  na pasta da pessoa.
-- **Sem `access`**, nada muda: vale a identidade do ambiente ou o segredo do cofre, como antes.
-
-O `daedaluspy run` e o `doctor` leem o modo de uma variável por plataforma, com `app` ou `user`. O parâmetro `access` vence a
-variável. Se faltar algo para o modo pedido, a lib para e diz o quê; ela não tenta outra credencial.
-
-| Plataforma | Variável | `app` | `user` |
-|---|---|---|---|
-| Azure e OneLake | `AZURE_ACCESS` | `AZURE_APP_TENANT`, `AZURE_APP_CLIENT_ID` e, no cofre, `AZURE_APP_CLIENT_SECRET` | `AZURE_APP_TENANT` e `AZURE_APP_CLIENT_ID` |
-| SQL Server e Azure SQL, Synapse, Fabric Warehouse | `MSSQL_ACCESS`, `SYNAPSE_ACCESS`, `FABRIC_WAREHOUSE_ACCESS` | client id em `*_USER` e, no cofre, o secret em `*_PASSWORD` | `AZURE_APP_TENANT` e `AZURE_APP_CLIENT_ID` |
-| S3, Glue e Redshift | `AWS_ACCESS` | `AWS_ACCESS_KEY_ID` e, no cofre, `AWS_SECRET_ACCESS_KEY` | `AWS_PROFILE` com IAM Identity Center, depois de `aws sso login` |
-| Cloud Storage e BigQuery | `GOOGLE_ACCESS` | no cofre, `GOOGLE_SERVICE_ACCOUNT_KEY` (o JSON da chave) | `GOOGLE_APP_CLIENT_ID` (client OAuth do tipo desktop) e, no cofre, `GOOGLE_APP_CLIENT_SECRET` |
-| Databricks Volumes e Unity Catalog | `DATABRICKS_ACCESS` | `DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID` e, no cofre, `DATABRICKS_CLIENT_SECRET` | `DATABRICKS_HOST` |
-| Snowflake | `SNOWFLAKE_ACCESS` | `SNOWFLAKE_OAUTH_CLIENT_ID`, `SNOWFLAKE_OAUTH_TOKEN_URL`, `SNOWFLAKE_OAUTH_SCOPE` e, no cofre, `SNOWFLAKE_OAUTH_CLIENT_SECRET` | nada além de `SNOWFLAKE_ACCOUNT` |
-
-O que preparar do lado da plataforma:
-
-- **Entra ID, para `user`**: o app registration precisa do redirect `http://localhost` do tipo *Mobile and desktop applications* e
-  das permissões delegadas do Azure Storage ou do Azure SQL. O papel no dado é da pessoa, não do app.
-- **SQL Server**: os dois modos pedem Entra ID no servidor (Azure SQL, Synapse, Fabric, ou SQL Server ligado ao Entra ID).
-- **Snowflake**: `app` pede uma integração *External OAuth* com o provedor de identidade. `user` usa a integração
-  `SNOWFLAKE$LOCAL_APPLICATION`, que o administrador da conta pode desligar.
-
-Sem os dois modos:
-
-- **`DatabaseConfig`** (PostgreSQL, MySQL, Oracle): só usuário e senha do cofre. O login depende de cada banco.
-- **`IcebergConfig`** (catálogo REST): a aplicação entra com `ICEBERG_CREDENTIAL` (OAuth2). Não há login de pessoa pelo
-  navegador; ela passa um token em `ICEBERG_TOKEN`.
-- **`from_spark`** usa a identidade do cluster. No Azure, com o Spark clássico, o app registration também serve:
-  `AzureConfig(env_source=EnvSource.SPARK, spark_session=spark).spark_file_system(spark, container="datalake", account="corplake")`.
-  Quem roda código no mesmo cluster consegue ler a configuração do Hadoop, inclusive o secret.
-
 ## Segredos
 
 Toda origem implementa `SecretProvider.get_secret(name) -> str`. Monte a que o ambiente usa
