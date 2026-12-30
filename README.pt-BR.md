@@ -2,28 +2,59 @@
 
 [English](README.md) | **Português**
 
-DaedalusPy é um gerador de código para engenharia de dados. Ele cria
-**bibliotecas de dados corporativas** (ou **libs**: entidades tipadas com contrato de dados,
-governança e serviços de integração) e **pipelines modulares** nas camadas do
-medalhão (`raw`, `clear`, `model`), em Azure, Fabric, Databricks, AWS, Google Cloud ou Snowflake.
-As tabelas são gravadas em Parquet, Delta, Iceberg, SQL ou T-SQL, ou direto no catálogo do Databricks (Unity Catalog),
-do Snowflake, do BigQuery, do Redshift, do Glue, do Synapse e do Fabric.
+DaedalusPy é um framework de engenharia de dados que gera código. Ele acelera a construção de
+**bibliotecas de dados corporativas** (ou **libs**) e de **pipelines modulares**, com foco em padronização,
+governança, reuso e produtividade, numa nuvem só ou em várias.
 
-O objetivo é padronizar como a empresa modela e integra dados: a biblioteca de
-dados funciona como a linguagem de negócio comum, e os pipelines a consomem.
-Configuração, contratos e políticas são escritos em Python, não em YAML.
+Você descreve a tabela, o dono e as regras. Ele cria a estrutura, confere o padrão e deixa para o engenheiro de dados
+o que importa: a regra de negócio. O código gerado é Python comum, é seu e **não depende do `daedaluspy` para rodar**.
 
-O código gerado nunca importa `daedaluspy` em execução: a biblioteca leva a própria
-base (`data/base/`, `governance/`) e cada pipeline leva a sua pasta `base/` (o pipeline é
-sempre código separado da biblioteca). As duas bases têm um carimbo com a versão do
-template, para que `daedaluspy upgrade` possa atualizá-las depois.
+> Status: beta. Veja o [CHANGELOG](CHANGELOG.md).
 
-Dado pessoal sai sempre mascarado na leitura pela biblioteca (HMAC-SHA256 por
-padrão, além de `PARTIAL` e `REDACT`). Não existe opção para ler em claro, e a
-leitura de coluna com HMAC falha quando a chave (`DATA_MASK_KEY`) não está definida.
-A empresa declara as leis que segue: LGPD, GDPR, CCPA ou outra.
+## Objetivos
 
-> Status: beta (2.1). Veja o [CHANGELOG](CHANGELOG.md).
+| Objetivo | Como o DaedalusPy atende |
+| --- | --- |
+| **Uma linguagem de negócio única** | "Cliente" e "pedido" são definidos uma vez, na lib, e todo pipeline usa a mesma definição |
+| **Padronizar** a modelagem, a transformação e a integração | Lib, entidade, serviço e pipeline nascem sempre com a mesma estrutura |
+| **Reusar** em vez de copiar | Entidades, regras, serviços e conexões ficam na lib, que é distribuída como um wheel |
+| **Barrar dado ruim** antes de gravar | O contrato da entidade é conferido em cada execução. Se uma regra obrigatória falha, o alvo não muda |
+| **Governar pelo código** | Dono, glossário, finalidade e prazo de guarda ficam ao lado da coluna, e o `check` cobra |
+| **Proteger o dado pessoal** | Ele sai sempre mascarado na leitura pela lib. Não existe opção para ler em claro |
+| **Não ficar preso a uma nuvem** | O mesmo pipeline roda em Azure, Fabric, Databricks, AWS, Google Cloud, Snowflake ou no seu computador |
+
+## Os três blocos
+
+### 1. Biblioteca de dados corporativa
+
+A lib centraliza as entidades, os donos, as regras, os serviços e as conexões da empresa. Trate-a, junto com o lake,
+como uma camada estratégica: todo processo que depende de dado passa a falar a mesma língua, não importa onde o
+dado está guardado.
+
+Recomendamos que um time pequeno, próximo da plataforma, mantenha a lib e a publique para os outros times.
+
+### 2. Pipelines modulares
+
+Cada pipeline grava **uma** tabela e fica separado da lib. Ele lê fontes, passa por **steps** (cada um faz uma coisa) e grava
+o alvo, nas camadas do medalhão:
+
+```
+origem  →  raw (como chegou)  →  clear (limpo e mascarado)  →  model (pronto para análise)
+```
+
+### 3. Governança e monitor
+
+O que está no código vira catálogo, linhagem, nota de qualidade, relatório do comitê e registros de privacidade. O
+`daedaluspy monitor` mostra tudo numa página: o que falhou, de quem é e como resolver.
+
+## Para quem é
+
+| Papel | O que ganha |
+| --- | --- |
+| Engenheiro de dados | Começa pela regra de negócio, e não pela estrutura. Testa no próprio computador, sem nuvem |
+| Arquiteto ou time de plataforma | Um padrão que o CI consegue cobrar de todos os times |
+| Governança e privacidade | Donos, linhagem e registros de LGPD, GDPR ou CCPA tirados do código que roda |
+| Analytics e BI | Tabelas com contrato, descrição e responsável |
 
 ## Instalação
 
@@ -32,9 +63,7 @@ pip install daedaluspy pytest      # o pytest roda o daedaluspy test --unit
 daedaluspy --version
 ```
 
-Python 3.10 ou superior.
-
-Este guia vale para a versão 2.1. Se o `daedaluspy --version` mostrar um número menor, rode
+Python 3.10 ou superior. Este guia vale para a versão 2.3. Se o `daedaluspy --version` mostrar um número menor, rode
 `pip install -U daedaluspy`.
 
 ## Início rápido
@@ -79,12 +108,111 @@ Ela se atualiza sozinha.
 O guia [Primeiros passos](docs/getting_started.md) explica cada etapa, inclusive a regra de negócio. Um
 exemplo completo, com 7 steps e dado pessoal mascarado, está em [`examples/vendas/`](examples/vendas/).
 
+## O que ele entrega
+
+### 1. Biblioteca de dados
+
+- **O que faz:** cria a lib com configuração, conexões, camadas, governança, serviços, logger e testes.
+- **Como funciona:** gera a pasta `corp_data/`, um pacote Python que você versiona no git.
+- **Quando usar:** uma vez por empresa, ou por grande área que tenha a própria linguagem de negócio.
+
+```bash
+daedaluspy create-lib corp_data
+daedaluspy create-domain vendas --owner "Gerência comercial" --owner-contact dados-vendas@empresa.com.br --steward "Engenharia de dados" --steward-contact eng-dados@empresa.com.br
+```
+
+### 2. Entidades
+
+- **O que faz:** descreve uma tabela: colunas, tipos, chave, regras, dono e lugar no lake.
+- **Como funciona:** gera uma classe Python por tabela e um teste que trava o caminho dela. O dado é conferido contra essa classe.
+- **Quando usar:** sempre que um dado novo entrar. Se o lake ou o banco já existe, o `discover` lê e escreve o rascunho.
+
+```bash
+daedaluspy create-data Cliente --tier raw --cloud azure --domain vendas --columns id_cliente:int,nome:str,email:str --primary-key id_cliente
+daedaluspy discover --cloud azure --container datalake --domain vendas --dry-run
+```
+
+### 3. Serviços
+
+- **O que faz:** cria a integração com uma API ou um banco.
+- **Como funciona:** gera a credencial, o cliente e o modelo dos campos. O pipeline usa o serviço como fonte.
+- **Quando usar:** para trazer dado de um sistema externo, como ERP, CRM ou API pública.
+
+```bash
+daedaluspy create-service Erp --type api --models id_pedido:int cliente_id:int valor:decimal
+```
+
+### 4. Pipelines
+
+- **O que faz:** cria o fluxo de uma tabela, com fontes, steps, alvo e testes.
+- **Como funciona:** você escreve a regra em `steps.py`. O resto lê, valida, grava e registra a execução.
+- **Quando usar:** um por tabela que você precisa ingerir, tratar ou entregar.
+
+```bash
+daedaluspy create-pipeline vendas VendaCliente --tier clear --sources pedidos=PedidoVenda
+daedaluspy create-step vendas_venda_cliente_clear RemoveCancelados
+```
+
+### 5. Wheel da lib
+
+- **O que faz:** empacota a lib para o cluster, o CI e os outros times.
+- **Como funciona:** gera um `.whl` comum, que se instala com `pip` e não leva o `daedaluspy` junto.
+- **Quando usar:** a cada versão da lib. No dia a dia de quem a desenvolve, instale em modo editável.
+
+```bash
+daedaluspy build-wheel corp_data
+daedaluspy install-library corp_data --editable --test-import
+```
+
+### 6. Governança, privacidade e monitor
+
+- **O que faz:** mostra a situação dos dados e gera os documentos que a área e a lei pedem.
+- **Como funciona:** junta o que está no código com o que as execuções mediram. Nada é preenchido à mão duas vezes.
+- **Quando usar:** no CI (`check`), na rotina da TI (`monitor`), no comitê (`governance report`) e quando um titular pede (`privacy`).
+
+```bash
+daedaluspy check
+daedaluspy monitor
+daedaluspy governance report
+daedaluspy privacy ropa
+```
+
+As opções de cada comando e os casos de uso passo a passo estão na [Visão geral](docs/overview.md).
+
+## Fluxo de trabalho
+
+| Quem | Passos |
+| --- | --- |
+| **Mantém a lib** | Cria domínios, entidades e serviços → `check` e `test --unit` → aumenta a versão → `build-wheel` → publica o wheel |
+| **Escreve pipelines** | Instala o wheel → `create-pipeline` → escreve os steps → `seed`, `run` e `show` no próprio computador → abre o PR |
+| **Opera** | Instala o wheel no cluster → agenda uma tarefa por pipeline → acompanha pelo `monitor` |
+| **Governa** | Lê o `monitor` → cobra o dono → leva o `governance report` ao comitê |
+
+A lib, os pipelines e a governança podem ficar em repositórios diferentes. Quem agenda é a ferramenta que a empresa já usa.
+
+## Boas práticas
+
+- Gere a estrutura pelo CLI e escreva a regra de negócio nos seus arquivos. Não edite a base carimbada.
+- Mantenha uma lib central, versionada e com dono.
+- Um pipeline grava uma tabela, e um step faz uma coisa.
+- Toda entidade tem domínio, descrição e chave.
+- Rode `daedaluspy check` e `daedaluspy test --unit` em todo PR.
+
+A lista completa está em [Boas práticas](docs/best_practices.md).
+
+## O que ele não faz
+
+- **Não agenda.** Use o agendador da sua plataforma: Databricks, Synapse, Fabric, Airflow ou outro.
+- **Não cria a infraestrutura** nem dá permissões na nuvem.
+- **Não substitui a revisão jurídica.** Ele registra as bases legais que a empresa declarou.
+- **Nem toda plataforma foi testada em conta real.** O que foi, e o que não foi, está em [Tabelas](docs/tables.md#limites).
+
 ## Comandos
 
 | Começar | Dia a dia | Governança |
 | --- | --- | --- |
-| `create-lib`, `create-domain`, `create-data`, `create-pipeline`, `create-step` | `build`, `backfill` | `governance export` |
-| `check` | `ls`, `lineage`, `freshness`, `monitor`, `docs` | `privacy ropa`, `privacy subject` |
+| `create-lib`, `create-domain`, `discover`, `create-data`, `create-pipeline`, `create-step` | `build`, `backfill` | `governance export`, `governance quality`, `governance report`, `governance contract` |
+| `check` | `ls`, `lineage`, `freshness`, `monitor`, `docs` | `privacy ropa`, `privacy subject`, `privacy erase`, `privacy incident`, `privacy ripd` |
 | `seed`, `run`, `show`, `path` | `doctor`, `upgrade` | `retention` |
 | `test` | `create-service`, `build-wheel`, `install-library` | `audit cloud`, `audit lake` |
 
@@ -134,6 +262,7 @@ Os arquivos carimbados são atualizados pelo `daedaluspy upgrade`. Os outros sã
 
 Comece pelo [índice da documentação](docs/README.md):
 
+- [Visão geral](docs/overview.md): objetivos, papéis e casos de uso
 - [Primeiros passos](docs/getting_started.md), [conceitos](docs/concepts.md) e [solução de problemas](docs/troubleshooting.md)
 - [Entidades e serviços](docs/entities_and_services.md), [pipelines](docs/pipeline_system.md) e [testes](docs/tests.md)
 - [Tabelas e catálogos](docs/tables.md)

@@ -1,7 +1,8 @@
 # Primeiros passos
 
 Neste guia você cria uma lib de dados, monta um pipeline que calcula o valor total
-dos pedidos e grava o resultado num lake local. Não precisa de nuvem nem de credencial.
+dos pedidos e grava o resultado num lake local. Não precisa de nuvem nem de credencial. Para saber antes o que o DaedalusPy
+resolve e quem usa cada parte, leia a [Visão geral](overview.md).
 
 No fim você terá:
 
@@ -24,7 +25,7 @@ $ pip install daedaluspy pytest
 $ daedaluspy --version
 ```
 
-Este guia vale para a versão 2.1. Se o `--version` não existir ou mostrar um número menor, atualize:
+Este guia vale para a versão 2.3. Se o `--version` não existir ou mostrar um número menor, atualize:
 `pip install --upgrade daedaluspy`.
 
 ## 2. Crie a lib e diga quem é o dono do dado

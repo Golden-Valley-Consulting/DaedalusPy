@@ -121,7 +121,7 @@ As regras valem para as leis que a empresa declara: veja [Leis de privacidade](p
 | `PRIV-06` | erro | Entidade com dado pessoal declara `retention` |
 | `PRIV-07` | erro | Nenhum código lê o lake por fora da entidade |
 | `PRIV-08` | erro | Finalidade e marca `personal` seguem na linhagem |
-| `PRIV-09` | erro | Não há CPF, e-mail, telefone ou documento declarado com `rules.identifier` real em código, notebooks e exemplos. Documento sem `valid=` é só aviso |
+| `PRIV-09` | erro | Não há CPF, e-mail, telefone ou documento declarado com `rules.identifier` real em código, notebooks e exemplos. Documento sem `valid=` é só aviso. A caixa de grupo declarada em `governance/` não conta |
 | `PRIV-10` | erro | A empresa declara as leis, e toda finalidade tem base em cada lei da entidade |
 
 Em `PRIV-07` e `PRIV-09`, arquivo que não pôde ser lido vira aviso "não conferido".

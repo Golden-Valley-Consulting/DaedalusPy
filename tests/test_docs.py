@@ -14,7 +14,7 @@ from daedaluspy._validation import DaedalusError
 from daedaluspy.cli import build_parser
 
 ROOT = Path(__file__).resolve().parent.parent
-GUIDES = ["getting_started.md", "personal_data.md", "privacy_laws.md", "tables.md"]
+GUIDES = ["getting_started.md", "overview.md", "personal_data.md", "privacy_laws.md", "tables.md"]
 # o que as páginas de assunto já esperam pronto: a lib e o domínio dos Primeiros passos
 _LIB = ("daedaluspy create-lib corp_data\n"
         'daedaluspy create-domain vendas --owner "Gerência comercial" --owner-contact dados-vendas@empresa.com.br '
@@ -177,7 +177,7 @@ def test_guide_runs_whole(name, shell):
     if name == "tables.md":
         for package in ("deltalake", "pyiceberg", "sqlalchemy"):
             pytest.importorskip(package)
-    if name != "getting_started.md":
+    if name not in ("getting_started.md", "overview.md"):  # estes dois criam a própria lib
         shell(_LIB)
     ran = 0
     for block in _DOC_TEST.finditer((ROOT / "docs" / name).read_text(encoding="utf-8")):

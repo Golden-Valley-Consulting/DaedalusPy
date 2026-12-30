@@ -5,6 +5,8 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [2.3.0] - 2026-12-30
+
 O Unity Catalog foi testado num workspace real do Azure Databricks, em serverless, depois da 2.2.0. As outras plataformas com
 catálogo continuam testadas só em motores locais: veja os limites em `docs/tables.md`.
 
@@ -30,6 +32,10 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   CSV que o Excel em português exporta, em todos os motores, na auditoria e na retenção. O `discover` reconhece os dois sozinho e
   passa a trazer as colunas reais de JSON e Excel. Rode `daedaluspy upgrade`: a base da lib passa à 2.3.0.
 
+### Documentação
+- Nova página [Visão geral](docs/overview.md), com os objetivos, os papéis, cada entrega e os casos de uso. O README foi reescrito no mesmo
+  sentido, em português e em inglês.
+
 ### Corrigido
 - **README do pipeline com Fabric Warehouse**: mostra `FabricWarehouseConfig.from_env(..., database=...)`. O nome antigo, `warehouse=`,
   parava com `TypeError`.
@@ -42,6 +48,8 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - **`PRIV-07` no serviço**: o código de `<lib>/service/` pode abrir em memória o arquivo que baixou (`pl.read_csv(io.BytesIO(...))`). Ler um
   caminho do lake por lá continua sendo erro.
 - **`PRIV-09` com endereço do Azure**: `abfss://container@conta.dfs.core.windows.net` não é mais acusado como e-mail.
+- **`PRIV-09` com o contrato ODCS**: o contato do domínio que o `governance contract` grava não é mais acusado como e-mail vazado. Outro
+  e-mail no mesmo arquivo continua sendo erro.
 - **`freshness` com uma entidade que não abre** mede as outras e diz o motivo daquela. Antes, a medição inteira parava.
 
 ## [2.2.0] - 2026-12-27

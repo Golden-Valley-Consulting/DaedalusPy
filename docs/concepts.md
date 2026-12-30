@@ -1,7 +1,8 @@
 # Conceitos
 
 O DaedalusPy gera código e confere se ele segue o padrão da empresa. Quem roda em produção
-é o código gerado, que não importa o `daedaluspy`.
+é o código gerado, que não importa o `daedaluspy`. Esta página explica as peças. Os objetivos e os casos de uso estão na
+[Visão geral](overview.md).
 
 ## As três partes
 

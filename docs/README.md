@@ -1,11 +1,15 @@
 # Documentação do DaedalusPy
 
+O DaedalusPy gera o código da lib de dados e dos pipelines da empresa e confere se todos seguem o mesmo padrão. O objetivo é ter
+uma linguagem de negócio única, dado com dono e contrato, e pipelines que rodam em qualquer nuvem.
+
 Comece pelo que você quer fazer.
 
 ## Estou começando
 
 | Quero | Página |
 | --- | --- |
+| Saber para que serve, quem usa e em quais situações | [Visão geral](overview.md) |
 | Rodar meu primeiro pipeline, do zero | [Primeiros passos](getting_started.md) |
 | Entender as peças e os nomes | [Conceitos](concepts.md) |
 | Entender um erro | [Solução de problemas](troubleshooting.md) |
@@ -30,6 +34,7 @@ Comece pelo que você quer fazer.
 | Conectar em Azure, Fabric, Databricks, AWS, GCP ou Snowflake | [Nuvens](clouds.md) |
 | Gerar e instalar o wheel da lib | [Wheel da lib](wheel_distribution.md) |
 | Definir donos e políticas, auditar a nuvem, alimentar um painel | [Governança](governance.md) |
+| Acompanhar falhas, qualidade e donos numa página | [Monitor](governance.md#monitor) |
 | Mostrar a linhagem no DataHub, no OpenMetadata ou no Marquez | [Linhagem](lineage.md) |
 | Atualizar um projeto para uma versão nova | [Atualização](upgrade.md) |
 
