@@ -1,4 +1,4 @@
-# daedaluspy-template: tools/logger/redact.py v2.3.0 sha256:436e472f9219d4d8
+# daedaluspy-template: tools/logger/redact.py v2.4.0 sha256:436e472f9219d4d8
 """
 Limpeza de segredo e dado pessoal antes de qualquer log sair do processo (SEC-06).
 

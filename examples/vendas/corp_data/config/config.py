@@ -1,4 +1,4 @@
-# daedaluspy-template: config/config.py v2.3.0 sha256:a9bbad9513f59964
+# daedaluspy-template: config/config.py v2.4.0 sha256:1ef35d4776a3c678
 """
 Conexões da biblioteca com os sistemas.
 
@@ -97,6 +97,7 @@ from urllib.parse import urlsplit
 
 from ..data.base import (
     DatabricksVolume,
+    LoadArea,
     LocalContainer,
     SnowflakeStage,
     SparkCatalog,
@@ -884,8 +885,12 @@ class RedshiftConfig(CloudConfig):
     secrets = {"REDSHIFT_PASSWORD": "senha do usuário de serviço, do cofre (só com REDSHIFT_USER)"}
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None) -> Any:
-        """``Engine`` do banco ``database`` pelo ambiente recebido. O TLS é o do dialeto, que confere o certificado."""
+    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None,
+                 load_area: Optional[LoadArea] = None) -> Any:
+        """
+        ``Engine`` do banco ``database`` pelo ambiente recebido. O TLS é o do dialeto, que confere o certificado.
+        ``load_area``: o bucket por onde a carga vai com ``COPY``; sem ele, vai por ``INSERT``.
+        """
         name = _container(database, "banco")
         host, user = _get(environ, "REDSHIFT_HOST"), _get(environ, "REDSHIFT_USER")
         workgroup, cluster = _get(environ, "REDSHIFT_WORKGROUP"), _get(environ, "REDSHIFT_CLUSTER")
@@ -912,7 +917,7 @@ class RedshiftConfig(CloudConfig):
                 register_secret(params["password"])
 
             _import("sqlalchemy.event", cls.extra, "sqlalchemy").listen(engine, "do_connect", temporary)
-        return engine
+        return engine if load_area is None else load_area.attach(engine)
 
     @classmethod
     def from_local(cls, environ: Mapping[str, str], database: str) -> Any:
@@ -969,10 +974,15 @@ class SynapseConfig(CloudConfig):
     LABEL: ClassVar[str] = "SQL pool do Synapse"
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None) -> Any:
-        """``Engine`` do banco ``database`` pelo ambiente recebido: managed identity, ou service principal."""
-        return TSQLConfig._from_variables(cls.PREFIX, cls.LABEL, environ, database, secrets,
+    def from_env(cls, environ: Mapping[str, str], database: str, secrets: Optional[SecretProvider] = None,
+                 load_area: Optional[LoadArea] = None) -> Any:
+        """
+        ``Engine`` do banco ``database`` pelo ambiente recebido: managed identity, ou service principal.
+        ``load_area``: o container por onde a carga vai com ``COPY INTO``; sem ele, vai por ``INSERT``.
+        """
+        engine = TSQLConfig._from_variables(cls.PREFIX, cls.LABEL, environ, database, secrets,
                                           ignore_no_transaction_on_rollback=True)  # o servidor desfaz sozinho no erro
+        return engine if load_area is None else load_area.attach(engine)
 
     @classmethod
     def from_local(cls, environ: Mapping[str, str], database: str) -> Any:

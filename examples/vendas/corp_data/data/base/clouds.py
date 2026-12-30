@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/clouds.py v2.3.0 sha256:e9fd4e57d9f3e5f9
+# daedaluspy-template: data/base/clouds.py v2.4.0 sha256:e9fd4e57d9f3e5f9
 """Um provedor de storage por nuvem: Azure, OneLake, AWS, Google, Databricks e Snowflake. O dev configura a dele."""
 
 from __future__ import annotations

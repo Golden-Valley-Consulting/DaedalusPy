@@ -1,4 +1,4 @@
-# daedaluspy-template: governance/types.py v2.3.0 sha256:132680ddb357c19f
+# daedaluspy-template: governance/types.py v2.4.0 sha256:132680ddb357c19f
 """
 Vocabulário de governança e privacidade da biblioteca.
 
