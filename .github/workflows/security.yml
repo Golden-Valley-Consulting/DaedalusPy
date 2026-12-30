@@ -13,9 +13,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: security-${{ github.ref }}
-  cancel-in-progress: true
+# Sem concurrency de propósito: cancelar a execução anterior a cada push deixava o commit com o
+# gate vermelho sem nenhum teste ter falhado, inclusive na main (dois merges seguidos).
 
 jobs:
   secrets:

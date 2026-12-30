@@ -282,6 +282,19 @@ def test_old_synapse_runtime_uses_mssparkutils(monkeypatch):
     assert NotebookKeyVaultProvider("cofre", platform="synapse").get_secret("X") == "1"
 
 
+def test_synapse_with_the_fabric_notebookutils_reads_through_mssparkutils(monkeypatch):
+    """Synapse Spark 3.5: ``notebookutils.credentials.getSecret`` aceita só (cofre, segredo) e falha com linked service."""
+    calls = []
+    fabric = SimpleNamespace(getSecret=lambda vault, name: calls.append(("fabric", vault, name)) or "fabric")
+    synapse = SimpleNamespace(getSecret=lambda *args: calls.append(("synapse", *args)) or "synapse")
+    both = SimpleNamespace(credentials=fabric, mssparkutils=SimpleNamespace(credentials=synapse))
+    monkeypatch.setitem(sys.modules, "notebookutils", both)
+    vault = "https://cofre.vault.azure.net/"
+    assert NotebookKeyVaultProvider(vault, linked_service="ls_kv", platform="synapse").get_secret("X") == "synapse"
+    assert NotebookKeyVaultProvider(vault, platform="fabric").get_secret("X") == "fabric"
+    assert calls == [("synapse", "cofre", "x", "ls_kv"), ("fabric", vault, "x")]
+
+
 def test_notebook_utils_outside_synapse_says_where_it_runs(monkeypatch):
     monkeypatch.setitem(sys.modules, "notebookutils", None)
     with pytest.raises(SecretConfigError, match="Synapse ou no Fabric"):

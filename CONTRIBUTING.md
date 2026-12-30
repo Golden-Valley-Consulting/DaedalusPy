@@ -15,15 +15,12 @@ ambiente, propor mudanças e publicar versões.
 git clone https://github.com/Golden-Valley-Consulting/DaedalusPy.git
 cd DaedalusPy
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -e ".[dev]" -r requirements-test.txt
+pip install -e ".[dev,cloud-tests]" -c constraints-lint.txt
 pre-commit install
-pytest -rs
-ruff check .
-mypy daedaluspy
-bash scripts/e2e.sh
+make ci   # antes de cada push: ruff, mypy, testes em paralelo e scripts/e2e.sh, o que o CI exige
 ```
 
-Python 3.10 ou superior, em Linux, macOS ou Windows. No Windows, rode o `scripts/e2e.sh` no Git Bash
+Python 3.10 ou superior, em Linux, macOS ou Windows. No Windows, rode o `make ci` no Git Bash
 ou no WSL. Use `pathlib.Path` e `sys.executable` no código e nos testes, nunca um caminho fixo da sua
 máquina.
 

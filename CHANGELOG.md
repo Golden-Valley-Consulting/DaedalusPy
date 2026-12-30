@@ -5,7 +5,17 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+O Unity Catalog foi testado num workspace real do Azure Databricks, em serverless, depois da 2.2.0. As outras plataformas com
+catálogo continuam testadas só em motores locais: veja os limites em `docs/tables.md`.
+
 ### Adicionado
+- **`daedaluspy monitor`**: página de governança ao vivo, com o que pede ação e de quem é, execuções por data, qualidade,
+  catálogo, linhagem, privacidade e conformidade. Os gráficos filtram as listas, e as
+  cores vêm da meta de cada indicador, por área do DAMA-DMBOK. Mostra os ambientes e as nuvens lado a lado: cada ambiente mede e publica com
+  `--collect --publish`, e a página busca pelo botão ou sozinha. O lugar é cadastrado na tela Fonte (`monitor_source.json`), em Azure,
+  Fabric, AWS, Google Cloud, Databricks ou Snowflake. Uma falha fica à vista até a mesma data ser refeita. `--output` grava a
+  página, e `--check` sai com 3 se há problema crítico. O `--collect` lê no lake as execuções que o `Logger` da lib gravou: a lib, os
+  pipelines e o monitor podem ficar em repositórios separados, e o pipeline pode rodar em serverless, sem o DaedalusPy.
 - **`daedaluspy privacy erase`**: elimina um titular a pedido dele, em arquivo e tabela, com plano, protocolo e conferência no
   fim. Respeita `legal_hold` e `--keep`.
 - **`daedaluspy privacy incident`**: registro de incidente com os dados afetados tirados do código e os prazos da LGPD e da GDPR.
@@ -26,6 +36,16 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Corrigido
 - `FabricWarehouseConfig.from_env` aceita `warehouse=`, como o README do pipeline mostra. Antes, parava com `TypeError`.
+- **Segredos no Synapse com Spark 3.5**: a leitura do Key Vault com linked service falhava, porque o `notebookutils` novo não o
+  aceita. A lib agora usa o `mssparkutils`. Rode `daedaluspy upgrade` na lib.
+- **`freshness` numa entidade sem prazo** agora diz a partição mais nova que existe, em vez de sair sem data. A entidade segue sem
+  cobrança de atraso, e o monitor passa a medir a qualidade dela.
+- **Tabela do Unity Catalog dentro do Databricks**: `freshness`, `test`, `audit` e o `monitor --collect` abrem a tabela pelo Spark do próprio
+  job. Antes pediam um SQL warehouse. Com `DATABRICKS_HTTP_PATH` definida, o warehouse continua valendo.
+- **`PRIV-07` no serviço**: o código de `<lib>/service/` pode abrir em memória o arquivo que baixou (`pl.read_csv(io.BytesIO(...))`). Ler um
+  caminho do lake por lá continua sendo erro.
+- **`PRIV-09` com endereço do Azure**: `abfss://container@conta.dfs.core.windows.net` não é mais acusado como e-mail.
+- **`freshness` com uma entidade que não abre** mede as outras e diz o motivo daquela. Antes, a medição inteira parava.
 
 ## [2.2.0] - 2026-12-27
 

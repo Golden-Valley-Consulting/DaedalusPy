@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Monitor de dados · DaedalusPy</title>
+<link rel="icon" href="montanhas.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#conteudo">Ir para o conteúdo</a>
+<div class="shell">
+  <header class="rail" id="rail">
+    <a class="brand" href="#/"><img src="montanhas.svg" width="67" height="32" alt="Golden Valley Consulting: visão geral"></a>
+    <button type="button" id="menu" aria-expanded="false" aria-controls="nav">Menu</button>
+    <nav id="nav" aria-label="Seções"></nav>
+  </header>
+  <div class="stage">
+    <div class="util">
+      <p><strong id="project">Monitor</strong><span id="org"></span></p>
+      <p id="live" role="status"></p>
+      <div id="refresh" hidden>
+        <a id="source" href="#/fonte">Fonte</a>
+        <button type="button" class="btn" id="collect">Atualizar</button>
+        <label for="every">Automático</label>
+        <select id="every"></select>
+      </div>
+      <label for="theme">Tema</label>
+      <select id="theme"><option value="">Do sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select>
+    </div>
+    <main id="conteudo" tabindex="-1"><p>Carregando...</p></main>
+  </div>
+</div>
+<div id="tip" role="tooltip" hidden></div>
+<noscript><p>Esta página precisa de JavaScript. O mesmo conteúdo sai em JSON com: daedaluspy monitor --check --json</p></noscript>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

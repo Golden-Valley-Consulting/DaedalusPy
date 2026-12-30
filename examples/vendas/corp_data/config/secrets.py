@@ -1,4 +1,4 @@
-# daedaluspy-template: config/secrets.py v2.3.0 sha256:a689fcf6d68663d7
+# daedaluspy-template: config/secrets.py v2.3.0 sha256:bae01461f17b891f
 """
 Segredos da biblioteca: de onde vêm connection string, chave privada e token.
 
@@ -248,8 +248,10 @@ class NotebookKeyVaultProvider(SecretProvider):
                     "notebookutils não existe aqui: NotebookKeyVaultProvider só roda no Synapse ou no Fabric. "
                     "Fora deles use SECRETS_PROVIDER=keyvault."
                 ) from exc
-            # Fabric e Synapse recentes: notebookutils.credentials; Synapse antigo: notebookutils.mssparkutils.credentials
-            self._utils = notebookutils if hasattr(notebookutils, "credentials") else notebookutils.mssparkutils
+            # No Synapse, notebookutils.credentials é o do Fabric e não aceita linked service: vale o mssparkutils
+            legacy = getattr(notebookutils, "mssparkutils", None)
+            synapse = self.platform == "synapse" or not hasattr(notebookutils, "credentials")
+            self._utils = legacy if synapse and legacy is not None else notebookutils
         return self._utils.credentials
 
     def _fetch(self, name: str) -> Optional[str]:

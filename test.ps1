@@ -20,13 +20,12 @@ function Show-Help {
 
 function Install-Package {
     Write-Host "Instalando pacote em modo de desenvolvimento..."
-    pip install -e .
-    pip install -r requirements-test.txt
+    pip install -e ".[dev,cloud-tests]" -c constraints-lint.txt
 }
 
 function Run-Tests {
     Write-Host "Executando testes..."
-    python -m pytest tests/ -v
+    python -m pytest tests/ -n logical --dist loadfile --tb=short -rs
 }
 
 function Run-TestsWithCoverage {
@@ -41,13 +40,13 @@ function Run-FastTests {
 
 function Run-Lint {
     Write-Host "Executando linting..."
-    ruff check daedaluspy tests
+    ruff check .
     mypy daedaluspy
 }
 
 function Format-Code {
     Write-Host "Formatando código..."
-    ruff check --fix daedaluspy tests
+    ruff check --fix .
 }
 
 function Clean-Files {
