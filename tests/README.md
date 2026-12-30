@@ -124,46 +124,9 @@ make integration-test  # Teste de integração completo
 - ✅ Tratamento adequado de erros
 - ✅ Mensagens de sucesso/falha apropriadas
 
-## CI/CD Integration
+## CI
 
-### GitHub Actions
-
-O workflow `.github/workflows/test.yml` executa automaticamente:
-
-- **Multi-plataforma**: Ubuntu, Windows, macOS
-- **Multi-versão Python**: 3.8 a 3.12
-- **Linting**: flake8 para qualidade de código
-- **Testes funcionais**: Comandos CLI básicos
-- **Cobertura**: Upload para Codecov
-
-### Triggers
-
-- ✅ Push para branch `main`
-- ✅ Pull requests para `main`
-- ✅ Push para branch `develop`
-
-### Status Checks
-
-O workflow deve passar antes de mergear código:
-- Todos os testes unitários
-- Testes de integração
-- Linting sem erros críticos
-- Cobertura mínima de 70%
-
-## Configuração Pytest
-
-```toml
-[tool.pytest.ini_options]
-addopts = [
-    "--cov=daedaluspy",
-    "--cov-fail-under=70",
-]
-testpaths = ["tests"]
-markers = [
-    "slow: marks tests as slow",
-    "integration: marks tests as integration tests",
-]
-```
+O que o CI roda e como repetir na sua máquina está em [Testes do projeto](../docs/project_tests.md).
 
 ## Marcadores de Teste
 
@@ -233,7 +196,7 @@ def test_new_feature_basic(self, temp_workspace, cli_runner):
 ## Métricas de Qualidade
 
 O projeto mantém:
-- **Cobertura de testes**: ≥ 70%
+- **Cobertura de testes**: ≥ 85%
 - **Testes funcionais**: Todos os comandos CLI
 - **Validação cruzada**: Windows, Linux, macOS
 - **Performance**: Uso de memória controlado

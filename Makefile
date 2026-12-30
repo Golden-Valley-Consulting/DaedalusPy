@@ -1,11 +1,12 @@
 # Makefile para DaedalusPy
 
-.PHONY: help install test test-cov test-fast lint format clean build integration-test demo-wheel
+.PHONY: help install ci test test-cov test-fast lint format clean build integration-test demo-wheel
 
 help:
 	@echo "Comandos disponíveis:"
 	@echo "  install          - Instala o pacote em modo de desenvolvimento"
-	@echo "  test             - Executa todos os testes"
+	@echo "  ci               - O que o CI exige: lint, testes e roteiro ponta a ponta"
+	@echo "  test             - Executa todos os testes, em paralelo"
 	@echo "  test-cov         - Executa testes com cobertura"
 	@echo "  test-fast        - Executa testes rápidos (exclui testes lentos)"
 	@echo "  lint             - Executa ruff e mypy"
@@ -16,11 +17,14 @@ help:
 	@echo "  demo-wheel       - Demonstração da funcionalidade de wheel"
 
 install:
-	pip install -e .
-	pip install -r requirements-test.txt
+	pip install -e ".[dev,cloud-tests]" -c constraints-lint.txt
+
+# Rode antes do push. Azurite, Java e Node: veja docs/project_tests.md
+ci: lint test
+	bash scripts/e2e.sh
 
 test:
-	pytest tests/ -v
+	pytest tests/ -n logical --dist loadfile --tb=short -rs
 
 test-cov:
 	pytest tests/ -v --cov=daedaluspy --cov-report=html --cov-report=term-missing
@@ -29,11 +33,11 @@ test-fast:
 	pytest tests/ -v -m "not slow"
 
 lint:
-	ruff check daedaluspy tests
+	ruff check .
 	mypy daedaluspy
 
 format:
-	ruff check --fix daedaluspy tests
+	ruff check --fix .
 
 clean:
 	rm -rf build/
@@ -49,15 +53,6 @@ build: clean
 	python -m build
 
 # Publicação no PyPI: só via GitHub Release (Trusted Publishing). Veja CONTRIBUTING.md.
-
-# Comandos específicos para CI
-ci-install:
-	pip install --upgrade pip
-	pip install -e .
-	pip install -r requirements-test.txt
-
-ci-test:
-	pytest tests/ -v --tb=short --cov=daedaluspy --cov-report=xml
 
 # Teste de integração completo
 integration-test:
