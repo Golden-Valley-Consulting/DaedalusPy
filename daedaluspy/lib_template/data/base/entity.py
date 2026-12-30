@@ -983,9 +983,19 @@ class BaseEntity:
             key = str(column)
             values = df[key] if key in present else pl.Series(key, [None] * len(df), dtype=pl.Null)
             try:
-                if column.has_default:
-                    values = self._with_default(values, column)
-                out.append(text(values) if key in masked else _convert_series(values, column))
+                if key in masked:
+                    out.append(text(self._with_default(values, column) if column.has_default else values))
+                    continue
+                nulls = null_mask(values)
+                found = _convert_series(values, column)
+                if column.has_default and column.default is not None and nulls.any():
+                    # os dois já no tipo do contrato: no tipo que chegou, o padrão 0.5 viraria 0 numa coluna de inteiros
+                    padding = _convert_series(series_of(key, [column.default]), column)
+                    if column.dtype is None and padding.dtype != found.dtype:
+                        found = self._with_default(values, column)
+                    else:
+                        found = found.zip_with(~nulls, padding.new_from_index(0, len(found)))
+                out.append(found)
             except (ValueError, TypeError, InvalidOperation, OverflowError):
                 problems.append(self._type_problem(column, df))
         if problems:
@@ -1001,7 +1011,10 @@ class BaseEntity:
         if values.dtype == pl.Null:
             return series_of(values.name, [column.default] * len(values))
         try:
-            filled = pl.Series(values.name, [column.default]).cast(values.dtype)
+            given = pl.Series(values.name, [column.default])
+            filled = given.cast(values.dtype)
+            if filled.dtype != pl.String and filled.cast(given.dtype)[0] != column.default:
+                raise TypeError("o tipo que veio perderia parte do padrão")
             return values.zip_with(~nulls, pl.select(pl.repeat(filled[0], len(values), dtype=values.dtype)).to_series())
         except (pl.exceptions.PolarsError, TypeError):  # o padrão não cabe no tipo que veio: o contrato converte
             return series_of(values.name, [column.default if is_null(v) else v for v in values.to_list()])
