@@ -33,6 +33,8 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   passa a trazer as colunas reais de JSON e Excel. Rode `daedaluspy upgrade`: a base da lib passa à 2.3.0.
 
 ### Documentação
+- Novo [Guia para agentes de IA](docs/ai_agents.md): as regras, o que pede autorização, o fluxo completo, como ler o `--json` e o texto
+  para o `AGENTS.md` do projeto.
 - Nova página [Visão geral](docs/overview.md), com os objetivos, os papéis, cada entrega e os casos de uso. O README foi reescrito no mesmo
   sentido, em português e em inglês.
 
