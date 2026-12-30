@@ -498,3 +498,69 @@ def test_redshift_commands():
              for word in ("CREATE TEMPORARY TABLE", "SELECT COUNT(*)", "BEGIN", "DELETE FROM", "INSERT INTO", "COMMIT", "DROP TABLE")]
     assert order == sorted(order) and 'WITH "daedalus_fonte_v" AS (' in sent[order[0]]
     assert any('CASE WHEN "vendas" < 1 THEN 1' in s for s in sent)
+
+
+class TestSourceContract:
+    """A tabela que outro sistema criou: o resultado é o da leitura em Python, ou uma recusa."""
+
+    @pytest.fixture
+    def external(self, dw):
+        Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)  # cria o schema
+        cursor = dw.cursor()
+        cursor.execute("CREATE TABLE DW.VENDAS.EXTERNA (id NUMBER(9,0), valor FLOAT, cod VARCHAR, q NUMBER(9,2), quando TIMESTAMP_TZ)")
+        cursor.execute("INSERT INTO DW.VENDAS.EXTERNA SELECT 1, 'NaN'::FLOAT, '9', 1.5, '2026-12-18 22:00:00 -0300'::TIMESTAMP_TZ")
+        cursor.execute("INSERT INTO DW.VENDAS.EXTERNA SELECT 2, 10.0, '10', 2, '2026-12-18 10:00:00 -0300'::TIMESTAMP_TZ")
+        return dw
+
+    @staticmethod
+    def source(name="Externa", **columns):
+        base = entity(name, {n.upper(): Column(n, dtype) for n, dtype in columns.items()}, tier=DataLayerOptions.CLEAR)
+
+        class Whole(base):
+            """Tabela inteira."""
+
+            def __init__(self, date_reference=None):
+                super().__init__(date_reference or DIA)
+                self.save_by = SaveByTable()
+
+        return Whole
+
+    @pytest.mark.parametrize("engine", [Engine.POLARS, Engine.SQL])
+    @pytest.mark.parametrize("text, dtype, expected", [
+        ("SUM(valor)", float, 10.0), ("COUNT(valor)", int, 1), ("COUNT(CASE WHEN valor > 5 THEN 1 END)", int, 1), ("SUM(id)", int, 3),
+        ("SUM(q)", Decimal(18, 2), PyDecimal("3.50")),
+    ])
+    def test_same_as_python(self, external, engine, text, dtype, expected):
+        source = Source(self.source(id=int, valor=float, q=Decimal(18, 2)), client=external)
+        target = one(dtype)
+        flow(external, target, step(f"SELECT {text} AS x FROM {{vendas}} v"), source=source, engine=engine).run(DIA)
+        assert everything(target, external) == [(expected,)]
+
+    @pytest.mark.parametrize("columns, text", [
+        ({"cod": int}, "'cod' é texto"), ({"q": int}, "'q' é decimal"), ({"q": Decimal(18, 1)}, "'q' é decimal"),
+        ({"quando": datetime}, "com fuso"), ({"nao_ha": int}, "não tem nao_ha"),
+    ])
+    def test_refused(self, external, columns, text):
+        source = Source(self.source(id=int, **columns), client=external)
+        with pytest.raises(PipelineFailed, match=text):
+            flow(external, one(int), step("SELECT COUNT(*) AS x FROM {vendas} v"), source=source).run(DIA)
+
+    @pytest.mark.parametrize("engine", [Engine.POLARS, Engine.SQL])
+    def test_new_column_and_empty_table(self, external, engine):
+        """A coluna nova do contrato vem nula, e a tabela inteira sem linhas entra vazia."""
+        newer = entity("Venda", {"ID": Column("id", int), "NOVA": Column("nova", str)}, tier=DataLayerOptions.CLEAR)
+        target = one(int)
+        flow(external, target, step("SELECT COUNT(*) - COUNT(nova) AS x FROM {vendas} v"), source=Source(newer, client=external),
+             engine=engine).run(DIA)
+        assert everything(target, external) == [(1,)]
+        external.cursor().execute("CREATE TABLE DW.VENDAS.VAZIA (id NUMBER(9,0))")
+        flow(external, target, step("SELECT COUNT(*) AS x FROM {vendas} v"), source=Source(self.source("Vazia", id=int), client=external),
+             engine=engine).run(DIA)
+        assert everything(target, external) == [(0,)]
+
+    @pytest.mark.parametrize("engine", [Engine.POLARS, Engine.SQL])
+    def test_default_in_the_target(self, external, engine):
+        target = one(float, default=0.5)
+        flow(external, target, step("SELECT CASE WHEN id > 1 THEN id END AS x FROM {vendas} v"),
+             source=Source(self.source(id=int), client=external), engine=engine).run(DIA)
+        assert sorted(everything(target, external)) == [(0.5,), (2.0,)]

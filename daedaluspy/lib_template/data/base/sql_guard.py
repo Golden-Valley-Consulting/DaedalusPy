@@ -200,6 +200,8 @@ class SqlQuery:
         try:
             tokens = glot.tokenize(marked, read=dialect)
             clean = _rebuilt(marked, tokens)
+            if any(piece.upper() == "TABLE" for piece in clean):  # para o banco é uma consulta; o leitor pode ver uma coluna
+                raise SqlTextError("O comando TABLE <nome> lê uma tabela inteira. Escreva SELECT * FROM {nome}, com uma fonte do step.")
             trees = glot.parse("".join(clean), read=dialect)
         except glot.errors.SqlglotError as exc:
             first = (getattr(exc, "errors", None) or [{}])[0]
@@ -207,9 +209,13 @@ class SqlQuery:
             raise SqlTextError(f"Não consegui ler o SQL{where} (dialeto {dialect}), e SQL não conferido não roda.") from None
         except RecursionError:
             raise SqlTextError("O SQL tem níveis demais de parênteses para ser conferido. Divida em mais de um step.") from None
+        except SqlTextError:
+            raise
+        except Exception:  # defeito do leitor num texto fora do comum: sem conferência, não roda
+            raise SqlTextError(f"Não consegui ler o SQL (dialeto {dialect}), e SQL não conferido não roda.") from None
         if len(trees) != 1 or not isinstance(trees[0], glot.exp.Query):
             raise SqlTextError("O step em SQL é um SELECT (ou WITH ... SELECT) só.")
-        problems = _Review(glot.exp, frozenset(tables), frozenset(name.lower() for name in self.functions)).of(trees[0], marks)
+        problems = _Review(glot.exp, frozenset(tables), frozenset(name.lower() for name in self.functions), dialect).of(trees[0], marks)
         if problems:
             raise SqlTextError(f"O SQL do step foi recusado: {'; '.join(problems)}.")
         places = {f"'{label}'": name for label, name in marks.items()}
@@ -228,6 +234,8 @@ def _rebuilt(text: str, tokens: Sequence[Any]) -> List[str]:
     pieces: List[str] = []
     end = 0
     for token in tokens:
+        if token.start < end:  # o leitor divide 10L em 10, :: e BIGINT, os três com o mesmo trecho do texto
+            continue
         gap = text[end:token.start]
         if pieces and gap:
             pieces.append("\n" if "\n" in gap else " ")
@@ -250,8 +258,8 @@ def _joined_lists(pieces: Sequence[str], places: Mapping[str, str]) -> List[str]
 class _Review:
     """Percorre a árvore do ``SELECT`` e junta o que não é permitido."""
 
-    def __init__(self, exp: Any, tables: FrozenSet[str], functions: FrozenSet[str]) -> None:
-        self.exp, self.tables, self.functions = exp, tables, functions
+    def __init__(self, exp: Any, tables: FrozenSet[str], functions: FrozenSet[str], dialect: str = "") -> None:
+        self.exp, self.tables, self.functions, self.dialect = exp, tables, functions, dialect
 
     def of(self, tree: Any, marks: Mapping[str, str]) -> List[str]:
         found: Dict[str, None] = {}
@@ -273,6 +281,14 @@ class _Review:
             return self._table(node)
         if isinstance(node, exp.TableAlias) and node.name.lower().startswith(RESERVED):
             return f"nome que começa com {RESERVED} é da lib"
+        if isinstance(node, exp.CTE) and not isinstance(node.this, exp.Query):
+            return "o corpo de um WITH é um SELECT"
+        if isinstance(node, exp.Lateral) and not isinstance(node.this, (exp.Query, exp.Func)):
+            return "LATERAL recebe um SELECT entre parênteses ou uma função, não o nome de uma tabela"
+        if self.dialect == "redshift" and isinstance(node, exp.Unnest) and isinstance(node.expressions[0], exp.Column):
+            return "FROM apelido.nome pode ser uma tabela de outro schema; use só as fontes do step"
+        if isinstance(node, exp.Literal) and node.is_string and f"{RESERVED}fonte_" in node.this:
+            return "a fonte {nome} está dentro de aspas, onde é só texto; tire as aspas"
         if isinstance(node, exp.With) and node.args.get("recursive"):
             return "WITH RECURSIVE pode não terminar; faça essa conta num step em Python"
         if isinstance(node, exp.Into):

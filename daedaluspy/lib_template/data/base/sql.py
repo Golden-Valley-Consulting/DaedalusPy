@@ -26,7 +26,7 @@ from .columns import Column, ContractError, Rule, RuleResult, ValidationReport, 
 from .entity import BaseEntity
 from .sql_guard import SqlQuery, source_name
 from .storage import StorageUnsupported
-from .tables import WRITTEN_AT, TableRef, _type_kind
+from .tables import WRITTEN_AT, TableRef, TableSchemaError, _type_kind
 from .warehouses import WarehouseHandler
 
 # tipo do contrato → tipos que o banco converte igual ao Python. O resto (texto para número ou data, número para bool, data com
@@ -81,8 +81,53 @@ class SqlRelation:
                 f"{entity.name}: a máscara é aplicada na leitura em Python, e o SQL leria {', '.join(personal)} direto da tabela. "
                 "Como corrigir: passe só as outras colunas em Source(..., columns=(...)), ou use Engine.POLARS ou Engine.SPARK.")
         where = " OR ".join(handler._where(table, part) for part in parts) or "1 = 1"
-        text = f"SELECT {handler._list(wanted)} FROM {handler._name(table)} WHERE {where}"  # noqa: S608 - nomes do contrato
+        name = handler._name(table)
+        raw = cls(f"SELECT {handler._list(wanted)} FROM {name}", handler, table)  # noqa: S608 - nomes do contrato
+        text = f"SELECT {', '.join(raw._as_declared(entity, wanted))} FROM {name} WHERE {where}"  # noqa: S608
         return cls(text, handler, table)
+
+    def _as_declared(self, entity: BaseEntity, wanted: Sequence[str]) -> List[str]:
+        """
+        Cada coluna da tabela como a leitura em Python a entrega: no tipo do contrato, com NaN como nulo.
+
+        A tabela pode ser de outro sistema, ou de antes de o contrato mudar. O tipo que o banco converteria de outro jeito é recusado.
+        """
+        handler, table = self.handler, self.table
+        existing = handler.columns(table) or {}
+        absent = [c for c in wanted if c not in existing]
+        if absent and WRITTEN_AT not in existing:
+            raise TableSchemaError(f"{table.name}: a tabela não tem {', '.join(absent)}, que o contrato declara. Como corrigir: acerte o "
+                                   f"nome em Columns. A tabela tem: {', '.join(existing)}. Nada foi lido.")
+        present = [c for c in wanted if c not in absent]
+        asked = f"SELECT {handler._list(present)} FROM {handler._name(table)}"  # noqa: S608 - nomes do contrato
+        arrived = dict(zip(present, [kind for _, kind in SqlRelation(asked, handler, table).types()], strict=True)) if present else {}
+        untyped = {str(c) for c in entity.columns() if c.dtype is None}
+        items, problems = [], []
+        for name in wanted:
+            field, quoted = table.schema.field(name), handler._quote(name)
+            kind, (want, _, size) = arrived.get(name, ""), _type_kind(field.type).partition("(")
+            if name in absent:  # coluna nova do contrato, que a tabela só ganha na próxima gravação
+                items.append(f"CAST(NULL AS {handler._sql_type(field)}) AS {quoted}")
+                continue
+            value = f"NULLIF({quoted}, CAST('NaN' AS {handler.TYPES['real']}))" if kind == "real" else quoted
+            if name in untyped:
+                items.append(value if value == quoted else f"{value} AS {quoted}")
+                continue
+            stored, _, stored_size = existing[name].partition("(")
+            scale = int(stored_size.rstrip(")").partition(",")[2] or 0) if stored == "decimal" else 0
+            allowed = {"inteiro": kind in ("inteiro", "decimal") and not scale, "real": kind in ("real", "inteiro", "decimal"),
+                       "decimal": kind in ("inteiro", "decimal") and scale <= int(size.rstrip(")").partition(",")[2] or 0),
+                       "data e hora": kind in ("data e hora", "data")}.get(want, kind == want)
+            if not allowed:
+                problems.append(f"'{name}' é {existing[name] if kind != 'utc' else _SHOWN_KIND[kind]} na tabela, e o contrato pede "
+                                f"{_type_kind(field.type)}")
+            same = kind == want and (want != "decimal" or existing[name] == _type_kind(field.type))
+            items.append(value if same and value == quoted else
+                         f"{value} AS {quoted}" if same else f"CAST({value} AS {handler._sql_type(field)}) AS {quoted}")
+        if problems:
+            raise StorageUnsupported(f"{table.name}: {'; '.join(problems)}. O banco converteria sem avisar. Como corrigir: acerte o tipo em "
+                                     "Columns, migre a tabela, ou use Engine.POLARS ou Engine.SPARK. Nada foi lido.")
+        return items
 
     @classmethod
     def nothing(cls, entity: BaseEntity, client: Any, columns: Sequence[str]) -> "SqlRelation":
@@ -193,8 +238,9 @@ class SqlContract:
             name = str(column)
             value = self._arrived(name, present) if name in present else "NULL"
             if column.has_default and column.default is not None:
-                default = self.literal(column.default)
-                value = f"COALESCE({value}, {default})" if name in present else default
+                kind = self.handler._sql_type(self.kinds[name])  # cada lado no tipo do contrato, antes de juntar
+                default = f"CAST({self.literal(column.default)} AS {kind})"
+                value = f"COALESCE(CAST({value} AS {kind}), {default})" if name in present else default
             items.append(self._cast(value, name))
         if self.table.partition is not None:
             items.append(self._cast(self.handler._literal(part), self.table.partition))

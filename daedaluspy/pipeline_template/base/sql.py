@@ -98,8 +98,8 @@ class SqlEngine:
                                  "Rode antes o pipeline que grava essa entidade.", entity=source.entity)
         relation = SqlRelation.of_table(sample, client, source.columns, parts)
         absent = [] if source.optional else relation.missing(parts)
-        if absent or (not parts and not source.optional and relation.count() == 0):
-            shown = ", ".join(table.part_name(part) for part in absent) or table.name
+        if absent:
+            shown = ", ".join(table.part_name(part) for part in absent)
             raise SourceNotFound(f"Fonte {source.label}: dado não encontrado em {shown}. Confira a data, o pipeline "
                                  "que grava essa entidade ou declare optional=True.", entity=source.entity)
         return relation

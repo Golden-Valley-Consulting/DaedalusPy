@@ -270,3 +270,40 @@ class TestWhatTheEngineRuns:
             review("SELECT '${env:SENHA}' AS x FROM {v}", dialect)
         with pytest.raises(SqlTextError, match="não entra no SQL"):
             review("SELECT {x} AS x FROM {v}", dialect, {"x": "${env:SENHA}"})
+
+
+@everywhere
+@pytest.mark.parametrize("text", [
+    "WITH c AS (TABLE clientes) SELECT * FROM c", "SELECT (TABLE clientes) AS x FROM {v}", "SELECT ((table clientes)) AS x FROM {v}",
+    "SELECT COALESCE((TABLE clientes), '') AS x FROM {v}", "SELECT * FROM {v} WHERE nome IN ((TABLE clientes))",
+    "SELECT * FROM (TABLE clientes) c", "WITH c AS (TABLE/**/clientes) SELECT * FROM c", "SELECT * FROM {v} UNION ALL TABLE clientes",
+    "SELECT * FROM {v}, LATERAL clientes", "SELECT * FROM {v} CROSS APPLY clientes", "SELECT * FROM {v} CROSS JOIN LATERAL clientes",
+    "SELECT * FROM {v} |> UNION ALL TABLE clientes",
+])
+def test_table_that_the_parser_does_not_see(text, dialect):
+    """O leitor pode entender ``TABLE clientes`` como uma coluna; o Spark lê a tabela."""
+    with pytest.raises(SqlTextError):
+        review(text, dialect)
+
+
+@pytest.mark.parametrize("text", ["SELECT c.* FROM {v} rh, rh.clientes c", "SELECT c.* FROM {v} rh CROSS JOIN rh.clientes c"])
+def test_schema_with_the_name_of_an_alias(text):
+    with pytest.raises(SqlTextError, match="outro schema"):
+        review(text, "redshift")
+
+
+@everywhere
+def test_source_inside_quotes(dialect):
+    with pytest.raises(SqlTextError, match="dentro de aspas"):
+        review("SELECT '{v}' AS origem FROM {v}", dialect)
+
+
+@pytest.mark.parametrize("dialect, text", [
+    *(("spark", f"SELECT valor * {n} AS x FROM {{v}}") for n in ("10L", "1.5D", "10BD", "2S", "5Y", "1.5F", "1e3", ".5", "0.1")),
+    *((d, t) for d in DIALECTS for t in (
+        "SELECT a.b, 'it''s; -- x' AS t, \"Nome\"\n  FROM {v} a WHERE a.b <> 1.50 AND a.c >= -2 OR NOT a.d",
+        "SELECT CAST(a AS DECIMAL(18, 2)) || 'é' AS t, CASE WHEN a = 1 THEN 2 END FROM {v}")),
+    ("snowflake", "SELECT a::INT, b:c.d FROM {v}"), ("redshift", "SELECT a::INT FROM {v}"), ("postgres", "SELECT a::INT FROM {v}"),
+])
+def test_text_without_comment_does_not_change(dialect, text):
+    assert SqlQuery(text).render(dialect, {"v": "{v}"}).split() == text.split()
