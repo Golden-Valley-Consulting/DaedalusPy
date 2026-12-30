@@ -179,6 +179,11 @@ class TextBatches:
             return text(values)
 
 
+def _cp1252(text: str) -> str:
+    """O texto em cp1252 que o Spark leu como latin-1; byte que o cp1252 não tem vira ``\ufffd`` e a leitura para."""
+    return text.encode("latin-1", "replace").decode("cp1252", "replace")
+
+
 class ReadBatches:
     """``mapInArrow``: as ``columns`` de uma fonte no tipo do contrato, com a mesma conversão dos outros motores."""
 
@@ -200,6 +205,8 @@ class ReadBatches:
             frame: pl.DataFrame = _local_time(pl.from_arrow(batch))  # type: ignore[arg-type]
             if self.csv:
                 texts = [n for n, kind in frame.schema.items() if kind == pl.String and n != self.EXCESS]
+                if getattr(self.entity.file_handler, "encoding", None) == "cp1252":
+                    frame = frame.with_columns([pl.col(n).map_elements(_cp1252, return_dtype=pl.String) for n in texts])
                 frame = frame.with_columns([pl.col(n).replace(dict.fromkeys(CSV_NULLS)) for n in texts])
             yield frame
 

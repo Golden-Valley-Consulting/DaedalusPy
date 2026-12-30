@@ -1,4 +1,4 @@
-# daedaluspy-template: config/config.py v2.2.0 sha256:cbd4c7db76572dcc
+# daedaluspy-template: config/config.py v2.3.0 sha256:cbd4c7db76572dcc
 """
 Conexões da biblioteca com os sistemas.
 

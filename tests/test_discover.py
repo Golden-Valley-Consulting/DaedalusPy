@@ -6,7 +6,16 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from daedaluspy.governance.discover import class_name, describe_columns, infer_text, personal_note
+from daedaluspy.governance.discover import (
+    NotDescribed,
+    class_name,
+    csv_format,
+    describe_columns,
+    infer_text,
+    json_columns,
+    personal_note,
+)
+from daedaluspy.lib_template import TEMPLATE_VERSION
 from tests.governance_helpers import cpf
 
 pytest_plugins = ["tests.cli_fixtures"]
@@ -110,6 +119,70 @@ def test_unreadable_file_stays_in_the_inventory(lib, cli_runner):
     target.write_bytes(b"nada")
     (bad,) = _discover(cli_runner)["found"]
     assert bad["status"] == "outside" and "não abriu" in bad["reason"]
+
+
+def _write_bytes(root: Path, path: str, content: bytes) -> None:
+    target = root / "lake" / "datalake" / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+
+
+@pytest.mark.parametrize("separator, encoding, code", [
+    (";", "cp1252", 'get_file_handler("csv", separator=";", encoding="cp1252")'),
+    (";", "utf-8", 'get_file_handler("csv", separator=";")'),
+    ("\t", "utf-8", 'get_file_handler("csv", separator="\\t")'),
+    (",", "cp1252", 'get_file_handler("csv", encoding="cp1252")'),
+])
+def test_csv_exported_by_excel_is_drafted_and_read(lib, cli_runner, separator, encoding, code):
+    frame = pl.DataFrame({"id": [1, 2, 3], "doc": CPFS, "cidade": ["São Paulo", "Avaré", "Itú"]})
+    _write_bytes(lib, f"raw/erp/lojas/{DAY}/lojas.csv", frame.write_csv(separator=separator).encode(encoding))
+    (stores,) = _discover(cli_runner)["found"]
+    assert (stores["status"], [c["name"] for c in stores["columns"] if c["personal"]]) == ("draft", ["doc"])
+    assert code in (lib / "shop" / "data" / "raw" / "lojas.py").read_text(encoding="utf-8")
+    assert cli_runner(["test", "--unit"])["success"]
+    shown = cli_runner(["show", "Lojas", "--date", "2026-12-18"])
+    assert shown["success"] and "São Paulo" in shown["stdout"] and CPFS[0] not in shown["stdout"]
+
+
+def test_json_and_excel_give_the_real_columns(lib, cli_runner):
+    pytest.importorskip("openpyxl")
+    records = [{"id": 1, "ctt": EMAILS[0], "total": 1.5, "dia": "2026-12-18", "itens": [1]}, {"id": 2, "ctt": EMAILS[1], "ativo": True}]
+    _write_bytes(lib, f"raw/erp/pedidos/{DAY}/pedidos.json", json.dumps(records).encode())
+    _write_bytes(lib, f"raw/erp/dentro/{DAY}/dentro.json", json.dumps({"data": records}).encode())
+    target = lib / "lake" / "datalake" / "raw" / "erp" / "metas" / DAY / "metas.xlsx"
+    target.parent.mkdir(parents=True)
+    pl.DataFrame({"loja": ["001", "002"], "meta": ["10", "20"], "doc": CPFS[:2]}).to_pandas().to_excel(target, index=False)
+    found = {f["where"]: f for f in _discover(cli_runner)["found"]}
+
+    orders = found["raw/erp/pedidos"]
+    assert {c["name"]: (c["type"], c["personal"]) for c in orders["columns"]} == {
+        "id": ("int", False), "ctt": ("str", True), "total": ("float", False), "dia": ("date", False), "ativo": ("bool", False)}
+    assert orders["nested_columns"] == ["itens"]
+    assert found["raw/erp/dentro"]["status"] == "outside" and "primeiro nível" in found["raw/erp/dentro"]["reason"]
+    goals = found["raw/erp/metas"]
+    assert {c["name"]: (c["type"], c["personal"]) for c in goals["columns"]} == {
+        "loja": ("str", False), "meta": ("int", False), "doc": ("str", True)}
+    assert cli_runner(["test", "--unit"])["success"]
+    shown = cli_runner(["show", "Metas", "--date", "2026-12-18"])
+    assert shown["success"] and "001" in shown["stdout"] and CPFS[0] not in shown["stdout"]
+
+
+def test_old_base_asks_for_the_upgrade(lib, cli_runner):
+    base = lib / "shop" / "data" / "base" / "__init__.py"
+    base.write_text(base.read_text(encoding="utf-8").replace(f" v{TEMPLATE_VERSION} ", " v2.2.0 ", 1), encoding="utf-8")
+    result = cli_runner(["discover", "--cloud", "azure", "--container", "datalake", "--json"])
+    assert json.loads(result["stdout"])["errors"][0]["code"] == "LIB_OUTDATED"
+
+
+def test_csv_format_and_json_columns():
+    assert csv_format(b'"a;b",c\n1,2\n')[1:] == (",", "utf-8")
+    assert csv_format("\ufeffa;b\r\n1;2\r\n".encode()) == ("a;b\r\n1;2\r\n", ";", "utf-8")
+    with pytest.raises(NotDescribed):
+        csv_format(b"a,b\n\x81,1\n")
+    kinds, sample, nested = json_columns([{"n": 1, "m": "x"}, {"n": 1.5, "m": 2, "o": {}}], 10)
+    assert (kinds, nested, sample.height) == ({"n": "real", "m": "texto"}, ["o"], 2)
+    with pytest.raises(NotDescribed):
+        json_columns([], 10)
 
 
 def test_same_name_in_two_folders_gives_two_classes(lib, cli_runner):

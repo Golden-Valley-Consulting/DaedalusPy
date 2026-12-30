@@ -1377,13 +1377,18 @@ class HandlerFactory:
     }
 
     @classmethod
-    def get_file_handler(cls, extension: str) -> FileExtensionHandler:
+    def get_file_handler(cls, extension: str, *, separator: Optional[str] = None,
+                         encoding: Optional[str] = None) -> FileExtensionHandler:
+        """O handler da extensão. ``separator`` e ``encoding`` valem só para CSV; sem eles, vírgula e UTF-8."""
         handler_class = cls._file_handlers.get(str(extension).lower())
         if handler_class is None:
             raise ValueError(
                 f"Handler não encontrado para a extensão '{extension}'. Opções: {', '.join(sorted(cls._file_handlers))}."
             )
-        return handler_class()
+        options = {key: value for key, value in (("separator", separator), ("encoding", encoding)) if value is not None}
+        if options and str(extension).lower() != "csv":
+            raise ValueError(f"{' e '.join(options)} vale só para csv; recebeu a extensão '{extension}'.")
+        return handler_class(**options)
 
     @classmethod
     def register_file_handler(cls, extension: str, handler_class: Type[FileExtensionHandler]) -> None:

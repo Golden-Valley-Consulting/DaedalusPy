@@ -26,6 +26,9 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - **`daedaluspy privacy ripd`**: relatório de impacto por domínio, que volta para revisão quando o tratamento muda no código.
 - **`daedaluspy discover`**: lê um lake ou banco que já existe e gera o rascunho das entidades, com colunas, tipos, chave e o
   dado pessoal marcado para revisão. O que a lib não consegue ler sai com o motivo. Só lê, e nenhum valor aparece.
+- **CSV com outro separador e encoding**: `HandlerFactory.get_file_handler("csv", separator=";", encoding="cp1252")` lê e grava o
+  CSV que o Excel em português exporta, em todos os motores, na auditoria e na retenção. O `discover` reconhece os dois sozinho e
+  passa a trazer as colunas reais de JSON e Excel. Rode `daedaluspy upgrade`: a base da lib passa à 2.3.0.
 
 ### Corrigido
 - **Segredos no Synapse com Spark 3.5**: a leitura do Key Vault com linked service falhava, porque o `notebookutils` novo não o

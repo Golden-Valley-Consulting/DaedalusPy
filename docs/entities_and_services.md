@@ -87,6 +87,14 @@ gravado. A `raw` aceita CSV, JSON, XLSX, ZIP, XML, PDF, Parquet e tabela; `clear
 gravam em Parquet ou em tabela, com as colunas pessoais já mascaradas. Para gravar em Delta, Iceberg,
 SQL ou T-SQL, veja [Tabelas](tables.md).
 
+O CSV é lido com vírgula e UTF-8. Para outro formato, diga na entidade. Este é o que o Excel em português exporta:
+
+```python
+self.file_handler = HandlerFactory.get_file_handler("csv", separator=";", encoding="cp1252")
+```
+
+O `encoding` pode ser `utf-8`, `cp1252` ou `latin-1`. O arquivo é lido e gravado no formato declarado.
+
 Valor que não converte para o tipo da coluna é erro, e nada é gravado. A mensagem diz a coluna, os tipos e
 as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until`.
 

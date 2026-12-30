@@ -1,4 +1,4 @@
-# daedaluspy-template: base/config.py v2.2.0 sha256:06f2b5a72709db0a
+# daedaluspy-template: base/config.py v2.3.0 sha256:06f2b5a72709db0a
 """
 O que o config.py do pipeline declara: ``PipelineConfig``, ``Engine``, ``Source``, ``Target``, ``Window`` e
 ``WriteMode``.

@@ -1,4 +1,4 @@
-# daedaluspy-template: base/lineage.py v2.2.0 sha256:2af8542c5b658fa7
+# daedaluspy-template: base/lineage.py v2.3.0 sha256:2af8542c5b658fa7
 """A linhagem do run: avisa o início e o fim ao ``Lineage`` que o config recebeu, no padrão OpenLineage."""
 
 from __future__ import annotations

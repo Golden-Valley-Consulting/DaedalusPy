@@ -9,6 +9,7 @@ que trava esse caminho e confere que ``fake()`` respeita o contrato.
 O caminho da docstring e do teste é calculado pela própria base da lib
 (``daedaluspy.lib_template``), então gerador e runtime nunca divergem.
 """
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -184,6 +185,8 @@ class EntityGenerator:
         filename: Optional[str] = None,
         table: Optional[str] = None,
         drafts: Optional[Sequence[DraftColumn]] = None,
+        separator: Optional[str] = None,
+        encoding: Optional[str] = None,
     ):
         self.classname = validate_class_name(classname, "Nome da entidade")
         self.module = to_snake_case(self.classname)
@@ -206,6 +209,8 @@ class EntityGenerator:
         self.path_prefix = path_prefix or self.module
         self.filename = filename or self.module
         self.table = table  # a tabela que já existe, quando o nome dela não é o filename
+        # do CSV que já existe; None é o padrão da lib (vírgula e UTF-8) e não aparece no código
+        self.csv_options = {k: v for k, v in (("separator", separator), ("encoding", encoding)) if v is not None}
         self.drafts = {c.name: c for c in drafts or ()}
         self.columns = [(c.name, c.dtype) for c in drafts] if drafts else self._columns(columns)
         names = {name for name, _ in self.columns}
@@ -357,7 +362,7 @@ class EntityGenerator:
             "data_layer": base.DataLayerOptions[self.tier.upper()],
             "path_prefix": self.path_prefix,
             "filename": None if self.save_by == "file" and self.tier == "raw" else self.filename,
-            "file_handler": base.HandlerFactory.get_file_handler(self.extension),
+            "file_handler": base.HandlerFactory.get_file_handler(self.extension, **self.csv_options),
             "storage_provider": self._provider(base),
         }
 
@@ -465,7 +470,7 @@ class EntityGenerator:
             tier_upper=self.tier.upper(),
             path_prefix=self.path_prefix,
             filename="None" if self.save_by == "file" and self.tier == "raw" else f'"{self.filename}"',
-            extension=self.extension,
+            handler_args=", ".join([f'"{self.extension}"', *(f"{k}={json.dumps(v)}" for k, v in self.csv_options.items())]),
             provider=self.provider_code(),
             save_by=save_by_cls,
             primary_key=primary_key,
