@@ -5,6 +5,9 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+O Unity Catalog foi testado num workspace real do Azure Databricks, em serverless, depois da 2.2.0. As outras plataformas com
+catálogo continuam testadas só em motores locais: veja os limites em `docs/tables.md`.
+
 ### Adicionado
 - **`daedaluspy monitor`**: página de governança ao vivo, com o que pede ação e de quem é, execuções por data, qualidade,
   catálogo, linhagem, privacidade e conformidade. Os gráficos filtram as listas, e as
