@@ -5,6 +5,10 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Adicionado
+- **Step em SQL.** `SqlStep` roda um `SELECT` no Polars, no pandas, no Spark ou, com `Engine.SQL`, dentro do Snowflake e do Redshift.
+- **Carga por arquivo.** Com `LoadArea`, o Redshift, o Synapse e o Fabric carregam por `COPY` no lugar de `INSERT`.
+
 ## [2.3.0] - 2026-12-30
 
 O Unity Catalog foi testado num workspace real do Azure Databricks, em serverless, depois da 2.2.0. As outras plataformas com

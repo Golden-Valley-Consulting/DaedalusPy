@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
+import uuid
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from functools import reduce
@@ -14,6 +15,7 @@ from typing import (
     Any,
     Dict,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -41,6 +43,7 @@ from daedaluspy.lib_template.data.base.save_by import (
     SaveByTable,
 )
 from daedaluspy.lib_template.data.base.spark import ReadBatches, spark_path, spark_to_polars
+from daedaluspy.lib_template.data.base.sql import select_only, with_relations
 from daedaluspy.lib_template.governance.masks import (
     MASKED_ATTR,
     REDACTED,
@@ -98,6 +101,12 @@ class PolarsEngine:
     def head(self, obj: Any, rows: int) -> pl.DataFrame:
         return self.to_polars(obj.head(rows))
 
+    def sql(self, text: str, frames: Mapping[str, Any]) -> Any:
+        """O ``SELECT`` do step sobre as fontes, pelo SQL do Polars."""
+        tables = {name: self.to_polars(frame) for name, frame in frames.items()}
+        query = with_relations(select_only(text), {name: f'"{name}"' for name in tables})
+        return self.from_polars(pl.SQLContext(frames=tables, eager=True).execute(query))
+
     def writer(self, entity: BaseEntity, client: Any) -> Optional[SparkWriter]:
         """Quem grava o alvo direto do motor; ``None``: o alvo vai para o Polars e a entidade grava."""
         return None
@@ -138,6 +147,10 @@ def engine_adapter(engine: Engine, spark_session: Any = None) -> Any:
     """O motor do pipeline. Spark usa a sessão que o config recebeu (nunca cria nem procura uma)."""
     if engine is Engine.SPARK:
         return SparkEngine(spark_session)
+    if engine is Engine.SQL:
+        from .sql import SqlEngine
+
+        return SqlEngine()
     return PandasEngine() if engine is Engine.PANDAS else PolarsEngine()
 
 
@@ -207,6 +220,15 @@ class SparkEngine:
         """Parquet, Delta e Unity Catalog são gravados direto dos nós; os outros alvos passam pelo driver."""
         writer = SparkWriter(self.session)
         return writer if writer.supports(entity, client) else None
+
+    def sql(self, text: str, frames: Mapping[str, Any]) -> Any:
+        """O ``SELECT`` do step no cluster. Cada fonte vira uma view da sessão, com um nome que não se repete."""
+        views = {}
+        for name, frame in frames.items():
+            views[name] = f"`{name}_{uuid.uuid4().hex[:12]}`"
+            frame.createOrReplaceTempView(views[name].strip("`"))
+        # a view não é apagada: no Spark Connect o DataFrame só procura por ela quando roda
+        return self.session.sql(with_relations(select_only(text), views))
 
     def head(self, obj: Any, rows: int) -> pl.DataFrame:
         return self.to_polars(obj.limit(rows))

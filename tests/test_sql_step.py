@@ -1,0 +1,368 @@
+"""
+O step em SQL: o mesmo ``SELECT`` no Polars, no pandas e dentro do banco, com o contrato conferido antes da troca.
+
+O banco aqui é o Snowflake do ``fakesnow`` (DuckDB por baixo): prova o SQL e o fluxo, não a conta real.
+"""
+import sys
+import types
+from contextlib import contextmanager
+from datetime import date
+from decimal import Decimal as PyDecimal
+
+import polars as pl
+import pytest
+
+from daedaluspy.lib_template.data.base import (
+    BaseEntity,
+    Column,
+    ContractError,
+    DataLayerOptions,
+    Decimal,
+    HandlerFactory,
+    RedshiftStorageProvider,
+    SaveByDate,
+    SnowflakeStorageProvider,
+    SqlRelation,
+    SqlTextError,
+    SqlWriter,
+    check,
+    rules,
+)
+from daedaluspy.lib_template.data.base.sql import SqlContract, select_only
+from daedaluspy.lib_template.data.base.warehouses import RedshiftHandler
+from daedaluspy.lib_template.governance import Category, Personal
+from daedaluspy.pipeline_template.base import (
+    Engine,
+    EngineError,
+    FlowBuilder,
+    PipelineConfig,
+    PipelineConfigError,
+    PipelineData,
+    PipelineFailed,
+    ProcessStep,
+    Source,
+    SqlStep,
+    Target,
+    WriteMode,
+)
+from tests.lib_fixtures import FATURAMENTO, Domains, recording_logger
+from tests.warehouse_fixtures import fake_snowflake
+
+DIA, OUTRO = date(2026, 12, 18), date(2026, 12, 19)
+SOMA = """
+SELECT tipo, COUNT(*) AS vendas, SUM(valor) AS total
+FROM {vendas} v
+GROUP BY tipo -- o ; e o {x} de um comentário não contam? só o ;
+""".replace("{x}", "x")
+
+
+def entity(name, columns, tier=DataLayerOptions.MODEL, key=(), **extra):
+    def init(self, date_reference=None):
+        self.data_layer = tier
+        self.path_prefix = "vendas"
+        self.filename = name.lower()
+        self.file_handler = HandlerFactory.get_file_handler("sql")
+        self.storage_provider = SnowflakeStorageProvider(database="dw", schema="vendas")
+        self.save_by = SaveByDate(date_reference)
+        self.domain = Domains.VENDAS
+        self.certified_by = Domains.VENDAS.steward
+
+    body = {"__doc__": f"{name} de teste.", "__init__": init, "primary_key": list(key), "Columns": type("Columns", (), columns)}
+    return type(name, (BaseEntity,), {**body, **extra})
+
+
+Venda = entity("Venda", {
+    "ID": Column("id", int, nullable=False), "TIPO": Column("tipo", str), "VALOR": Column("valor", Decimal(18, 2)),
+}, tier=DataLayerOptions.CLEAR, key=("id",))
+
+
+def total(tipo_rules=(), vendas_rules=(), **extra):
+    return entity("Total", {
+        "TIPO": Column("tipo", str, nullable=False, rules=list(tipo_rules)),
+        "VENDAS": Column("vendas", int, rules=list(vendas_rules)),
+        "TOTAL": Column("total", Decimal(18, 2)),
+    }, key=("tipo",), **extra)
+
+
+class Soma(SqlStep):
+    """Uma linha por tipo."""
+
+    sql = SOMA
+
+
+@pytest.fixture
+def dw():
+    with fake_snowflake("DW") as client:
+        yield client
+
+
+def rows(ids, tipos, valor="10.50"):
+    return pl.DataFrame({"id": ids, "tipo": tipos, "valor": [PyDecimal(valor)] * len(ids)},
+                        schema_overrides={"valor": pl.Decimal(18, 2), "tipo": pl.String})
+
+
+def flow(client, target, *steps, mode=WriteMode.OVERWRITE_PARTITION, engine=Engine.SQL, source=None, target_client=None):
+    class Config(PipelineConfig):
+        def __init__(self):
+            super().__init__(name="vendas_total_model", tags=("vendas",), engine=engine, logger=recording_logger(),
+                             success_message="ok", error_message="erro")
+            self.vendas = source or Source(Venda, client=client)
+            self.target = Target(target, client=target_client or client, mode=mode)
+
+    config = Config()
+    return FlowBuilder(config, [step(config) if callable(step) and not isinstance(step, type) else step(vendas=config.vendas)
+                                for step in steps or (Soma,)])
+
+
+def saved(target, client, day=DIA):
+    return target(day).read_data_by_date(client).sort("tipo").rows()
+
+
+class TestSameSqlInEveryEngine:
+    @pytest.mark.parametrize("engine", [Engine.POLARS, Engine.PANDAS])
+    def test_step_alone(self, engine):
+        vendas = Source(Venda)
+        data = PipelineData.for_test(engine=engine).add(vendas, rows([1, 2, 3], ["a", "a", "b"]))
+        found = Soma(vendas=vendas).run(data)
+        assert found.rows_out == 2
+        out = pl.from_pandas(data.target) if engine is Engine.PANDAS else data.target
+        assert [tuple(r[:2]) for r in out.sort("tipo").rows()] == [("a", 2), ("b", 1)]
+
+    def test_polars_and_database_agree(self, dw):
+        Venda(DIA).write_data_by_date(rows([1, 2, 3], ["a", "a", "b"]), dw)
+        in_db, in_polars = total(), total()
+        flow(dw, in_db).run(DIA)
+        first = saved(in_db, dw)
+        flow(dw, in_polars, engine=Engine.POLARS).run(DIA)
+        assert first == saved(in_polars, dw) == [("a", 2, PyDecimal("21.00")), ("b", 1, PyDecimal("10.50"))]
+
+
+class TestInTheDatabase:
+    def test_only_the_day_and_no_row_leaves(self, dw):
+        Venda(DIA).write_data_by_date(rows([1, 2], ["a", "b"]), dw)
+        Venda(OUTRO).write_data_by_date(rows([3], ["c"]), dw)
+        dw.statements.clear()
+        target = total(vendas_rules=[rules.ge(1)])
+        result = flow(dw, target).run(DIA)
+        assert result.ok and result.summary.rows_written == 2
+        assert [r[0] for r in saved(target, dw)] == ["a", "b"]
+        assert not any(s.startswith("PUT") for s in dw.statements)
+
+    def test_rerun_replaces_only_its_day(self, dw):
+        target = total()
+        for day, ids in ((DIA, [1, 2]), (OUTRO, [3]), (DIA, [4])):
+            Venda(day).write_data_by_date(rows(ids, ["a"] * len(ids)), dw)
+            flow(dw, target).run(day)
+        assert saved(target, dw)[0][:2] == ("a", 1) and saved(target, dw, OUTRO)[0][:2] == ("a", 1)
+
+    @pytest.mark.parametrize("target, expected", [
+        (total(vendas_rules=[rules.ge(2)]), "ge(2)"),
+        (total(vendas_rules=[rules.le(1)]), "le(1)"),
+        (total(vendas_rules=[rules.between(5, 9)]), "between(5, 9)"),
+        (total(tipo_rules=[rules.accepted("a", None)]), "accepted"),
+        (total(vendas_rules=[rules.unique()]), "unique"),
+        (total(min_rows=9), "mínimo 9"),
+    ])
+    def test_broken_rule_keeps_the_target(self, dw, target, expected):
+        Venda(OUTRO).write_data_by_date(rows([1, 2, 3, 4], ["a", "a", "b", "b"]), dw)
+        good = total()
+        flow(dw, good).run(OUTRO)
+        Venda(OUTRO).write_data_by_date(rows([1, 2, 3, 4, 5], ["a", "b", "c", "c", "a"]), dw)
+        before = saved(good, dw, OUTRO)
+        with pytest.raises(PipelineFailed) as failed:
+            flow(dw, target).run(OUTRO)
+        assert isinstance(failed.value.cause, ContractError) and expected in str(failed.value.cause)
+        assert saved(good, dw, OUTRO) == before
+
+    def test_null_and_repeated_key(self, dw):
+        Venda(DIA).write_data_by_date(rows([1, 2, 3], [None, "a", "a"]), dw)
+
+        class SemSoma(SqlStep):
+            """Repete a chave."""
+
+            sql = "SELECT tipo, 1 AS vendas, valor AS total FROM {vendas} v"
+
+        with pytest.raises(PipelineFailed) as failed:
+            flow(dw, total(), SemSoma).run(DIA)
+        report = failed.value.cause.report
+        assert {r.rule: r.failed_rows for r in report.errors} == {"not_null": 1, "primary_key not_null": 1, "primary_key unique": 2}
+        assert not any("DAEDALUS_" in str(r) for r in dw.cursor().execute("SHOW TABLES").fetchall())  # nada sobrou
+
+    def test_decimals_in_a_whole_number_are_refused(self, dw):
+        Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)
+
+        class Quebrado(SqlStep):
+            """Põe 1,5 numa coluna inteira."""
+
+            sql = "SELECT tipo, 1.5 AS vendas, valor AS total FROM {vendas} v"
+
+        with pytest.raises(PipelineFailed, match="casas decimais"):
+            flow(dw, total(), Quebrado).run(DIA)
+
+    def test_missing_and_extra_columns(self, dw):
+        Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)
+
+        class Falta(SqlStep):
+            """Esquece o total e traz uma coluna a mais."""
+
+            sql = "SELECT tipo, 1 AS vendas, 2 AS sobra FROM {vendas} v"
+
+        with pytest.raises(PipelineFailed, match="'total' do contrato não veio"):
+            flow(dw, total(), Falta).run(DIA)
+
+    def test_steps_chain_and_cte(self, dw):
+        Venda(DIA).write_data_by_date(rows([1, 2, 3], ["a", "a", "b"]), dw)
+
+        class SoGrandes(SqlStep):
+            """Fica com quem vendeu mais de uma vez."""
+
+            sql = "WITH grandes AS (SELECT * FROM {alvo} WHERE vendas > 1) SELECT * FROM grandes;"
+
+        target = total()
+        flow(dw, target, Soma, lambda config: SoGrandes()).run(DIA)
+        assert [r[0] for r in saved(target, dw)] == ["a"]
+
+    def test_append_refuses_a_saved_key_and_merge_swaps_it(self, dw):
+        target = total()
+        Venda(DIA).write_data_by_date(rows([1, 2], ["a", "b"]), dw)
+        flow(dw, target).run(DIA)
+        Venda(DIA).write_data_by_date(rows([1, 2], ["b", "b"]), dw)
+        with pytest.raises(PipelineFailed, match="já está em"):
+            flow(dw, target, mode=WriteMode.APPEND).run(DIA)
+        flow(dw, target, mode=WriteMode.MERGE).run(DIA)
+        assert [r[:2] for r in saved(target, dw)] == [("a", 1), ("b", 2)]
+
+    def test_source_without_data(self, dw):
+        with pytest.raises(PipelineFailed, match="não existe"):
+            flow(dw, total()).run(DIA)
+        Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)
+        with pytest.raises(PipelineFailed, match="não encontrado"):
+            flow(dw, total()).run(OUTRO)
+
+    def test_preview(self, dw):
+        Venda(DIA).write_data_by_date(rows([1, 2], ["a", "b"]), dw)
+        f = flow(dw, total())
+        f.set_date_reference(DIA).collect().process(f.steps[0])
+        assert set(f.preview(1).columns) == {"tipo", "vendas", "total"} and len(f.preview(1)) == 1
+
+
+class TestRefusals:
+    """O que o SQL não garante é recusado antes de conectar, nunca pulado."""
+
+    @pytest.mark.parametrize("target, reason", [
+        (total(tipo_rules=[rules.regex("a+")]), "regex"),
+        (total(tipo_rules=[rules.email()]), "email"),
+        (total(confere=check()(lambda self, df: df.head(0))), "@check confere"),
+        (entity("Total", {"TIPO": Column("tipo", str, personal=Personal(Category.IDENTIFIER, purposes=[FATURAMENTO]))}), "dado pessoal"),
+    ])
+    def test_target(self, target, reason):
+        with pytest.raises(PipelineConfigError, match=reason):
+            flow(object(), target)
+
+    def test_other_client_and_python_step(self):
+        class EmPython(ProcessStep):
+            """Um step comum."""
+
+            def __init__(self, vendas):
+                super().__init__(reads=[vendas])
+
+            def execute(self, data):
+                return data.target
+
+        with pytest.raises(PipelineConfigError, match="mesmo banco"):
+            flow(object(), total(), target_client=object())
+        with pytest.raises(PipelineConfigError, match="EmPython não é um SqlStep"):
+            flow(object(), total(), EmPython)
+
+    def test_personal_source_column(self, dw):
+        columns = {"ID": Column("id", int), "TIPO": Column("tipo", str), "VALOR": Column("valor", Decimal(18, 2)),
+                   "CPF": Column("cpf", str, personal=Personal(Category.IDENTIFIER, purposes=[FATURAMENTO]))}
+        pessoal = entity("Venda", columns, tier=DataLayerOptions.CLEAR)
+        Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)
+        with pytest.raises(PipelineFailed, match="leria cpf direto"):
+            flow(dw, total(), source=Source(pessoal, client=dw)).run(DIA)
+        flow(dw, total(), source=Source(pessoal, client=dw, columns=("tipo", "valor"))).run(DIA)
+
+    def test_dataframe_in_a_sql_test(self):
+        with pytest.raises(EngineError, match="sem engine"):
+            PipelineData.for_test(engine=Engine.SQL).add(Source(Venda), rows([1], ["a"]))
+
+
+class TestText:
+    @pytest.mark.parametrize("wrong", ["DELETE FROM x", "SELECT 1; DROP TABLE x", "", "-- só comentário", "SELECT 1; SELECT 2;"])
+    def test_only_one_select(self, wrong):
+        with pytest.raises(SqlTextError):
+            select_only(wrong)
+
+    @pytest.mark.parametrize("text, expected", [
+        ("SELECT ';' AS a; ", "SELECT ';' AS a"), ("select 1 -- fim; ", "select 1 -- fim;"), ("(SELECT 1)", "(SELECT 1)"),
+        ("/* ; */ WITH a AS (SELECT 1) SELECT * FROM a;", "/* ; */ WITH a AS (SELECT 1) SELECT * FROM a"),
+    ])
+    def test_kept(self, text, expected):
+        assert select_only(text) == expected
+
+    def test_unknown_source(self):
+        class Errado(SqlStep):
+            """Cita outra fonte."""
+
+            sql = "SELECT * FROM {clientes}"
+
+        vendas = Source(Venda)
+        with pytest.raises(Exception, match=r"\{clientes\}.*\{vendas\}"):
+            Errado(vendas=vendas).run(PipelineData.for_test().add(vendas, rows([1], ["a"])))
+
+    def test_file_of_the_pipeline(self, tmp_path, monkeypatch):
+        (tmp_path / "vendas_total_model" / "sql").mkdir(parents=True)
+        (tmp_path / "vendas_total_model" / "__init__.py").write_text("")
+        (tmp_path / "vendas_total_model" / "sql" / "soma.sql").write_bytes(SOMA.encode("utf-8"))
+        monkeypatch.syspath_prepend(str(tmp_path))
+        module = types.ModuleType("vendas_total_model.steps")
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+        step = type("DoArquivo", (SqlStep,), {"sql": "soma.sql", "__module__": module.__name__, "__doc__": "Soma."})
+        assert step().text() == SOMA
+        for wrong, message in (("nada.sql", "não achei"), ("../soma.sql", "sem pasta")):
+            with pytest.raises(PipelineConfigError, match=message):
+                type("Outro", (step,), {"sql": wrong, "__module__": module.__name__})().text()
+
+    def test_literals(self):
+        contract = SqlContract(total()(DIA), SnowflakeStorageProvider("dw", "v").table_handler(None), types.SimpleNamespace(schema=[]))
+        assert [contract.literal(v) for v in (True, 3, PyDecimal("1E+2"), 0.5, "d'água", DIA)] == [
+            "TRUE", "3", "100", "0.5", "'d''água'", "CAST('2026-12-18' AS DATE)"]
+
+
+def test_redshift_commands():
+    """No Redshift, sem conta: a ordem dos comandos e os nomes em minúsculas."""
+    sent = []
+
+    class Fake(RedshiftHandler):
+        @contextmanager
+        def _session(self, t):
+            yield None
+
+        def _run(self, session, sql):
+            sent.append(" ".join(sql.split()))
+            return [(1, *[0] * sql.count("COALESCE(SUM("))] if sql.startswith("SELECT COUNT(*)") else []
+
+        def _describe(self, session, t):
+            return [(f.name, self._sql_type(f), None, None, "") for f in t.schema]
+
+        def _query_columns(self, session, query):
+            return ["tipo", "vendas", "total"]
+
+        def _table_comment(self, session, t):
+            return ""
+
+    class Provider(RedshiftStorageProvider):
+        def table_handler(self, client):
+            return Fake()
+
+    target = total(vendas_rules=[rules.ge(1)])(DIA)
+    target.storage_provider = Provider("dw", "vendas")
+    handler, table = target._table(None)
+    source = SqlRelation('SELECT * FROM "vendas"."venda"', handler, table).query("SELECT * FROM {v} x", {
+        "v": SqlRelation('SELECT * FROM "vendas"."venda"', handler, table)})
+    SqlWriter().write(target, source, target.path_by_date(), None)
+    order = [next(n for n, s in enumerate(sent) if s.startswith(word))
+             for word in ("CREATE TEMPORARY TABLE", "SELECT COUNT(*)", "BEGIN", "DELETE FROM", "INSERT INTO", "COMMIT", "DROP TABLE")]
+    assert order == sorted(order) and 'WITH "v" AS (' in sent[order[0]]
+    assert any('CASE WHEN "vendas" < 1 THEN 1' in s for s in sent)

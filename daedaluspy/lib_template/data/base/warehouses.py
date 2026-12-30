@@ -13,6 +13,7 @@ import uuid
 import warnings
 from abc import abstractmethod
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -20,7 +21,7 @@ from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Sequ
 import polars as pl
 
 from ...tools.frames import rows_frame
-from .storage import DatasetAddress, StorageError
+from .storage import DatasetAddress, StorageError, StorageNotFound, StorageProvider
 from .tables import (
     WRITTEN_AT,
     CatalogWarning,
@@ -71,6 +72,7 @@ class WarehouseHandler(TableHandler):
     BEGIN: ClassVar[str] = "BEGIN"
     ROLLBACK: ClassVar[str] = "ROLLBACK"
     keeps_history: ClassVar[str] = ""  # o que a plataforma guarda e a lib não consegue apagar
+    runs_queries: ClassVar[bool] = False  # grava o resultado de um step em SQL sem o dado sair do banco
 
     @property
     def extension(self) -> str:
@@ -253,8 +255,71 @@ class WarehouseHandler(TableHandler):
             self._run(session, f"INSERT INTO {target} ({self._list(names)}) "  # noqa: S608
                                f"SELECT {self._list(names)} FROM {source}")
 
+    def _require_loaded(self, session: Any, t: TableRef, name: str, expected: int) -> None:
+        """A carga por arquivo pode aceitar menos linhas do que foi enviado: confere antes de trocar a parte."""
+        loaded = int(self._run(session, f"SELECT COUNT(*) FROM {name}")[0][0])  # noqa: S608
+        if loaded != expected:
+            raise StorageError(f"{t.name}: o banco carregou {loaded} de {expected} linha(s). Nada foi gravado.")
+
     def _lock(self, session: Any, t: TableRef) -> None:
         """Faz esperar outra gravação na mesma tabela, onde a plataforma tem como."""
+
+    # --- o resultado de uma consulta (Engine.SQL) ----------------------------------------
+    def save_query(self, t: TableRef, query: str, typed: Callable[[str], str], part: Any, mode: str, keys: Sequence[str],
+                   check: Callable[..., Any]) -> Any:
+        """
+        Guarda o resultado de ``query`` numa tabela temporária, confere e só então troca a parte da tabela.
+
+        ``typed`` recebe a temporária e devolve a consulta que a põe nos tipos do contrato. ``check`` recebe quem roda SQL,
+        as duas temporárias (a segunda é ``None`` antes da conversão) e se o alvo já existe; com erro no relatório que ele
+        devolve, nada é criado nem gravado.
+        """
+        run_on = self._run
+        with self._errors("gravar", t), self._session(t) as session:
+
+            def run(sql: str) -> List[Tuple[Any, ...]]:
+                return run_on(session, sql)
+
+            existing = self._columns(session, t)
+            with self._staged_query(session, t, query) as raw:
+                report = check(run, raw, None, existing is not None)
+                if report.errors:
+                    return report
+                with self._staged_query(session, t, typed(raw)) as source:
+                    report = check(run, raw, source, existing is not None)
+                    if report.errors:
+                        return report
+                    if existing is None:
+                        self._create(session, t)
+                    else:
+                        self._evolve(session, t, existing)
+                    self._swap(session, t, source, t.schema.names, self._where(t, part), mode, tuple(keys))
+        publish_notes(self, t)
+        return report
+
+    def _work_name(self, t: TableRef) -> str:
+        """O nome de uma tabela temporária nova."""
+        return self._quote(_temporary())
+
+    @contextmanager
+    def _staged_query(self, session: Any, t: TableRef, query: str) -> Iterator[str]:
+        """O resultado da consulta numa tabela temporária, que some com a sessão mesmo se o job cair."""
+        name = self._work_name(t)
+        self._run(session, f"CREATE TEMPORARY TABLE {name} AS\n{query}")
+        try:
+            yield name
+        finally:
+            self._run(session, f"DROP TABLE IF EXISTS {name}")
+
+    def _query_columns(self, session: Any, query: str) -> List[str]:
+        """Os nomes das colunas de uma consulta, sem ler nenhuma linha."""
+        sql = f"SELECT * FROM (\n{query}\n) nomes WHERE 1 = 0"  # noqa: S608
+        return [str(name) for name in session.exec_driver_sql(sql, execution_options={"no_parameters": True}).keys()]
+
+    def _quote_found(self, name: str) -> str:
+        """Um nome que o banco devolveu, exatamente como ele o guarda."""
+        start, end = self.QUOTES
+        return f"{start}{name.replace(end, end * 2)}{end}"
 
     def _delete(self, session: Any, t: TableRef, part: Any) -> None:
         self._run(session, f"DELETE FROM {self._name(t)} WHERE {self._where(t, part)}")  # noqa: S608
@@ -275,6 +340,70 @@ def _parquet(data: Any) -> BytesIO:
 
 def _temporary() -> str:
     return f"daedalus_{uuid.uuid4().hex[:12]}"
+
+
+# --- carga por arquivo: COPY no lugar de INSERT --------------------------------------------
+
+_LOAD_AREA = "daedalus_load_area"
+_IAM_ROLE = re.compile(r"arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]+\Z")
+_GUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+
+
+@dataclass(frozen=True)
+class LoadArea:
+    """
+    Onde a carga deixa o arquivo que o banco lê com ``COPY``: um container do lake, com o cliente que grava nele.
+
+    O arquivo é o que iria para a tabela, já mascarado, e é apagado no fim, mesmo com erro. ``identity`` é quem lê o
+    arquivo do lado do banco: no Redshift, o ARN do papel IAM (sem ele, o papel padrão do cluster); no Synapse, sem ela
+    vale a managed identity do workspace; no Fabric, sem ela vale quem está conectado.
+    """
+
+    storage: StorageProvider
+    client: Any
+    prefix: str = "daedaluspy/carga"
+    identity: Optional[str] = None
+
+    def attach(self, engine: Any) -> Any:
+        """O mesmo ``Engine``, que passa a carregar por aqui."""
+        return engine.execution_options(**{_LOAD_AREA: self})
+
+    @staticmethod
+    def of(session: Any) -> Optional["LoadArea"]:
+        """A área da conexão, ou ``None``: a carga vai por ``INSERT``."""
+        options = getattr(session, "get_execution_options", None)
+        found: Optional[LoadArea] = options().get(_LOAD_AREA) if options is not None else None
+        return found
+
+    @contextmanager
+    def file(self, data: Any) -> Iterator[str]:
+        """Grava o Parquet e devolve o endereço dele; apaga no fim."""
+        path = f"{self.prefix.strip('/')}/{_temporary()}.parquet"
+        try:
+            self.storage.save_data_buffer(_parquet(data), path, self.client)
+            yield self.storage.url(path, self.client)
+        finally:
+            self._discard(path)
+
+    def _discard(self, path: str) -> None:
+        try:
+            self.storage.delete(path, self.client)
+        except StorageNotFound:  # a gravação do arquivo falhou: não há o que apagar
+            pass
+        except StorageError as exc:  # nunca esconde o erro da carga, e o arquivo que sobrou é avisado
+            warnings.warn(f"O arquivo de carga {path} não foi apagado ({type(exc).__name__}). Apague-o, e dê à identidade a "
+                          "permissão de apagar nesse container.", CatalogWarning, stacklevel=2)
+
+
+def _without_zone(data: Any) -> Any:
+    """Data e hora com fuso como UTC sem fuso: o ``COPY`` de Parquet não documenta o tipo com fuso."""
+    import pyarrow as pa
+
+    for n, item in enumerate(data.schema):
+        if pa.types.is_timestamp(item.type) and item.type.tz is not None:
+            moment = data.column(n).cast(pa.timestamp("us", tz="UTC")).cast(pa.timestamp("us"))
+            data = data.set_column(n, pa.field(item.name, pa.timestamp("us")), moment)
+    return data
 
 
 # --- Databricks: Unity Catalog ----------------------------------------------------------
@@ -449,6 +578,15 @@ class SnowflakeHandler(WarehouseHandler):
     TYPES = {"inteiro": "NUMBER(38,0)", "real": "FLOAT", "booleano": "BOOLEAN", "data": "DATE", "data e hora": "TIMESTAMP_NTZ",
              "utc": "TIMESTAMP_TZ", "texto": "VARCHAR"}
 
+    runs_queries = True
+
+    def _work_name(self, t: TableRef) -> str:
+        return f"{self._schema_name(t)}.{self._quote(_temporary())}"  # a sessão pode não ter um schema corrente
+
+    def _query_columns(self, session: Any, query: str) -> List[str]:
+        session.execute(f"SELECT * FROM (\n{query}\n) nomes WHERE 1 = 0")  # noqa: S608
+        return [str(item[0]) for item in session.description]
+
     def _fold(self, name: str) -> str:
         return name.upper()  # como o Snowflake guarda nome sem aspas: VENDAS.VENDA e vendas.venda são a mesma tabela
 
@@ -525,6 +663,7 @@ class RedshiftHandler(WarehouseHandler):
     TYPES = {"inteiro": "BIGINT", "real": "DOUBLE PRECISION", "booleano": "BOOLEAN", "data": "DATE", "data e hora": "TIMESTAMP",
              "utc": "TIMESTAMPTZ", "texto": "VARCHAR(65535)"}
     BATCH_ROWS: ClassVar[int] = 1000
+    runs_queries = True
 
     def _fold(self, name: str) -> str:
         return name.lower()  # o Redshift guarda todo nome em minúsculas, com aspas ou sem
@@ -562,6 +701,11 @@ class RedshiftHandler(WarehouseHandler):
 
     @contextmanager
     def _staged(self, session: Any, t: TableRef, data: Any) -> Iterator[str]:
+        area = LoadArea.of(session)
+        if area is not None:
+            with self._copied(session, t, data, area) as copied:
+                yield copied
+            return
         from psycopg2.extras import execute_values
 
         name = self._quote(_temporary())
@@ -575,6 +719,28 @@ class RedshiftHandler(WarehouseHandler):
             yield name
         finally:
             cursor.close()
+            self._run(session, f"DROP TABLE IF EXISTS {name}")
+
+
+    @contextmanager
+    def _copied(self, session: Any, t: TableRef, data: Any, area: LoadArea) -> Iterator[str]:
+        """A tabela temporária carregada por ``COPY`` de um Parquet no S3. As colunas casam pela ordem."""
+        if area.identity is not None and not _IAM_ROLE.match(area.identity):
+            raise StorageError("LoadArea: identity no Redshift é o ARN do papel IAM (arn:aws:iam::<conta>:role/<papel>).")
+        data = _without_zone(data)
+        name = self._quote(_temporary())
+        columns = ", ".join(f"{self._quote(f.name)} {self._sql_type(f)}" for f in data.schema)
+        self._run(session, "SET timezone TO 'UTC'")  # a coluna com fuso da tabela recebe a hora em UTC
+        self._run(session, f"CREATE TEMPORARY TABLE {name} ({columns})")
+        try:
+            with area.file(data) as url:
+                if not url.startswith("s3://"):
+                    raise StorageError("LoadArea: o Redshift carrega de um bucket do S3 (AWSStorageProvider), na região dele.")
+                role = self._text(area.identity) if area.identity is not None else "default"
+                self._run(session, f"COPY {name} FROM {self._text(url)} IAM_ROLE {role} FORMAT AS PARQUET")
+            self._require_loaded(session, t, name, data.num_rows)
+            yield name
+        finally:
             self._run(session, f"DROP TABLE IF EXISTS {name}")
 
 
@@ -673,6 +839,11 @@ class SynapseHandler(WarehouseHandler):
     def _staged(self, session: Any, t: TableRef, data: Any) -> Iterator[str]:
         """Tabela temporária preenchida por INSERT ... SELECT com UNION ALL: o SQL pool não tem VALUES de várias linhas."""
         self._check_text(t, data)
+        area = LoadArea.of(session)
+        if area is not None:
+            with self._copied(session, t, data, area) as copied:
+                yield copied
+            return
         name = f"#{_temporary()}"
         columns = ", ".join(f"{self._quote(f.name)} {self._sql_type(f)} NULL" for f in data.schema)
         self._run(session, f"CREATE TABLE {name} ({columns}){self.STAGING_OPTIONS}")
@@ -693,6 +864,42 @@ class SynapseHandler(WarehouseHandler):
             self._run(session, f"DROP TABLE {name}")
 
 
+    def _copy_table(self, t: TableRef) -> Tuple[str, str]:
+        """Onde o ``COPY`` carrega: o nome e as opções da tabela."""
+        return f"#{_temporary()}", self.STAGING_OPTIONS
+
+    def _copy_credential(self, area: LoadArea) -> str:
+        return f", CREDENTIAL = (IDENTITY = {super()._text(area.identity or 'Managed Identity')})"
+
+    @staticmethod
+    def _copy_url(url: str) -> str:
+        """``abfss://<container>@<conta>.dfs...`` como o ``COPY INTO`` pede: ``https://<conta>.dfs.../<container>/...``."""
+        found = re.match(r"abfss://([^@/]+)@([^/]+)/(.+)\Z", url)
+        if found is None:
+            raise StorageError("LoadArea: o COPY INTO carrega do ADLS Gen2 ou do OneLake (AzureStorageProvider ou "
+                               "OneLakeStorageProvider).")
+        container, host, path = found.groups()
+        if "fabric.microsoft.com" in host and not re.match(rf"{_GUID}/{_GUID}/", f"{container}/{path}"):
+            raise StorageError("LoadArea: no OneLake, o COPY INTO só aceita o id do workspace e do lakehouse, não o nome.")
+        return f"https://{host}/{container}/{path}"
+
+    @contextmanager
+    def _copied(self, session: Any, t: TableRef, data: Any, area: LoadArea) -> Iterator[str]:
+        """A tabela de carga preenchida por ``COPY INTO`` de um Parquet no lake."""
+        data = _without_zone(data)
+        name, options = self._copy_table(t)
+        columns = ", ".join(f"{self._quote(f.name)} {self._sql_type(f)} NULL" for f in data.schema)
+        self._run(session, f"CREATE TABLE {name} ({columns}){options}")
+        try:
+            with area.file(data) as url:
+                self._run(session, f"COPY INTO {name} ({self._list(data.schema.names)}) FROM {super()._text(self._copy_url(url))} "
+                                   f"WITH (FILE_TYPE = 'PARQUET'{self._copy_credential(area)})")
+            self._require_loaded(session, t, name, data.num_rows)
+            yield name
+        finally:
+            self._run(session, f"DROP TABLE {name}")
+
+
 class FabricWarehouseHandler(SynapseHandler):
     """Tabela do Warehouse do Microsoft Fabric."""
 
@@ -702,6 +909,13 @@ class FabricWarehouseHandler(SynapseHandler):
     TEXT_LIMIT = (8000, "utf-8")
     keeps_history = ("o Warehouse do Fabric guarda as versões antigas (time travel) pelo prazo de retenção do item, e a lib não "
                      "consegue apagá-las antes.")
+
+    def _copy_table(self, t: TableRef) -> Tuple[str, str]:
+        # a documentação do COPY do Fabric não cita tabela temporária: a de carga é comum e é apagada no fim
+        return f"{self._schema_name(t)}.{self._quote(_temporary())}", ""
+
+    def _copy_credential(self, area: LoadArea) -> str:
+        return super()._copy_credential(area) if area.identity else ""
 
     def _value(self, value: Any) -> Any:
         if isinstance(value, datetime) and value.tzinfo is not None:

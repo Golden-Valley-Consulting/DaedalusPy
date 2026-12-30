@@ -41,6 +41,7 @@ from daedaluspy.lib_template.data.base.columns import (
 from daedaluspy.lib_template.data.base.save_by import (
     SaveByFile,
 )
+from daedaluspy.lib_template.data.base.sql import select_only
 from daedaluspy.lib_template.governance.masks import (
     redact_personal,
     shown_column_names,
@@ -62,6 +63,7 @@ from daedaluspy.lib_template.tools.text import plural
 from .cli import EXIT_INTERRUPTED, _ArgumentParser, _describe_failure, _exit_code, _external, _safe_output
 from .config import (
     _NOT_READ_ERRORS,
+    Engine,
     PipelineConfig,
     Source,
     _as_date,
@@ -74,7 +76,8 @@ from .each_file import EachFileRun, FileRecord, _SourceNames
 from .engines import PolarsEngine, engine_adapter, read_source
 from .errors import OwnershipMissing, PipelineConfigError, PipelineError, SourceNotFound, SourceReadError, StepFailed
 from .lineage import RunLineage
-from .step import ProcessStep, StepResult, StepStatus, _fmt_count, _fmt_seconds
+from .sql import require_sql_pipeline
+from .step import ProcessStep, SqlStep, StepResult, StepStatus, _fmt_count, _fmt_seconds
 
 if TYPE_CHECKING:
     from .config import DateLike, Target
@@ -345,6 +348,11 @@ class FlowBuilder:
                 f"{label}: fontes declaradas e não lidas por nenhum step: {', '.join(unused)}. "
                 "Fonte sobrando custa leitura."
             )
+        for step in self.steps:
+            if isinstance(step, SqlStep):
+                select_only(step.text())  # arquivo que falta ou comando que não é SELECT: erro antes de ler
+        if self.config.engine is Engine.SQL:
+            require_sql_pipeline(self.config, self.steps)
         if self.each_file_source() is not None:
             for attr, meaning in (
                 (

@@ -8,6 +8,7 @@ Base do pipeline, um arquivo por tema. Mora na pasta do pipeline, separada da li
 - ``each_file.py``: o modo arquivo a arquivo (``Source.each_file``) e o controle de arquivos.
 - ``lineage.py``: a linhagem do run, no padrão OpenLineage.
 - ``engines.py``: motores Polars (padrão), pandas e Spark.
+- ``sql.py``: motor SQL, que roda o step dentro do banco.
 - ``cli.py``: a linha de comando do main.
 - ``errors.py``: os erros do pipeline.
 
@@ -71,7 +72,8 @@ from .flow import (
     RunSummary,
 )
 from .lineage import RunLineage
-from .step import ProcessStep, StepMetric, StepResult, StepStatus
+from .sql import SqlEngine
+from .step import ProcessStep, SqlStep, StepMetric, StepResult, StepStatus
 
 __all__ = [
     "DataCheckFailed",
@@ -112,6 +114,8 @@ __all__ = [
     "SourceNotFound",
     "SourceReadError",
     "SparkEngine",
+    "SqlEngine",
+    "SqlStep",
     "StepFailed",
     "StepMetric",
     "StepResult",

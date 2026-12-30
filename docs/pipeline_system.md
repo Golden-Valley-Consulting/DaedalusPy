@@ -274,3 +274,38 @@ o cliente local para testes. Veja [Nuvens](clouds.md).
 - [Entidades e serviços](entities_and_services.md)
 - [Testes](tests.md)
 - [Boas práticas](best_practices.md)
+
+## Step em SQL
+
+Para quem prefere SQL, o step é um `SELECT` num arquivo da pasta `sql/` do pipeline:
+
+```sql
+-- sql/soma_por_tipo.sql
+SELECT tipo, SUM(valor) AS total
+FROM {vendas} v
+GROUP BY tipo
+```
+
+```python
+class SomaPorTipo(SqlStep):
+    """Uma linha por tipo."""
+
+    sql = "soma_por_tipo.sql"
+```
+
+No flowbuilder, use `SomaPorTipo(vendas=config.vendas)`. O nome entre chaves é esse, e a fonte já vem na data do run. `{alvo}` é o
+resultado do step anterior. O mesmo arquivo roda em qualquer motor do config:
+
+| Motor | Onde o SQL roda | Dado pessoal |
+| --- | --- | --- |
+| `Engine.POLARS`, `Engine.PANDAS` | Na memória do step | Mascarado na leitura |
+| `Engine.SPARK` | No cluster | Mascarado na leitura |
+| `Engine.SQL` | Dentro do Snowflake ou do Redshift | Recusado |
+
+Com `Engine.SQL`, o resultado vai para uma tabela temporária, o contrato é conferido em SQL, e só então a parte da tabela é trocada.
+
+- As fontes e o alvo usam o mesmo `client=`.
+- Valem `not_null`, `unique`, `ge`, `le`, `between`, `accepted`, a chave primária e o `min_rows`. Outra regra ou `@check` para o
+  pipeline antes de rodar; ela nunca é pulada.
+- As funções de data e de texto mudam de um banco para outro. O teste do step roda no Polars, então confira o SQL também no banco.
+- A lib conta as linhas de cada step, o que custa uma consulta a mais.

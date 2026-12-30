@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import numbers
+import pkgutil
 import re
 import time as _time
 import traceback
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
+    ClassVar,
     Dict,
     List,
     Mapping,
@@ -265,6 +267,55 @@ class ProcessStep(ABC):
             metrics=tuple(self.__dict__.get("_metrics", ())),
             output=output,
         )
+
+
+class SqlStep(ProcessStep):
+    """
+    Um step escrito em SQL: um ``SELECT`` que devolve o alvo atualizado.
+
+    A subclasse só declara ``sql``: o nome de um arquivo da pasta ``sql/`` do pipeline, ou o próprio texto. Cada fonte
+    entra pelo nome que o flowbuilder deu a ela, entre chaves, já filtrada na data do run; ``{alvo}`` é o alvo em montagem::
+
+        class SomaPorTipo(SqlStep):
+            sql = "soma_por_tipo.sql"  # SELECT tipo, SUM(valor) AS valor FROM {vendas} v GROUP BY tipo
+
+        SomaPorTipo(vendas=config.vendas)
+
+    O mesmo SQL roda no motor do config: Polars, pandas, Spark ou, com ``Engine.SQL``, dentro do banco.
+    """
+
+    sql: str = ""
+    TARGET: ClassVar[str] = "alvo"
+
+    def __init__(self, **sources: Source) -> None:
+        if self.TARGET in sources:
+            raise PipelineConfigError(f"{type(self).__name__}: '{self.TARGET}' é o alvo em montagem; dê outro nome à fonte.")
+        super().__init__(reads=list(sources.values()))
+        self._by_name = dict(sources)
+
+    def text(self) -> str:
+        """O SQL do step, do arquivo ou da própria classe."""
+        given = self.sql.strip()
+        if not given:
+            raise PipelineConfigError(f"{self.name}: declare sql = \"<arquivo>.sql\" (na pasta sql/ do pipeline) ou o texto.")
+        if not given.endswith(".sql") or len(given.split()) > 1:
+            return given
+        if not re.fullmatch(r"[\w-]+\.sql", given):
+            raise PipelineConfigError(f"{self.name}: sql é só o nome do arquivo, sem pasta: \"soma_por_tipo.sql\".")
+        package = type(self).__module__.rpartition(".")[0]
+        try:  # pelo pacote, e não pelo disco: no job do Spark o pipeline pode estar num zip
+            found = pkgutil.get_data(package, f"sql/{given}") if package else None
+        except OSError:
+            found = None
+        if found is None:
+            raise PipelineConfigError(f"{self.name}: não achei sql/{given} na pasta do pipeline.")
+        return found.decode("utf-8-sig")
+
+    def execute(self, data: PipelineData) -> Any:
+        frames = {name: data.read(source) for name, source in self._by_name.items()}
+        if data._engine.columns(data.target):  # no primeiro step o alvo ainda está vazio
+            frames[self.TARGET] = data.target
+        return data._engine.sql(self.text(), frames)
 
 
 def _code_location(exc: BaseException, step: Optional[type]) -> str:

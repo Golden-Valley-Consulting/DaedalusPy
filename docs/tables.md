@@ -234,6 +234,26 @@ O jeito mais seguro é deixar a lib criar a tabela no banco de desenvolvimento e
 trazem, e cada nó grava a sua parte. Com `UnityCatalogConfig.from_spark`, ele lê e grava a tabela do Unity Catalog direto.
 As outras tabelas são lidas e gravadas pelo driver. Veja [Gravação direta dos nós](clouds.md#gravação-direta-dos-nós).
 
+## Carga por arquivo
+
+No Redshift, no Synapse e no Fabric, passe uma `LoadArea`: a lib grava um Parquet nela e o banco o lê com `COPY`.
+
+```python
+area = LoadArea(AWSStorageProvider("corp-carga"), client=AWSConfig.from_env(os.environ, "corp-carga"),
+                identity="arn:aws:iam::123456789012:role/carga")
+dw = RedshiftConfig.from_env(os.environ, database="dw", secrets=cofre, load_area=area)
+```
+
+| Banco | Container | `identity` |
+| --- | --- | --- |
+| Redshift | Bucket do S3, na mesma região do banco | ARN do papel IAM; sem ela, o papel padrão do cluster |
+| Synapse | ADLS Gen2 | Sem ela, a managed identity do workspace |
+| Fabric | ADLS Gen2, ou OneLake pelos ids | `Workspace Identity`; sem ela, a de quem está conectado |
+
+O arquivo já vai mascarado e é apagado no fim, mesmo com erro. A lib confere quantas linhas entraram antes de trocar a parte. O
+dado ainda precisa caber na memória do step. Os comandos foram conferidos sem conta de nuvem: teste antes num ambiente de
+desenvolvimento.
+
 ## Limites
 
 - Delta no Azure foi testado em contas reais (Blob e ADLS Gen2). PostgreSQL e SQL Server foram testados em servidores
@@ -252,8 +272,9 @@ As outras tabelas são lidas e gravadas pelo driver. Veja [Gravação direta dos
   configurou nela.
 - O Synapse guarda texto de até 4.000 caracteres por coluna e o Fabric de até 8.000 bytes. Texto maior é recusado, nunca
   cortado.
-- A carga passa pela máquina que roda o step, menos em Delta e no Unity Catalog com Spark. No Redshift, no Synapse e no Fabric ela vai por `INSERT`, em lotes: serve para
-  milhares de linhas, não para dezenas de milhões.
+- A carga passa pela máquina que roda o step, menos em Delta e no Unity Catalog com Spark e no
+  [step em SQL](pipeline_system.md#step-em-sql) com `Engine.SQL`. No Redshift, no Synapse e no Fabric ela vai por `INSERT`, em
+  lotes, que serve para milhares de linhas. Para mais, use a [carga por arquivo](#carga-por-arquivo).
 - Duas gravações ao mesmo tempo na mesma parte: o Redshift faz a segunda esperar, e o Delta, o Iceberg e o BigQuery podem
   recusar uma delas. No Snowflake e no Synapse, não rode o mesmo dia duas vezes em
   paralelo. No Warehouse do Fabric o conflito é da tabela inteira: não rode nem dias diferentes em paralelo.
@@ -265,6 +286,6 @@ As outras tabelas são lidas e gravadas pelo driver. Veja [Gravação direta dos
 - O `audit lake` confere o schema, a retenção e as colunas de uma tabela, mas não a máscara dos valores; o
   `audit cloud` confere.
   Quem grava nela por fora da lib só é barrado pela permissão do banco ou do lake.
-- O step continua em Python. A lib não roda steps escritos em SQL.
+- `Engine.SQL` roda no Snowflake e no Redshift, e foi testado só no simulador do Snowflake e pelos comandos do Redshift.
 
 Veja também: [Entidades e serviços](entities_and_services.md) | [Nuvens](clouds.md) | [Pipelines](pipeline_system.md)

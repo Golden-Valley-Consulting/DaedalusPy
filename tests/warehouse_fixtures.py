@@ -14,6 +14,7 @@ import re
 import tempfile
 import uuid
 from contextlib import contextmanager
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -46,6 +47,8 @@ class FakeSnowCursor:
 
     def execute(self, sql: str, file_stream: Any = None) -> Any:
         self._statements.append(sql)
+        if os.name == "nt" and (file_stream is not None or sql.startswith("COPY INTO")):
+            return self._load_on_windows(sql, file_stream)
         if file_stream is not None:
             with tempfile.TemporaryDirectory() as folder:
                 file = Path(folder) / "carga.parquet"
@@ -54,6 +57,25 @@ class FakeSnowCursor:
         if sql.startswith("DROP STAGE") or "DATA_RETENTION_TIME_IN_DAYS" in sql:
             return SimpleNamespace(fetchall=lambda: [])
         return self._cursor.execute(sql)
+
+    def _load_on_windows(self, sql: str, file_stream: Any) -> Any:
+        """O fakesnow não acha no Windows o arquivo do stage: o mesmo Parquet entra por INSERT, com as colunas pelo nome."""
+        if file_stream is not None:
+            self._parquet = file_stream.read()
+            return None
+        import pyarrow.parquet as pq
+
+        chegou = pq.read_table(BytesIO(self._parquet))
+        name = re.match(r"COPY INTO (\S+) ", sql)[1]
+        columns = ", ".join(f'"{c.upper()}"' for c in chegou.column_names)
+        for row in chegou.to_pylist():
+            values = ", ".join("NULL" if v is None else "'" + str(v).replace("'", "''") + "'" for v in row.values())
+            self._cursor.execute(f"INSERT INTO {name} ({columns}) SELECT {values}")
+        return SimpleNamespace(fetchall=lambda: [])
+
+    @property
+    def description(self) -> Any:
+        return self._cursor.description
 
     def close(self) -> None:
         self._cursor.close()
