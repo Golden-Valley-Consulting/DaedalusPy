@@ -6,7 +6,7 @@ import inspect
 import logging
 import uuid
 from datetime import datetime, timezone
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from typing import (
     TYPE_CHECKING,
     Dict,
@@ -31,6 +31,14 @@ if TYPE_CHECKING:
     from .flow import FlowBuilder, RunResult
 
 logger = logging.getLogger(__name__)
+
+
+def _engine_version(engine: str) -> str:
+    """A versão do motor. ``Engine.SQL`` roda no banco, que não é um pacote daqui."""
+    try:
+        return version("pyspark" if engine == "spark" else engine)
+    except PackageNotFoundError:
+        return "desconhecida"
 
 
 class RunLineage:
@@ -83,7 +91,7 @@ class RunLineage:
                 run_id=self.run_id,
                 date_reference=str(self.flow.date_reference),
                 engine=engine,
-                engine_version=version("pyspark" if engine == "spark" else engine),
+                engine_version=_engine_version(engine),
                 error=self._error(exc),
             ),
             job=LineageJob(

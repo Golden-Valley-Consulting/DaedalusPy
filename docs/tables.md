@@ -250,7 +250,13 @@ dw = RedshiftConfig.from_env(os.environ, database="dw", secrets=cofre, load_area
 | Synapse | ADLS Gen2 | Sem ela, a managed identity do workspace |
 | Fabric | ADLS Gen2, ou OneLake pelos ids | `Workspace Identity`; sem ela, a de quem está conectado |
 
-O arquivo já vai mascarado e é apagado no fim, mesmo com erro. A lib confere quantas linhas entraram antes de trocar a parte. O
+Em `clear` e `model`, o arquivo vai mascarado. **No `raw`, ele leva o dado aberto**, como a própria tabela. Ele é apagado no fim, mesmo com
+erro, mas sobra se o processo for morto. Use um container só para a carga: acesso restrito, expiração de 1 dia, sem versionamento nem soft delete.
+
+Quem lê o arquivo precisa de permissão: no Redshift, o papel IAM lê o bucket; no Synapse e no Fabric, a identidade lê o container e o
+usuário tem `ADMINISTER DATABASE BULK OPERATIONS`.
+
+A lib confere quantas linhas entraram antes de trocar a parte. O
 dado ainda precisa caber na memória do step. Os comandos foram conferidos sem conta de nuvem: teste antes num ambiente de
 desenvolvimento.
 

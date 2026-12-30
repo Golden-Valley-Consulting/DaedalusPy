@@ -29,6 +29,14 @@ from .storage import StorageUnsupported
 from .tables import WRITTEN_AT, TableRef, _type_kind
 from .warehouses import WarehouseHandler
 
+# tipo do contrato → tipos que o banco converte igual ao Python. O resto (texto para número ou data, número para bool, data com
+# fuso) cada banco converte de um jeito, sem avisar: o SELECT é que diz como, com CAST
+_SAFE_CASTS = {
+    "inteiro": ("inteiro", "decimal", "real"), "real": ("real", "inteiro", "decimal"), "decimal": ("decimal", "inteiro", "real"),
+    "booleano": ("booleano",), "data": ("data", "data e hora"), "data e hora": ("data e hora", "data"), "texto": ("texto", "inteiro"),
+}
+_SHOWN_KIND = {"utc": "data e hora com fuso", "": "de um tipo que a lib não conhece"}
+
 SQL_RULES = ("not_null", "unique", "ge", "le", "between", "accepted")
 
 
@@ -52,11 +60,21 @@ class SqlRelation:
                 "Lakehouse, o mesmo step em SQL roda com Engine.SPARK; no computador, com Engine.POLARS.")
         return handler, table
 
+    @staticmethod
+    def declared(entity: BaseEntity, columns: Sequence[str]) -> None:
+        """Recusa coluna que o contrato não declara com esse nome exato: ela pode ser pessoal, e sairia sem máscara."""
+        unknown = [c for c in columns if c not in entity.column_names()]
+        if unknown:
+            raise StorageUnsupported(f"{entity.name}: {', '.join(unknown)} não está no contrato com esse nome. Colunas: "
+                                     f"{', '.join(entity.column_names())}. Como corrigir: declare a coluna, com personal= se for "
+                                     "dado pessoal, ou acerte maiúsculas e minúsculas em Source(..., columns=(...)).")
+
     @classmethod
     def of_table(cls, entity: BaseEntity, client: Any, columns: Sequence[str], parts: Sequence[Any]) -> "SqlRelation":
         """As linhas das partes pedidas de uma tabela, só com as colunas do contrato."""
         handler, table = cls.handler_of(entity, client)
         wanted = list(columns) or list(table.contract)
+        cls.declared(entity, wanted)
         personal = [c for c in wanted if c in personal_columns(entity)]
         if personal:
             raise StorageUnsupported(
@@ -65,6 +83,22 @@ class SqlRelation:
         where = " OR ".join(handler._where(table, part) for part in parts) or "1 = 1"
         text = f"SELECT {handler._list(wanted)} FROM {handler._name(table)} WHERE {where}"  # noqa: S608 - nomes do contrato
         return cls(text, handler, table)
+
+    @classmethod
+    def nothing(cls, entity: BaseEntity, client: Any, columns: Sequence[str]) -> "SqlRelation":
+        """Nenhuma linha, com as colunas e os tipos do contrato: a fonte opcional cuja tabela ainda não existe."""
+        handler, table = cls.handler_of(entity, client)
+        types = {f.name: handler._sql_type(f) for f in table.schema}
+        items = ", ".join(f"CAST(NULL AS {types[c]}) AS {handler._quote(c)}" for c in list(columns) or list(table.contract))
+        return cls(f"SELECT * FROM (SELECT {items}) vazia WHERE 1 = 0", handler, table)  # noqa: S608
+
+    def missing(self, parts: Sequence[Any]) -> List[Any]:
+        """As partes pedidas que não têm nenhuma linha na tabela, numa consulta só."""
+        if not parts:
+            return []
+        items = ", ".join(f"COUNT(CASE WHEN {self.handler._where(self.table, part)} THEN 1 END)" for part in parts)
+        found = self._ask("ler", lambda s: self.handler._run(s, f"SELECT {items} FROM {self.handler._name(self.table)}"))[0]  # noqa: S608
+        return [part for part, rows in zip(parts, found, strict=True) if not rows]
 
     def query(self, query: SqlQuery, relations: Mapping[str, "SqlRelation"]) -> "SqlRelation":
         """A consulta do step sobre outras: cada uma entra como um ``WITH`` com o nome da fonte."""
@@ -86,6 +120,10 @@ class SqlRelation:
 
     def columns(self) -> List[str]:
         """Os nomes que a consulta devolve, sem ler nenhuma linha."""
+        return [name for name, _ in self.types()]
+
+    def types(self) -> List[Tuple[str, str]]:
+        """``(nome, tipo)`` do que a consulta devolve, sem ler nenhuma linha."""
         return list(self._ask("conferir o SQL que lê", lambda s: self.handler._query_columns(s, self.text)))
 
     def count(self) -> int:
@@ -106,6 +144,7 @@ class SqlContract:
         self.handler = handler
         self.table = table
         self.kinds = {f.name: f for f in table.schema}
+        self.given: Dict[str, str] = {}  # o tipo com que cada coluna chega do SELECT
 
     # --- o que não dá para conferir em SQL --------------------------------------------
     @staticmethod
@@ -152,7 +191,7 @@ class SqlContract:
         items = []
         for column in self.entity.columns():
             name = str(column)
-            value = f"r.{self.handler._quote_found(present[name])}" if name in present else "NULL"
+            value = self._arrived(name, present) if name in present else "NULL"
             if column.has_default and column.default is not None:
                 default = self.literal(column.default)
                 value = f"COALESCE({value}, {default})" if name in present else default
@@ -163,17 +202,26 @@ class SqlContract:
         items.append(self._cast(f"'{moment}'", WRITTEN_AT))
         return f"SELECT {', '.join(items)} FROM {raw} r"  # noqa: S608 - nomes do contrato e literais escapados
 
+    def _arrived(self, name: str, present: Mapping[str, str]) -> str:
+        """A coluna como veio do SELECT. NaN vira nulo, como na gravação em Python."""
+        value = f"r.{self.handler._quote_found(present[name])}"
+        return f"NULLIF({value}, CAST('NaN' AS {self.handler.TYPES['real']}))" if self.given.get(name) == "real" else value
+
+    def _kind(self, name: str) -> str:
+        """O tipo da coluna no contrato, sem o tamanho do decimal."""
+        return _type_kind(self.kinds[name].type).partition("(")[0]
+
     def _cast(self, value: str, name: str) -> str:
         return f"CAST({value} AS {self.handler._sql_type(self.kinds[name])}) AS {self.handler._quote(name)}"
 
     # --- conferência --------------------------------------------------------------------
-    def columns(self, found: Sequence[str]) -> Tuple[Dict[str, str], Tuple[RuleResult, ...]]:
-        """Coluna do contrato → nome que a consulta devolveu; e os problemas: coluna que falta, sobra ou se repete."""
+    def columns(self, found: Sequence[Tuple[str, str]]) -> Tuple[Dict[str, str], Tuple[RuleResult, ...]]:
+        """Coluna do contrato → nome que a consulta devolveu; e os problemas: coluna que falta, sobra, se repete ou chega noutro tipo."""
         entity = self.entity
         names = {self.handler._fold(str(c)): str(c) for c in entity.columns()}
         present: Dict[str, str] = {}
         extra, twice = [], []
-        for name in found:
+        for name, kind in found:
             known = names.get(self.handler._fold(name))
             if known is None:
                 extra.append(name)
@@ -181,8 +229,15 @@ class SqlContract:
                 twice.append(known)
             else:
                 present[known] = name
+                self.given[known] = kind
         problems = [self._problem("coluna ausente", f"coluna '{c}' do contrato não veio no SELECT", str(c))
                     for c in entity.columns() if str(c) not in present and not c.has_default]
+        for name in present:
+            kind, wanted = self.given[name], self._kind(name)
+            if kind not in _SAFE_CASTS.get(wanted, ()):
+                problems.append(self._problem(
+                    "tipo", f"a coluna '{name}' chega como {_SHOWN_KIND.get(kind, kind)} e o contrato pede {wanted}; converta no SELECT, "
+                    "com CAST" + (", para data e hora em UTC, sem fuso" if kind == "utc" else ""), name))
         if extra:
             problems.append(self._problem("coluna a mais", f"colunas fora do contrato: {', '.join(extra)}"))
         if twice:
@@ -215,13 +270,14 @@ class SqlContract:
 
     def lossy(self, run: Callable[[str], Any], raw: str, present: Mapping[str, str]) -> List[RuleResult]:
         """Número com casas decimais numa coluna inteira: o banco arredondaria sem avisar, e o contrato recusa."""
-        whole = [str(c) for c in self.entity.columns() if str(c) in present and _type_kind(self.kinds[str(c)].type) == "inteiro"]
+        whole = [c for c in (str(c) for c in self.entity.columns())
+                 if c in present and self._kind(c) == "inteiro" and self.given.get(c) != "inteiro"]
         if not whole:
             return []
         kind = self.handler.TYPES["inteiro"]
-        names = [self.handler._quote_found(present[c]) for c in whole]
+        names = [self._arrived(c, present) for c in whole]
         items = ", ".join(self._sum(f"{n} <> CAST({n} AS {kind})") for n in names)
-        total, *counts = run(f"SELECT COUNT(*), {items} FROM {raw}")[0]  # noqa: S608
+        total, *counts = run(f"SELECT COUNT(*), {items} FROM {raw} r")[0]  # noqa: S608
         return [RuleResult(entity=self.entity.name, rule="tipo", severity="error", failed_rows=int(n), total_rows=int(total), column=c,
                            message=f"{self.entity.name}.{c}: {int(n)} linha(s) com casas decimais numa coluna inteira")
                 for c, n in zip(whole, counts, strict=True) if n]
@@ -283,7 +339,7 @@ class SqlWriter:
         SqlContract.require(entity)
         handler, table = SqlRelation.handler_of(entity, client)
         contract, part = SqlContract(entity, handler, table), entity._table_part(path)
-        present, problems = contract.columns(frame.columns())
+        present, problems = contract.columns(frame.types())
         if problems:
             entity.last_report = ValidationReport(entity.name, 1, problems)
             raise ContractError(entity.last_report, path=path)

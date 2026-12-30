@@ -304,7 +304,9 @@ resultado do step anterior. O mesmo arquivo roda em qualquer motor do config:
 
 Com `Engine.SQL`, o resultado vai para uma tabela temporária, o contrato é conferido em SQL, e só então a parte da tabela é trocada.
 
-- As fontes e o alvo usam o mesmo `client=`.
+- As fontes e o alvo usam o mesmo `client=`, e todos os steps são em SQL. Tire o step em Python que o `create-pipeline` gerou.
+- O tipo de cada coluna precisa bater com o contrato. Texto para número ou data, número para `bool` e data com fuso são recusados:
+  converta no `SELECT`, com `CAST`.
 - Valem `not_null`, `unique`, `ge`, `le`, `between`, `accepted`, a chave primária e o `min_rows`. Outra regra ou `@check` para o
   pipeline antes de rodar; ela nunca é pulada.
 - As funções de data e de texto mudam de um banco para outro. O teste do step roda no Polars, então confira o SQL também no banco.
@@ -323,7 +325,10 @@ WHERE valor >= {minimo} AND tipo IN {tipos} AND dia = {data_run}
 ```
 
 Não ponha aspas em volta das chaves e não monte o texto com f-string. O valor vira sempre um literal: um texto como `x' OR '1'='1` é
-comparado como texto e nunca vira comando. Valem texto, número, `bool`, data e lista deles.
+comparado como texto e nunca vira comando. Valem texto, número, `bool`, data e lista deles. São recusados `None`, data com fuso, lista
+vazia e texto com barra invertida, quebra de linha ou `${`.
+
+No teste do step, `{data_run}` vem de `PipelineData.for_test(date_reference=...)`.
 
 ### Proteção do SQL
 
@@ -338,7 +343,7 @@ O SQL é lido e conferido antes de rodar, no `daedaluspy check` e de novo no run
 | `WITH RECURSIVE` | Pode não terminar |
 | Caractere invisível | Esconde o que o texto faz |
 
-Também são recusados `PIVOT` e hints. Se uma função é sua e só calcula, declare no step: `functions = ("minha_funcao",)`. Essa linha
+Também são recusados `PIVOT` e hint. Comentário não chega ao motor. Se uma função é sua e só calcula, declare no step: `functions = ("minha_funcao",)`. Essa linha
 aparece na revisão do código. A lib confere o nome, não o que a função faz.
 
 Instale o leitor de SQL com `pip install <sua_lib>[step-sql]`. Sem ele, o step não roda.

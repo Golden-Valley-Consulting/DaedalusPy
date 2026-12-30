@@ -33,7 +33,7 @@ from daedaluspy.lib_template.data.base.columns import (
     ContractError,
 )
 from daedaluspy.lib_template.data.base.sql_guard import POLARS_DIALECT, SPARK_DIALECT, SqlQuery, SqlTextError
-from daedaluspy.lib_template.data.base.storage import StorageUnsupported
+from daedaluspy.lib_template.data.base.storage import StorageError, StorageUnsupported
 from daedaluspy.lib_template.governance.masks import (
     REDACTED,
     redact_personal,
@@ -248,6 +248,7 @@ class ProcessStep(ABC):
                     step=type(self),
                     source_paths=data.source_paths,
                     identifiers=data.identifiers,
+                    has_values=bool(getattr(self, "_values", None)),
                 )
                 + _step_hint(exc, self, data),
                 reads=tuple(self.reads),
@@ -430,7 +431,10 @@ def _describe_error(
     step: Optional[type] = None,
     source_paths: Optional[Mapping[str, str]] = None,
     identifiers: Sequence[Identifier] = (),
+    has_values: bool = False,
 ) -> str:
+    if raw_file is None and step is not None and issubclass(step, SqlStep) and has_values and not isinstance(exc, (PipelineError, StorageError)):
+        raw_file = "no SQL do step"  # o motor repete na mensagem o SQL já com os valores do Python
     if raw_file is not None and not isinstance(exc, (DataCheckFailed, ContractError, StepReturnError)):
         return _closed_error(exc, raw_file, step, identifiers)
     if isinstance(exc, DataCheckFailed):

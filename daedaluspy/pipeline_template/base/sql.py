@@ -88,11 +88,14 @@ class SqlEngine:
             parts = [source.entity_for(day).save_by.partition_value() for day in days]
         handler, table = SqlRelation.handler_of(sample, client)
         if handler.columns(table) is None:
+            if source.optional:
+                return SqlRelation.nothing(sample, client, source.columns)
             raise SourceNotFound(f"Fonte {source.label}: a tabela {_located(table.name, sample, client)} não existe. "
                                  "Rode antes o pipeline que grava essa entidade.", entity=source.entity)
         relation = SqlRelation.of_table(sample, client, source.columns, parts)
-        if not source.optional and relation.count() == 0:
-            shown = ", ".join(table.part_name(part) for part in parts) or table.name
+        absent = [] if source.optional else relation.missing(parts)
+        if absent or (not parts and not source.optional and relation.count() == 0):
+            shown = ", ".join(table.part_name(part) for part in absent) or table.name
             raise SourceNotFound(f"Fonte {source.label}: dado não encontrado em {shown}. Confira a data, o pipeline que grava "
                                  "essa entidade ou declare optional=True.", entity=source.entity)
         return relation
@@ -111,6 +114,10 @@ def require_sql_pipeline(config: PipelineConfig, steps: Sequence[Any]) -> None:
         if source.kind != "entity":
             problems.append(f"a fonte '{name}' não é uma tabela")
             continue
+        try:
+            SqlRelation.declared(source.entity.sample(), source.columns)
+        except StorageUnsupported as exc:
+            problems.append(str(exc).rstrip("."))
         layout = source.entity.sample().save_by
         if not isinstance(layout, (SaveByDate, SaveBySufix, SaveByTable)):
             problems.append(f"a fonte '{name}' grava {layout.label}; só data, sufixo ou tabela inteira")

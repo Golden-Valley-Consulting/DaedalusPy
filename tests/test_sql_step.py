@@ -6,7 +6,7 @@ O banco aqui é o Snowflake do ``fakesnow`` (DuckDB por baixo): prova o SQL e o 
 import sys
 import types
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal as PyDecimal
 
 import polars as pl
@@ -21,10 +21,13 @@ from daedaluspy.lib_template.data.base import (
     HandlerFactory,
     RedshiftStorageProvider,
     SaveByDate,
+    SaveBySufix,
+    SaveByTable,
     SnowflakeStorageProvider,
     SqlRelation,
     SqlTextError,
     SqlWriter,
+    StorageUnsupported,
     check,
     rules,
 )
@@ -44,6 +47,7 @@ from daedaluspy.pipeline_template.base import (
     Source,
     SqlStep,
     Target,
+    Window,
     WriteMode,
 )
 from tests.lib_fixtures import FATURAMENTO, Domains, recording_logger
@@ -102,13 +106,13 @@ def rows(ids, tipos, valor="10.50"):
                         schema_overrides={"valor": pl.Decimal(18, 2), "tipo": pl.String})
 
 
-def flow(client, target, *steps, mode=WriteMode.OVERWRITE_PARTITION, engine=Engine.SQL, source=None, target_client=None):
+def flow(client, target, *steps, mode=WriteMode.OVERWRITE_PARTITION, engine=Engine.SQL, source=None, target_client=None, **extra):
     class Config(PipelineConfig):
         def __init__(self):
             super().__init__(name="vendas_total_model", tags=("vendas",), engine=engine, logger=recording_logger(),
                              success_message="ok", error_message="erro")
             self.vendas = source or Source(Venda, client=client)
-            self.target = Target(target, client=target_client or client, mode=mode)
+            self.target = Target(target, client=target_client or client, mode=mode, **extra)
 
     config = Config()
     return FlowBuilder(config, [step(config) if callable(step) and not isinstance(step, type) else step(vendas=config.vendas)
@@ -247,6 +251,122 @@ class TestInTheDatabase:
         assert set(f.preview(1).columns) == {"tipo", "vendas", "total"} and len(f.preview(1)) == 1
 
 
+def one(dtype, **extra):
+    return entity("Um", {"X": Column("x", dtype, **extra)})
+
+
+def step(text):
+    return type("Um", (SqlStep,), {"__doc__": "Um step.", "sql": text})
+
+
+def everything(cls, client):
+    handler, table = cls(DIA)._table(client)
+    return client.cursor().execute(f"SELECT x FROM {handler._name(table)}").fetchall()
+
+
+class TestSameAsPython:
+    """O banco recusa ou grava o mesmo que a gravação em Python."""
+
+    @pytest.mark.parametrize("engine", [Engine.POLARS, Engine.SQL])
+    def test_missing_day_of_the_window(self, dw, engine):
+        for day, ids in ((date(2026, 12, 16), [1]), (DIA, [2, 3])):
+            Venda(day).write_data_by_date(rows(ids, ["a"] * len(ids)), dw)
+        source = Source(Venda, client=dw, window=Window.days(3))
+        with pytest.raises(PipelineFailed, match="2026-12-17") as failed:
+            flow(dw, total(), source=source, engine=engine).run(DIA)
+        assert "2026-12-16" not in str(failed.value.cause)
+
+    def test_first_write_in_a_new_schema(self, dw):
+        class Outro(total()):
+            """No schema que ainda não existe."""
+
+            def __init__(self, date_reference=None):
+                super().__init__(date_reference)
+                self.storage_provider = SnowflakeStorageProvider(database="dw", schema="modelo")
+
+        Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)
+        flow(dw, Outro).run(DIA)
+        assert saved(Outro, dw)[0][:2] == ("a", 1)
+
+    @pytest.mark.parametrize("dtype, extra, expected", [(float, {}, None), (float, {"default": 0.0}, 0.0), (int, {}, None),
+                                                        (Decimal(18, 2), {}, None)])
+    @pytest.mark.parametrize("engine", [Engine.POLARS, Engine.SQL])
+    def test_nan_is_null(self, dw, dtype, extra, expected, engine):
+        Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)
+        target = one(dtype, **extra)
+        flow(dw, target, step("SELECT CAST('NaN' AS DOUBLE PRECISION) AS x FROM {vendas} v"), engine=engine).run(DIA)
+        assert everything(target, dw) == [(expected,)]
+
+    @pytest.mark.parametrize("dtype, value", [
+        (int, "'3.5'"), (int, "'3'"), (float, "'1'"), (Decimal(18, 2), "'1'"), (bool, "2"), (bool, "'sim'"), (date, "'05/04/2026'"),
+        (datetime, "'2026-04-05'"), (datetime, "CAST('2026-12-18 22:00:00-03:00' AS TIMESTAMP WITH TIME ZONE)"), (str, "1.5"),
+    ])
+    def test_type_the_database_would_guess(self, dw, dtype, value):
+        Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)
+        with pytest.raises(PipelineFailed, match="converta no SELECT"):
+            flow(dw, one(dtype), step(f"SELECT {value} AS x FROM {{vendas}} v")).run(DIA)
+
+    @pytest.mark.parametrize("dtype, value, expected", [
+        (int, "CAST(3 AS DECIMAL(9, 2))", 3), (float, "2", 2.0), (Decimal(18, 2), "2", PyDecimal("2.00")), (bool, "1 = 1", True),
+        (date, "CAST('2026-04-05' AS DATE)", date(2026, 4, 5)), (datetime, "CAST('2026-04-05' AS DATE)", datetime(2026, 4, 5)),
+        (str, "7", "7"),
+    ])
+    def test_safe_type(self, dw, dtype, value, expected):
+        Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)
+        target = one(dtype)
+        flow(dw, target, step(f"SELECT {value} AS x FROM {{vendas}} v")).run(DIA)
+        assert everything(target, dw) == [(expected,)]
+
+    @pytest.mark.parametrize("engine", [Engine.POLARS, Engine.SQL])
+    def test_optional_source_without_a_table(self, dw, engine):
+        source = Source(Venda, client=dw, optional=True)
+        target = one(int)
+        flow(dw, target, step("SELECT COUNT(*) AS x FROM {vendas} v"), source=source, engine=engine).run(DIA)
+        assert everything(target, dw) == [(0,)]
+
+    @pytest.mark.parametrize("sufix", ["norte", None])
+    def test_other_layouts(self, dw, sufix):
+        class Alvo(one(int)):
+            """Por sufixo ou tabela inteira."""
+
+            def __init__(self, date_reference=None, path_sufix=None):
+                super().__init__(date_reference or DIA)
+                self.save_by = SaveBySufix(path_sufix or "norte") if sufix else SaveByTable()
+
+        for ids in ([1, 2], [3]):
+            Venda(DIA).write_data_by_date(rows(ids, ["a"] * len(ids)), dw)
+            flow(dw, Alvo, step("SELECT id AS x FROM {vendas} v"), **({"path_sufix": sufix} if sufix else {})).run(DIA)
+        assert everything(Alvo, dw) == [(3,)]
+
+
+class TestPersonal:
+    @pytest.mark.parametrize("columns", [("CPF", "tipo", "valor"), ("nome_cliente", "valor")])
+    def test_name_that_the_contract_does_not_have(self, dw, columns):
+        """O banco ignora maiúsculas: CPF leria cpf aberto. E coluna fora do contrato pode ser pessoal."""
+        pessoal = entity("Venda", {"TIPO": Column("tipo", str), "VALOR": Column("valor", Decimal(18, 2)),
+                                   "CPF": Column("cpf", str, personal=Personal(Category.IDENTIFIER, purposes=[FATURAMENTO]))})
+        source = Source(pessoal, client=dw, columns=columns)
+        with pytest.raises(PipelineConfigError, match=f"{columns[0]} não está no contrato"):
+            flow(dw, total(), source=source)
+        with pytest.raises(StorageUnsupported, match="não está no contrato"):
+            SqlRelation.of_table(pessoal(DIA), dw, columns, [DIA])
+
+    @pytest.mark.parametrize("engine", [Engine.POLARS, Engine.SQL])
+    def test_value_stays_out_of_the_error(self, dw, engine):
+        Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)
+        broken = step("SELECT nao_existe AS x FROM {vendas} WHERE tipo = {nome}")
+        f = flow(dw, one(int), lambda c: broken(vendas=c.vendas, nome="Maria Aparecida Souza"), engine=engine)
+        with pytest.raises(PipelineFailed) as failed:
+            f.run(DIA)
+        assert "Maria" not in str(failed.value) and "Maria" not in str(failed.value.run_result.to_dict())
+
+
+def test_lineage_of_the_sql_engine():
+    from daedaluspy.pipeline_template.base.lineage import _engine_version
+
+    assert _engine_version("polars") == pl.__version__ and _engine_version("sql") == "desconhecida"
+
+
 class TestRefusals:
     """O que o SQL não garante é recusado antes de conectar, nunca pulado."""
 
@@ -348,7 +468,7 @@ def test_redshift_commands():
             return [(f.name, self._sql_type(f), None, None, "") for f in t.schema]
 
         def _query_columns(self, session, query):
-            return ["tipo", "vendas", "total"]
+            return [("tipo", "texto"), ("vendas", "inteiro"), ("total", "decimal")]
 
         def _table_comment(self, session, t):
             return ""

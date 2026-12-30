@@ -73,6 +73,7 @@ class WarehouseHandler(TableHandler):
     ROLLBACK: ClassVar[str] = "ROLLBACK"
     keeps_history: ClassVar[str] = ""  # o que a plataforma guarda e a lib não consegue apagar
     runs_queries: ClassVar[bool] = False  # grava o resultado de um step em SQL sem o dado sair do banco
+    RESULT_TYPES: ClassVar[Dict[Any, str]] = {}  # código de tipo do driver → nome em TYPES
     dialect: ClassVar[str] = ""  # o dialeto em que o SQL do step é conferido
 
     @property
@@ -273,7 +274,7 @@ class WarehouseHandler(TableHandler):
 
         ``typed`` recebe a temporária e devolve a consulta que a põe nos tipos do contrato. ``check`` recebe quem roda SQL,
         as duas temporárias (a segunda é ``None`` antes da conversão) e se o alvo já existe; com erro no relatório que ele
-        devolve, nada é criado nem gravado.
+        devolve, a tabela não é criada nem gravada. O schema que falta é criado antes, porque a temporária mora nele.
         """
         run_on = self._run
         with self._errors("gravar", t), self._session(t) as session:
@@ -282,6 +283,8 @@ class WarehouseHandler(TableHandler):
                 return run_on(session, sql)
 
             existing = self._columns(session, t)
+            if existing is None:
+                self._create_schema(session, t)
             with self._staged_query(session, t, query) as raw:
                 report = check(run, raw, None, existing is not None)
                 if report.errors:
@@ -312,10 +315,18 @@ class WarehouseHandler(TableHandler):
         finally:
             self._run(session, f"DROP TABLE IF EXISTS {name}")
 
-    def _query_columns(self, session: Any, query: str) -> List[str]:
-        """Os nomes das colunas de uma consulta, sem ler nenhuma linha."""
+    def _query_columns(self, session: Any, query: str) -> List[Tuple[str, str]]:
+        """``(nome, tipo)`` das colunas de uma consulta, sem ler nenhuma linha."""
         sql = f"SELECT * FROM (\n{query}\n) nomes WHERE 1 = 0"  # noqa: S608
-        return [str(name) for name in session.exec_driver_sql(sql, execution_options={"no_parameters": True}).keys()]
+        return self._result_columns(session.exec_driver_sql(sql, execution_options={"no_parameters": True}).cursor.description)
+
+    def _result_columns(self, description: Any) -> List[Tuple[str, str]]:
+        """O tipo como o driver o informa, nos nomes de ``TYPES``; ``""`` se não for um deles."""
+        found = []
+        for item in description:
+            kind = self.RESULT_TYPES.get(item[1], "")
+            found.append((str(item[0]), "decimal" if kind == "inteiro" and item[5] else kind))
+        return found
 
     def _quote_found(self, name: str) -> str:
         """Um nome que o banco devolveu, exatamente como ele o guarda."""
@@ -355,7 +366,7 @@ class LoadArea:
     """
     Onde a carga deixa o arquivo que o banco lê com ``COPY``: um container do lake, com o cliente que grava nele.
 
-    O arquivo é o que iria para a tabela, já mascarado, e é apagado no fim, mesmo com erro. ``identity`` é quem lê o
+    O arquivo é o que iria para a tabela, e é apagado no fim, mesmo com erro: mascarado em clear e model, aberto no raw. ``identity`` é quem lê o
     arquivo do lado do banco: no Redshift, o ARN do papel IAM (sem ele, o papel padrão do cluster); no Synapse, sem ela
     vale a managed identity do workspace; no Fabric, sem ela vale quem está conectado.
     """
@@ -581,13 +592,14 @@ class SnowflakeHandler(WarehouseHandler):
 
     runs_queries = True
     dialect = "snowflake"
+    RESULT_TYPES = {0: "inteiro", 1: "real", 2: "texto", 3: "data", 4: "data e hora", 6: "utc", 7: "utc", 8: "data e hora", 13: "booleano"}
 
     def _work_name(self, t: TableRef) -> str:
         return f"{self._schema_name(t)}.{self._quote(_temporary())}"  # a sessão pode não ter um schema corrente
 
-    def _query_columns(self, session: Any, query: str) -> List[str]:
+    def _query_columns(self, session: Any, query: str) -> List[Tuple[str, str]]:
         session.execute(f"SELECT * FROM (\n{query}\n) nomes WHERE 1 = 0")  # noqa: S608
-        return [str(item[0]) for item in session.description]
+        return self._result_columns(session.description)
 
     def _fold(self, name: str) -> str:
         return name.upper()  # como o Snowflake guarda nome sem aspas: VENDAS.VENDA e vendas.venda são a mesma tabela
@@ -667,6 +679,9 @@ class RedshiftHandler(WarehouseHandler):
     BATCH_ROWS: ClassVar[int] = 1000
     runs_queries = True
     dialect = "redshift"
+    # os OIDs do protocolo do Postgres, que o Redshift usa
+    RESULT_TYPES = {20: "inteiro", 21: "inteiro", 23: "inteiro", 1700: "decimal", 700: "real", 701: "real", 16: "booleano",
+                    1082: "data", 1114: "data e hora", 1184: "utc", 25: "texto", 1042: "texto", 1043: "texto"}
 
     def _fold(self, name: str) -> str:
         return name.lower()  # o Redshift guarda todo nome em minúsculas, com aspas ou sem
