@@ -70,7 +70,8 @@ from .handlers import (
 )
 from .save_by import SaveBy, SaveByDate, SaveByDatetime, SaveByDatetimeLegacy, SaveByFile, SaveBySufix, SaveByTable
 from .spark import DriverCheck, SparkWriter
-from .sql import SqlContract, SqlRelation, SqlTextError, SqlWriter
+from .sql import SqlContract, SqlRelation, SqlWriter
+from .sql_guard import SqlQuery, SqlTextError
 from .storage import (
     DatasetAddress,
     LocalContainer,
@@ -183,6 +184,7 @@ __all__ = [
     "SparkWriter",
     "SqlContract",
     "SqlRelation",
+    "SqlQuery",
     "SqlTextError",
     "SqlWriter",
     "StorageClient",

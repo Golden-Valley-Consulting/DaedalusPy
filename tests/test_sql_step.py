@@ -28,7 +28,8 @@ from daedaluspy.lib_template.data.base import (
     check,
     rules,
 )
-from daedaluspy.lib_template.data.base.sql import SqlContract, select_only
+from daedaluspy.lib_template.data.base.sql import SqlContract
+from daedaluspy.lib_template.data.base.sql_guard import SqlQuery, select_only
 from daedaluspy.lib_template.data.base.warehouses import RedshiftHandler
 from daedaluspy.lib_template.governance import Category, Personal
 from daedaluspy.pipeline_template.base import (
@@ -359,7 +360,7 @@ def test_redshift_commands():
     target = total(vendas_rules=[rules.ge(1)])(DIA)
     target.storage_provider = Provider("dw", "vendas")
     handler, table = target._table(None)
-    source = SqlRelation('SELECT * FROM "vendas"."venda"', handler, table).query("SELECT * FROM {v} x", {
+    source = SqlRelation('SELECT * FROM "vendas"."venda"', handler, table).query(SqlQuery("SELECT * FROM {v} x"), {
         "v": SqlRelation('SELECT * FROM "vendas"."venda"', handler, table)})
     SqlWriter().write(target, source, target.path_by_date(), None)
     order = [next(n for n, s in enumerate(sent) if s.startswith(word))

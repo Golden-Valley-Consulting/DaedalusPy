@@ -10,6 +10,7 @@ import time as _time
 import traceback
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import date
 from enum import Enum
 from pathlib import Path
 from typing import (
@@ -31,6 +32,8 @@ import polars as pl
 from daedaluspy.lib_template.data.base.columns import (
     ContractError,
 )
+from daedaluspy.lib_template.data.base.sql_guard import POLARS_DIALECT, SPARK_DIALECT, SqlQuery, SqlTextError
+from daedaluspy.lib_template.data.base.storage import StorageUnsupported
 from daedaluspy.lib_template.governance.masks import (
     REDACTED,
     redact_personal,
@@ -46,7 +49,7 @@ from daedaluspy.lib_template.tools.logger.redact import (
 )
 from daedaluspy.lib_template.tools.text import plural
 
-from .config import _SOURCE_NAME, Source, _is_entity_class, _position, guarded_text
+from .config import _SOURCE_NAME, Engine, PipelineConfig, Source, _is_entity_class, _position, guarded_text
 from .errors import DataCheckFailed, PipelineConfigError, PipelineError, StepFailed, StepReturnError
 
 if TYPE_CHECKING:
@@ -281,17 +284,42 @@ class SqlStep(ProcessStep):
 
         SomaPorTipo(vendas=config.vendas)
 
-    O mesmo SQL roda no motor do config: Polars, pandas, Spark ou, com ``Engine.SQL``, dentro do banco.
+    Um valor do Python entra do mesmo jeito, sempre como literal: ``SomaPorTipo(vendas=config.vendas, minimo=10)`` e
+    ``WHERE valor >= {minimo}``. ``{data_run}`` é a data do run. Nunca monte o texto com f-string.
+
+    O mesmo SQL roda no motor do config: Polars, pandas, Spark ou, com ``Engine.SQL``, dentro do banco. Antes, ele é
+    conferido: só lê as fontes do step e só chama função que calcula. ``functions`` declara as funções suas no banco.
     """
 
     sql: str = ""
+    functions: ClassVar[Tuple[str, ...]] = ()
     TARGET: ClassVar[str] = "alvo"
+    RUN_DATE: ClassVar[str] = "data_run"
 
-    def __init__(self, **sources: Source) -> None:
-        if self.TARGET in sources:
-            raise PipelineConfigError(f"{type(self).__name__}: '{self.TARGET}' é o alvo em montagem; dê outro nome à fonte.")
-        super().__init__(reads=list(sources.values()))
-        self._by_name = dict(sources)
+    def __init__(self, **given: Any) -> None:
+        for name in (self.TARGET, self.RUN_DATE):
+            if name in given:
+                raise PipelineConfigError(f"{type(self).__name__}: '{name}' já é do pipeline; use outro nome.")
+        self._by_name = {name: value for name, value in given.items() if isinstance(value, Source)}
+        self._values = {name: value for name, value in given.items() if not isinstance(value, Source)}
+        super().__init__(reads=list(self._by_name.values()))
+
+    def _query(self, run_date: Any) -> SqlQuery:
+        if isinstance(self.functions, str):
+            raise PipelineConfigError(f"{self.name}: functions é uma tupla: (\"{self.functions}\",).")
+        values = {**self._values, **({} if run_date is None else {self.RUN_DATE: run_date})}
+        return SqlQuery(self.text(), values, tuple(self.functions))
+
+    def review(self, config: PipelineConfig) -> None:
+        """Confere o SQL no dialeto do motor, sem ler nada. O ``daedaluspy check`` e o começo do run passam por aqui."""
+        dialect = {Engine.SPARK: SPARK_DIALECT, Engine.SQL: None}.get(config.engine, POLARS_DIALECT)
+        if dialect is None:
+            provider = config.target.entity.sample().storage_provider
+            dialect = "redshift" if provider.provider_name == "redshift" else "snowflake"
+        try:
+            self._query(date.min).review(dialect, [*self._by_name, self.TARGET])
+        except (SqlTextError, StorageUnsupported) as exc:
+            raise PipelineConfigError(f"{self.name}: {exc}") from None
 
     def text(self) -> str:
         """O SQL do step, do arquivo ou da própria classe."""
@@ -315,7 +343,7 @@ class SqlStep(ProcessStep):
         frames = {name: data.read(source) for name, source in self._by_name.items()}
         if data._engine.columns(data.target):  # no primeiro step o alvo ainda está vazio
             frames[self.TARGET] = data.target
-        return data._engine.sql(self.text(), frames)
+        return data._engine.sql(self._query(data.date_reference), frames)
 
 
 def _code_location(exc: BaseException, step: Optional[type]) -> str:

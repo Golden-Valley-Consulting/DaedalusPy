@@ -6,7 +6,14 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence
 
 import polars as pl
 
-from daedaluspy.lib_template.data.base import BaseEntity, SqlContract, SqlRelation, SqlWriter, StorageUnsupported
+from daedaluspy.lib_template.data.base import (
+    BaseEntity,
+    SqlContract,
+    SqlQuery,
+    SqlRelation,
+    SqlWriter,
+    StorageUnsupported,
+)
 from daedaluspy.lib_template.data.base.save_by import SaveByDate, SaveBySufix, SaveByTable
 from daedaluspy.lib_template.tools.text import plural
 
@@ -57,12 +64,12 @@ class SqlEngine:
         raise EngineError("Engine.SQL roda no banco e não recebe DataFrame. No teste do step, use "
                           "PipelineData.for_test() sem engine: o mesmo SQL roda no Polars.")
 
-    def sql(self, text: str, frames: Mapping[str, Any]) -> Any:
+    def sql(self, query: SqlQuery, frames: Mapping[str, Any]) -> Any:
         """O ``SELECT`` do step sobre as fontes, como uma consulta nova."""
         first = next(iter(frames.values()), None)
         if first is None:
             raise EngineError("O step em SQL não recebeu nenhuma fonte.")
-        return first.query(text, frames)
+        return first.query(query, frames)
 
     # --- leitura ---------------------------------------------------------------------
     def read_source(self, source: Source, date_reference: Any, client: Any, mask_key: Any = None,

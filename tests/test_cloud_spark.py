@@ -408,3 +408,29 @@ def test_sql_step_on_spark(lib):
     Soma(vendas=vendas).run(data)
     SoGrandes().run(data)
     assert [tuple(row) for row in data.target.collect()] == [("a", 3)]
+
+
+def test_sql_step_values_on_spark(lib):
+    """O valor do Python chega ao Spark como o próprio texto, e o SQL recusado não chega."""
+    import polars as pl
+    from vendas_venda_cliente_clear.base import PipelineData, Source, SparkEngine, SqlStep
+
+    class Filtra(SqlStep):
+        """Só um tipo."""
+
+        sql = "SELECT * FROM {vendas} v WHERE tipo = {tipo} AND valor > -{minimo}"
+
+    class Arquivo(SqlStep):
+        """Lê fora das fontes."""
+
+        sql = "SELECT * FROM parquet.`/dados`"
+
+    vendas = Source(lib.VendaCliente)
+    attacks = ["d'água", "x' OR '1'='1", "'; DROP TABLE t; --", "''", '"', "{vendas}", "*/ x /*"]
+    data = PipelineData(engine=SparkEngine(lib.spark))
+    data.add(vendas, pl.DataFrame({"tipo": [*attacks, "dágua"], "valor": [1] * (len(attacks) + 1)}))
+    for text in attacks:
+        Filtra(vendas=vendas, tipo=text, minimo=-0).run(data)
+        assert [row["tipo"] for row in data.target.collect()] == [text]
+    with pytest.raises(Exception, match="não é fonte"):
+        Arquivo(vendas=vendas).run(data)

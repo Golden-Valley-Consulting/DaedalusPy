@@ -7,6 +7,8 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Adicionado
 - **Step em SQL.** `SqlStep` roda um `SELECT` no Polars, no pandas, no Spark ou, com `Engine.SQL`, dentro do Snowflake e do Redshift.
+- **Proteção do SQL.** O texto do `SqlStep` é conferido no `check` e no run: só lê as fontes do step e só chama função permitida. O valor do
+  Python entra como literal. Pede o extra `step-sql`.
 - **Carga por arquivo.** Com `LoadArea`, o Redshift, o Synapse e o Fabric carregam por `COPY` no lugar de `INSERT`.
 
 ## [2.3.0] - 2026-12-30

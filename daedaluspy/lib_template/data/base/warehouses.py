@@ -73,6 +73,7 @@ class WarehouseHandler(TableHandler):
     ROLLBACK: ClassVar[str] = "ROLLBACK"
     keeps_history: ClassVar[str] = ""  # o que a plataforma guarda e a lib não consegue apagar
     runs_queries: ClassVar[bool] = False  # grava o resultado de um step em SQL sem o dado sair do banco
+    dialect: ClassVar[str] = ""  # o dialeto em que o SQL do step é conferido
 
     @property
     def extension(self) -> str:
@@ -579,6 +580,7 @@ class SnowflakeHandler(WarehouseHandler):
              "utc": "TIMESTAMP_TZ", "texto": "VARCHAR"}
 
     runs_queries = True
+    dialect = "snowflake"
 
     def _work_name(self, t: TableRef) -> str:
         return f"{self._schema_name(t)}.{self._quote(_temporary())}"  # a sessão pode não ter um schema corrente
@@ -664,6 +666,7 @@ class RedshiftHandler(WarehouseHandler):
              "utc": "TIMESTAMPTZ", "texto": "VARCHAR(65535)"}
     BATCH_ROWS: ClassVar[int] = 1000
     runs_queries = True
+    dialect = "redshift"
 
     def _fold(self, name: str) -> str:
         return name.lower()  # o Redshift guarda todo nome em minúsculas, com aspas ou sem

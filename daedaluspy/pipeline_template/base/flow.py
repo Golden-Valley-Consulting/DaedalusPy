@@ -41,7 +41,6 @@ from daedaluspy.lib_template.data.base.columns import (
 from daedaluspy.lib_template.data.base.save_by import (
     SaveByFile,
 )
-from daedaluspy.lib_template.data.base.sql import select_only
 from daedaluspy.lib_template.governance.masks import (
     redact_personal,
     shown_column_names,
@@ -350,7 +349,7 @@ class FlowBuilder:
             )
         for step in self.steps:
             if isinstance(step, SqlStep):
-                select_only(step.text())  # arquivo que falta ou comando que não é SELECT: erro antes de ler
+                step.review(self.config)  # arquivo que falta ou SQL não permitido: erro antes de ler
         if self.config.engine is Engine.SQL:
             require_sql_pipeline(self.config, self.steps)
         if self.each_file_source() is not None:

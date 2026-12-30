@@ -309,3 +309,39 @@ Com `Engine.SQL`, o resultado vai para uma tabela temporária, o contrato é con
   pipeline antes de rodar; ela nunca é pulada.
 - As funções de data e de texto mudam de um banco para outro. O teste do step roda no Polars, então confira o SQL também no banco.
 - A lib conta as linhas de cada step, o que custa uma consulta a mais.
+
+### Valores do Python
+
+O que não for `Source` entra no SQL como valor. `{data_run}` já existe e é a data do run.
+
+```python
+SomaPorTipo(vendas=config.vendas, minimo=10, tipos=["a", "b"])
+```
+
+```sql
+WHERE valor >= {minimo} AND tipo IN {tipos} AND dia = {data_run}
+```
+
+Não ponha aspas em volta das chaves e não monte o texto com f-string. O valor vira sempre um literal: um texto como `x' OR '1'='1` é
+comparado como texto e nunca vira comando. Valem texto, número, `bool`, data e lista deles.
+
+### Proteção do SQL
+
+O SQL é lido e conferido antes de rodar, no `daedaluspy check` e de novo no run. O que não está na lista do permitido é recusado:
+
+| Recusado | Por quê |
+| --- | --- |
+| Tabela que não é fonte do step | Foge da máscara, do contrato e da linhagem |
+| Arquivo, stage ou função no `FROM` | Lê dado de fora do pipeline |
+| `INSERT`, `DELETE`, `SELECT INTO`, `FOR UPDATE`, sequência | Muda ou trava o banco |
+| Função desconhecida, de sistema ou de IA | Pode chamar outro programa, mandar dado para fora ou gerar custo |
+| `WITH RECURSIVE` | Pode não terminar |
+| Caractere invisível | Esconde o que o texto faz |
+
+Também são recusados `PIVOT` e hints. Se uma função é sua e só calcula, declare no step: `functions = ("minha_funcao",)`. Essa linha
+aparece na revisão do código. A lib confere o nome, não o que a função faz.
+
+Instale o leitor de SQL com `pip install <sua_lib>[step-sql]`. Sem ele, o step não roda.
+
+A proteção não troca a permissão do banco nem limita o tempo e o custo da consulta. Dê ao usuário do pipeline leitura só nas fontes e
+escrita só no alvo, e configure o tempo máximo de consulta no banco.

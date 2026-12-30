@@ -12,7 +12,6 @@ aplicada na leitura em Python), regra de texto (regex, e-mail, CPF), regra próp
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal as PyDecimal
@@ -25,44 +24,12 @@ from ...governance.masks import personal_columns
 from ...tools.frames import rows_frame
 from .columns import Column, ContractError, Rule, RuleResult, ValidationReport, rules
 from .entity import BaseEntity
-from .storage import StorageError, StorageUnsupported
+from .sql_guard import SqlQuery
+from .storage import StorageUnsupported
 from .tables import WRITTEN_AT, TableRef, _type_kind
 from .warehouses import WarehouseHandler
 
 SQL_RULES = ("not_null", "unique", "ge", "le", "between", "accepted")
-
-_PLACEHOLDER = re.compile(r"\{([A-Za-z_]\w*)\}")
-# texto, nome entre aspas e comentário: o que há dentro deles não é comando
-_QUOTED = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|--[^\n]*|/\*.*?\*/", re.S)
-
-
-class SqlTextError(StorageError):
-    """O texto do step em SQL não é um ``SELECT`` só, ou cita uma fonte que o step não recebeu."""
-
-
-def select_only(text: str) -> str:
-    """O texto sem o ``;`` do fim. Recusa o que não for um ``SELECT`` (ou ``WITH ... SELECT``) só."""
-    bare = _QUOTED.sub(lambda m: " " if m[0].startswith(("-", "/")) else "''", text).strip()
-    single = bare.rstrip("; \t\r\n")
-    if not re.match(r"(?i)\(*\s*(select|with)\b", single):
-        raise SqlTextError("O step em SQL é um SELECT (ou WITH ... SELECT). Quem grava o alvo é o pipeline.")
-    if ";" in single:
-        raise SqlTextError("O step em SQL é um comando só: tire o ';' do meio do texto.")
-    if single == bare:
-        return text.strip()
-    found = [m.start() for m in re.finditer(";", text)]
-    quoted = [m.span() for m in _QUOTED.finditer(text)]
-    ends = [n for n in found if not any(start <= n < end for start, end in quoted)]
-    return "".join(c for n, c in enumerate(text) if n not in ends).strip()
-
-
-def with_relations(text: str, names: Mapping[str, str]) -> str:
-    """Troca cada ``{fonte}`` pelo nome que o motor deu a ela."""
-    unknown = sorted({name for name in _PLACEHOLDER.findall(text) if name not in names})
-    if unknown:
-        raise SqlTextError(f"O SQL cita {', '.join('{' + n + '}' for n in unknown)}, que o step não recebeu. "
-                           f"Ele tem: {', '.join('{' + n + '}' for n in sorted(names)) or '(nenhuma fonte)'}.")
-    return _PLACEHOLDER.sub(lambda m: names[m[1]], text)
 
 
 @dataclass(frozen=True)
@@ -99,11 +66,11 @@ class SqlRelation:
         text = f"SELECT {handler._list(wanted)} FROM {handler._name(table)} WHERE {where}"  # noqa: S608 - nomes do contrato
         return cls(text, handler, table)
 
-    def query(self, text: str, relations: Mapping[str, "SqlRelation"]) -> "SqlRelation":
-        """A consulta ``text`` sobre outras: cada uma entra como um ``WITH`` com o nome da fonte."""
-        used = [name for name in relations if name in _PLACEHOLDER.findall(text)]
+    def query(self, query: SqlQuery, relations: Mapping[str, "SqlRelation"]) -> "SqlRelation":
+        """A consulta do step sobre outras: cada uma entra como um ``WITH`` com o nome da fonte."""
+        used = query.used(list(relations))
         quoted = {name: self.handler._quote(name) for name in relations}
-        body = with_relations(select_only(text), quoted)
+        body = query.render(self.handler.dialect, quoted)
         heads = ",\n".join(f"{quoted[name]} AS (\n{relations[name].text}\n)" for name in used)
         head = f"WITH {heads}\n" if heads else ""
         # a quebra de linha antes do parêntese: o texto pode terminar num comentário
@@ -344,4 +311,4 @@ class SqlWriter:
         return report
 
 
-__all__ = ["SQL_RULES", "SqlContract", "SqlRelation", "SqlTextError", "SqlWriter", "select_only", "with_relations"]
+__all__ = ["SQL_RULES", "SqlContract", "SqlRelation", "SqlWriter"]

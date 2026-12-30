@@ -37,6 +37,7 @@ MANAGED_FILES = (
     "data/base/warehouses.py",
     "data/base/spark.py",
     "data/base/sql.py",
+    "data/base/sql_guard.py",
     "governance/__init__.py",
     "governance/types.py",
     "governance/masks.py",
