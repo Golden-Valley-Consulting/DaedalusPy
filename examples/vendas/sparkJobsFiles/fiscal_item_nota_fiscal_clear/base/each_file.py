@@ -1,4 +1,4 @@
-# daedaluspy-template: base/each_file.py v2.3.0 sha256:11272ecf3c1af92a
+# daedaluspy-template: base/each_file.py v2.3.0 sha256:22a498cb5a6a0168
 """Arquivo a arquivo (``Source.each_file``): uma saída por arquivo de origem e o controle em ``_control/``."""
 
 from __future__ import annotations
@@ -531,8 +531,8 @@ class EachFileRun:
             if stuck:
                 raise PipelineError(
                     f"a saída nova foi gravada, mas {plural(stuck, 'saída antiga')} do mesmo arquivo não pôde ser "
-                    "apagada: o alvo está com linhas repetidas. Como corrigir: feche quem está com o arquivo aberto, ou dê a "
-                    "permissão de apagar, e rode de novo; o pipeline tenta outra vez."
+                    "apagada: o alvo está com linhas repetidas. Como corrigir: feche quem está com o arquivo aberto, "
+                    "ou dê a permissão de apagar, e rode de novo; o pipeline tenta outra vez."
                 )
         except Exception as exc:
             record.update(
