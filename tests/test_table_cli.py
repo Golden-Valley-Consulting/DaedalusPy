@@ -192,7 +192,7 @@ def test_wrong_names_are_refused(temp_workspace, cli_runner, args, code):
     ("redshift", 'banco = RedshiftConfig.from_env(os.environ, database="nome", secrets=cofre)'),
     ("glue", 'catalogo = GlueConfig.from_env(os.environ, bucket="nome")'),
     ("synapse_sql", 'banco = SynapseConfig.from_env(os.environ, database="nome", secrets=cofre)'),
-    ("fabric_warehouse", 'banco = FabricWarehouseConfig.from_env(os.environ, warehouse="nome", secrets=cofre)'),
+    ("fabric_warehouse", 'banco = FabricWarehouseConfig.from_env(os.environ, database="nome", secrets=cofre)'),
 ])
 def test_readme_shows_the_connection(temp_workspace, cli_runner, store, line):
     _ok(cli_runner(["create-lib", "shop"]))
