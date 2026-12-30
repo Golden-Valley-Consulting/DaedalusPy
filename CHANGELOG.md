@@ -5,6 +5,9 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+O Unity Catalog foi testado num workspace real do Azure Databricks, em serverless, depois da 2.2.0. As outras plataformas com
+catálogo continuam testadas só em motores locais: veja os limites em `docs/tables.md`.
+
 ### Adicionado
 - **`daedaluspy privacy erase`**: elimina um titular a pedido dele, em arquivo e tabela, com plano, protocolo e conferência no
   fim. Respeita `legal_hold` e `--keep`.

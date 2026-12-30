@@ -239,9 +239,12 @@ As outras tabelas são lidas e gravadas pelo driver. Veja [Gravação direta dos
 - Delta no Azure foi testado em contas reais (Blob e ADLS Gen2). PostgreSQL e SQL Server foram testados em servidores
   reais, locais. Não foram testados: Delta no GCS, no OneLake e em conta real da AWS; Iceberg com catálogo REST ou Hive;
   MySQL e Oracle.
-- **Nenhuma das plataformas com catálogo foi testada numa conta real.** Os testes usam o motor local mais próximo: Spark com Delta
-  (Unity Catalog), fakesnow (Snowflake), PostgreSQL (Redshift), SQL Server (Synapse e Fabric), moto (Glue) e um cliente
-  falso sobre DuckDB (BigQuery). Rode o primeiro pipeline num ambiente de desenvolvimento.
+- **Das plataformas com catálogo, só o Unity Catalog foi testado numa conta real**: um workspace do Azure Databricks, com os
+  pipelines em serverless, da ingestão à tabela final. O mesmo código de pipeline também rodou no Azure Synapse, mas isso não
+  confirma a gravação em tabela com `synapse_sql`.
+- Snowflake, BigQuery, Redshift, Glue, as tabelas do Synapse e as do Fabric foram testados só no motor local mais próximo:
+  fakesnow (Snowflake), PostgreSQL (Redshift), SQL Server (Synapse e Fabric), moto (Glue) e um cliente falso sobre DuckDB
+  (BigQuery). Rode o primeiro pipeline num ambiente de desenvolvimento.
 - **O que a retenção não consegue apagar na hora.** O Snowflake guarda o dado apagado por mais 7 dias no Fail-safe, o
   BigQuery pelo time travel do dataset (2 a 7 dias) e mais 7 de fail-safe, e o Warehouse do Fabric pelo prazo de retenção
   do item. A lib avisa a cada vez. Em arquivo, vale o mesmo para o soft delete (ligado por padrão no Cloud Storage, 7 dias;
