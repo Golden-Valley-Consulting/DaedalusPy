@@ -24,7 +24,7 @@ from ...governance.masks import personal_columns
 from ...tools.frames import rows_frame
 from .columns import Column, ContractError, Rule, RuleResult, ValidationReport, rules
 from .entity import BaseEntity
-from .sql_guard import SqlQuery
+from .sql_guard import SqlQuery, source_name
 from .storage import StorageUnsupported
 from .tables import WRITTEN_AT, TableRef, _type_kind
 from .warehouses import WarehouseHandler
@@ -69,7 +69,7 @@ class SqlRelation:
     def query(self, query: SqlQuery, relations: Mapping[str, "SqlRelation"]) -> "SqlRelation":
         """A consulta do step sobre outras: cada uma entra como um ``WITH`` com o nome da fonte."""
         used = query.used(list(relations))
-        quoted = {name: self.handler._quote(name) for name in relations}
+        quoted = {name: self.handler._quote(source_name(name)) for name in relations}
         body = query.render(self.handler.dialect, quoted)
         heads = ",\n".join(f"{quoted[name]} AS (\n{relations[name].text}\n)" for name in used)
         head = f"WITH {heads}\n" if heads else ""

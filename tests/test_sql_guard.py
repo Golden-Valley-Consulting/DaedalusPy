@@ -1,4 +1,5 @@
 """A proteção do step em SQL: só lê as fontes do step, só chama função que calcula e o valor entra como literal."""
+import enum
 import sys
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -206,3 +207,66 @@ def test_frame_untouched():
     text = SqlQuery("SELECT * FROM {v} WHERE dia = {d} AND h = {h}", {"d": date(2026, 1, 1), "h": datetime(2026, 1, 1, 5)}
                     ).render("postgres", {"v": "v"})
     assert pl.SQLContext(v=frame, eager=True).execute(text).equals(frame)
+
+
+class Tipo(str, enum.Enum):
+    """Um Enum de texto, como o usuário costuma passar."""
+
+    A = "a"
+
+
+def in_polars(text, frame, **values):
+    step = type("Um", (SqlStep,), {"__doc__": "Um step.", "sql": text})
+    vendas = Source(Venda)
+    data = PipelineData.for_test().add(vendas, frame)
+    step(vendas=vendas, **values).run(data)
+    return data.target
+
+
+class TestWhatTheEngineRuns:
+    """Roda no motor: o leitor e o motor podem discordar sobre o que o texto diz."""
+
+    @pytest.mark.parametrize("hidden", [
+        "/*! UNION ALL SELECT nome FROM read_csv('{f}') */", "-- \r/*\nUNION ALL SELECT nome FROM read_csv('{f}') --*/",
+        "-- \\\n/*\nUNION ALL SELECT nome FROM read_csv('{f}') --*/", "/* /* */ UNION ALL SELECT nome FROM read_csv('{f}') -- */ */",
+    ])
+    def test_comment_never_reaches_it(self, tmp_path, hidden):
+        secret = tmp_path / "segredo.csv"
+        secret.write_text("nome\nVAZOU\n")
+        try:
+            found = in_polars("SELECT tipo FROM {vendas} " + hidden.replace("{f}", secret.as_posix()), rows([1], ["a"]))
+        except Exception as exc:
+            assert "recusado" in str(exc) or "ler o SQL" in str(exc)
+        else:
+            assert found["tipo"].to_list() == ["a"]
+
+    @everywhere
+    def test_no_comment_in_the_text(self, dialect):
+        final = SqlQuery("SELECT 'a--b' AS x -- um\n, 1 /* dois */ AS y FROM {v} -- três").render(dialect, {"v": "f"})
+        assert final == "SELECT 'a--b' AS x\n, 1 AS y FROM f"
+
+    def test_with_named_as_the_source(self, dw):  # noqa: F811
+        text = ("WITH vendas AS (SELECT * FROM {vendas} WHERE tipo = 'a'), t AS (SELECT SUM(id) AS id FROM {vendas}) "
+                "SELECT 'a' AS tipo, id AS vendas, 1 AS total FROM t")
+        assert in_polars(text, rows([1, 5], ["a", "b"]))["vendas"].to_list() == [6]
+        Venda(DIA).write_data_by_date(rows([1, 5], ["a", "b"]), dw)
+        target = total()
+        flow(dw, target, type("Um", (SqlStep,), {"__doc__": "Um step.", "sql": text})).run(DIA)
+        assert saved(target, dw)[0][1] == 6
+
+    @everywhere
+    def test_reserved_name(self, dialect):
+        with pytest.raises(SqlTextError, match="é da lib"):
+            review("WITH daedalus_fonte_v AS (SELECT 1 AS x) SELECT * FROM daedalus_fonte_v", dialect)
+
+    @pytest.mark.parametrize("value", [Tipo.A, [Tipo.A]])
+    def test_text_enum(self, value):
+        where = "tipo IN {t}" if isinstance(value, list) else "tipo = {t}"
+        assert in_polars("SELECT * FROM {vendas} WHERE " + where, rows([1, 2], ["a", "b"]), t=value)["tipo"].to_list() == ["a"]
+
+    @everywhere
+    def test_no_variable_of_the_engine(self, dialect):
+        with pytest.raises(SqlTextError, match="variável de ambiente"):
+            review("SELECT '${env:SENHA}' AS x FROM {v}", dialect)
+        with pytest.raises(SqlTextError, match="não entra no SQL"):
+            review("SELECT {x} AS x FROM {v}", dialect, {"x": "${env:SENHA}"})

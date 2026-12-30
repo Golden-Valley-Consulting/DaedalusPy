@@ -43,7 +43,7 @@ from daedaluspy.lib_template.data.base.save_by import (
     SaveByTable,
 )
 from daedaluspy.lib_template.data.base.spark import ReadBatches, spark_path, spark_to_polars
-from daedaluspy.lib_template.data.base.sql_guard import POLARS_DIALECT, SPARK_DIALECT, SqlQuery
+from daedaluspy.lib_template.data.base.sql_guard import POLARS_DIALECT, SPARK_DIALECT, SqlQuery, source_name
 from daedaluspy.lib_template.governance.masks import (
     MASKED_ATTR,
     REDACTED,
@@ -103,8 +103,8 @@ class PolarsEngine:
 
     def sql(self, query: SqlQuery, frames: Mapping[str, Any]) -> Any:
         """O ``SELECT`` do step sobre as fontes, pelo SQL do Polars."""
-        tables = {name: self.to_polars(frame) for name, frame in frames.items()}
-        text = query.render(POLARS_DIALECT, {name: f'"{name}"' for name in tables})
+        tables = {source_name(name): self.to_polars(frame) for name, frame in frames.items()}
+        text = query.render(POLARS_DIALECT, {name: f'"{source_name(name)}"' for name in frames})
         return self.from_polars(pl.SQLContext(frames=tables, eager=True).execute(text))
 
     def writer(self, entity: BaseEntity, client: Any) -> Optional[SparkWriter]:
@@ -225,7 +225,7 @@ class SparkEngine:
         """O ``SELECT`` do step no cluster. Cada fonte vira uma view da sessão, com um nome que não se repete."""
         views = {}
         for name, frame in frames.items():
-            views[name] = f"`{name}_{uuid.uuid4().hex[:12]}`"
+            views[name] = f"`{source_name(name)}_{uuid.uuid4().hex[:12]}`"
             frame.createOrReplaceTempView(views[name].strip("`"))
         # a view não é apagada: no Spark Connect o DataFrame só procura por ela quando roda
         return self.session.sql(query.render(SPARK_DIALECT, views))

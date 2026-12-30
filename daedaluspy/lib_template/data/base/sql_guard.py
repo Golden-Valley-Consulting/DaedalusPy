@@ -20,11 +20,12 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Dict, FrozenSet, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from .storage import StorageError, StorageUnsupported
 
 MAX_CHARS = 100_000
+RESERVED = "daedalus_"  # começo dos nomes que só a lib usa dentro do SQL
 POLARS_DIALECT = "postgres"  # o SQL do Polars segue a sintaxe do Postgres
 SPARK_DIALECT = "spark"
 
@@ -121,9 +122,10 @@ def value_literal(value: Any, dialect: str, name: str = "valor") -> str:
     if isinstance(value, date):
         return f"CAST('{value.isoformat()}' AS DATE)"
     if isinstance(value, str):
+        value = str.__str__(value)  # num Enum de texto, str(valor) seria o nome do membro, e não o texto
         # cada banco lê a barra invertida de um jeito; caractere de controle esconde o que o texto é
-        if "\\" in value or _hidden(value) or any(c in value for c in "\r\n\t"):
-            raise SqlTextError(f"{{{name}}}: texto com barra invertida, quebra de linha ou caractere invisível não entra no SQL.")
+        if "\\" in value or "${" in value or _hidden(value) or any(c in value for c in "\r\n\t"):
+            raise SqlTextError(f"{{{name}}}: texto com barra invertida, ${{, quebra de linha ou caractere invisível não entra no SQL.")
         return str(_sqlglot().exp.Literal.string(value).sql(dialect=dialect))
     raise SqlTextError(f"{{{name}}}: valor do tipo {type(value).__name__} não entra no SQL. Use texto, número, bool, data ou uma "
                        "lista deles.")
@@ -143,10 +145,14 @@ class SqlQuery:
     functions: Tuple[str, ...] = ()
 
     def render(self, dialect: str, names: Mapping[str, str]) -> str:
-        """O SQL pronto para o motor: ``names`` traz o nome que ele deu a cada fonte. Confere antes de montar."""
-        self.review(dialect, list(names))
+        """
+        O SQL pronto para o motor: ``names`` traz o nome que ele deu a cada fonte.
+
+        Só vai o que foi conferido: o texto é remontado com os pedaços que o leitor viu. Comentário não vai, porque cada motor
+        decide de um jeito onde ele termina, e o que é comentário para o leitor pode ser comando para o motor.
+        """
         final = {**names, **{name: f" {value_literal(value, dialect, name)} " for name, value in self.values.items()}}
-        return _PLACEHOLDER.sub(lambda m: final[m[1]], select_only(self.text))
+        return "".join(piece if name is None else final[name] for piece, name in self._pieces(dialect, list(names)))
 
     def used(self, names: Sequence[str]) -> List[str]:
         """As fontes que o texto cita."""
@@ -155,10 +161,17 @@ class SqlQuery:
 
     def review(self, dialect: str, sources: Sequence[str]) -> None:
         """Lê o SQL sem rodar e levanta ``SqlTextError`` com todos os problemas. Nenhum valor aparece na mensagem."""
+        self._pieces(dialect, sources)
+
+    def _pieces(self, dialect: str, sources: Sequence[str]) -> List[Tuple[str, Optional[str]]]:
+        """O texto conferido, em pedaços. O que tem nome é o lugar de uma fonte ou de um valor."""
         if len(self.text) > MAX_CHARS:
             raise SqlTextError(f"O SQL do step passa de {MAX_CHARS} caracteres. Divida em mais de um step.")
         if _hidden(self.text):
             raise SqlTextError("O SQL do step tem caractere invisível, que esconde o que o texto faz. Apague e escreva de novo.")
+        if "${" in self.text:
+            raise SqlTextError("O SQL do step tem ${...}, que o Spark troca por configuração ou variável de ambiente. Passe o valor pelo "
+                               "step e cite {nome}.")
         for name in self.functions:
             if not re.fullmatch(r"[A-Za-z_]\w*", name) or _NEVER.match(name):
                 raise SqlTextError(f"A função {name} não pode ser declarada em functions.")
@@ -172,19 +185,22 @@ class SqlQuery:
             value_literal(value, dialect, name)
         glot = _sqlglot()
         marks: Dict[str, str] = {}  # a marca de cada valor citado → o nome dele
-        tables = {f"daedalus_fonte_{name}" for name in sources}
+        tables = {source_name(name): name for name in sources}
 
         def mark(found: "re.Match[str]") -> str:
             name = found[1]
             if name not in self.values:
-                return str(glot.exp.to_identifier(f"daedalus_fonte_{name}", quoted=True).sql(dialect=dialect))
+                return str(glot.exp.to_identifier(source_name(name), quoted=True).sql(dialect=dialect))
             label = f"daedalus_valor_{len(marks)}"
             marks[label] = name
             many = isinstance(self.values[name], (list, tuple, set, frozenset))
             return f" ('{label}') " if many else f" '{label}' "
 
+        marked = _PLACEHOLDER.sub(mark, text)
         try:
-            trees = glot.parse(_PLACEHOLDER.sub(mark, text), read=dialect)
+            tokens = glot.tokenize(marked, read=dialect)
+            clean = _rebuilt(marked, tokens)
+            trees = glot.parse("".join(clean), read=dialect)
         except glot.errors.SqlglotError as exc:
             first = (getattr(exc, "errors", None) or [{}])[0]
             where = f" na linha {first['line']}" if first.get("line") else ""
@@ -193,15 +209,48 @@ class SqlQuery:
             raise SqlTextError("O SQL tem níveis demais de parênteses para ser conferido. Divida em mais de um step.") from None
         if len(trees) != 1 or not isinstance(trees[0], glot.exp.Query):
             raise SqlTextError("O step em SQL é um SELECT (ou WITH ... SELECT) só.")
-        problems = _Review(glot.exp, tables, frozenset(name.lower() for name in self.functions)).of(trees[0], marks)
+        problems = _Review(glot.exp, frozenset(tables), frozenset(name.lower() for name in self.functions)).of(trees[0], marks)
         if problems:
             raise SqlTextError(f"O SQL do step foi recusado: {'; '.join(problems)}.")
+        places = {f"'{label}'": name for label, name in marks.items()}
+        places.update({f"('{label}')": name for label, name in marks.items()})
+        places.update({str(glot.exp.to_identifier(table, quoted=True).sql(dialect=dialect)): name for table, name in tables.items()})
+        return [(piece, places.get(piece)) for piece in _joined_lists(clean, places)]
+
+
+def source_name(name: str) -> str:
+    """O nome da fonte dentro do motor. É reservado: um ``WITH`` do usuário não consegue tomar o lugar dela."""
+    return f"{RESERVED}fonte_{name}"
+
+
+def _rebuilt(text: str, tokens: Sequence[Any]) -> List[str]:
+    """Os pedaços que o leitor viu, na ordem, e só um espaço ou uma quebra de linha onde havia espaço ou comentário."""
+    pieces: List[str] = []
+    end = 0
+    for token in tokens:
+        gap = text[end:token.start]
+        if pieces and gap:
+            pieces.append("\n" if "\n" in gap else " ")
+        pieces.append(text[token.start:token.end + 1])
+        end = token.end + 1
+    return pieces
+
+
+def _joined_lists(pieces: Sequence[str], places: Mapping[str, str]) -> List[str]:
+    """Junta ``(``, marca e ``)`` quando a marca é de uma lista, para a lista entrar com os parênteses dela."""
+    found: List[str] = []
+    for piece in pieces:
+        found.append(piece)
+        whole = "".join(found[-3:])
+        if piece == ")" and whole in places:
+            found[-3:] = [whole]
+    return found
 
 
 class _Review:
     """Percorre a árvore do ``SELECT`` e junta o que não é permitido."""
 
-    def __init__(self, exp: Any, tables: "set[str]", functions: FrozenSet[str]) -> None:
+    def __init__(self, exp: Any, tables: FrozenSet[str], functions: FrozenSet[str]) -> None:
         self.exp, self.tables, self.functions = exp, tables, functions
 
     def of(self, tree: Any, marks: Mapping[str, str]) -> List[str]:
@@ -222,6 +271,8 @@ class _Review:
         exp, kind = self.exp, type(node).__name__
         if isinstance(node, exp.Table):
             return self._table(node)
+        if isinstance(node, exp.TableAlias) and node.name.lower().startswith(RESERVED):
+            return f"nome que começa com {RESERVED} é da lib"
         if isinstance(node, exp.With) and node.args.get("recursive"):
             return "WITH RECURSIVE pode não terminar; faça essa conta num step em Python"
         if isinstance(node, exp.Into):
@@ -280,4 +331,4 @@ class _Review:
         return same
 
 
-__all__ = ["POLARS_DIALECT", "SPARK_DIALECT", "SqlQuery", "SqlTextError", "select_only", "value_literal"]
+__all__ = ["POLARS_DIALECT", "SPARK_DIALECT", "SqlQuery", "SqlTextError", "select_only", "source_name", "value_literal"]

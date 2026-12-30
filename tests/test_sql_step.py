@@ -365,5 +365,5 @@ def test_redshift_commands():
     SqlWriter().write(target, source, target.path_by_date(), None)
     order = [next(n for n, s in enumerate(sent) if s.startswith(word))
              for word in ("CREATE TEMPORARY TABLE", "SELECT COUNT(*)", "BEGIN", "DELETE FROM", "INSERT INTO", "COMMIT", "DROP TABLE")]
-    assert order == sorted(order) and 'WITH "v" AS (' in sent[order[0]]
+    assert order == sorted(order) and 'WITH "daedalus_fonte_v" AS (' in sent[order[0]]
     assert any('CASE WHEN "vendas" < 1 THEN 1' in s for s in sent)
