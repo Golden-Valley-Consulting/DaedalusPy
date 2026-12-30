@@ -139,6 +139,47 @@ CLOUDS: Dict[str, CloudNeeds] = {
     ),
 }
 
+
+
+@dataclass(frozen=True)
+class AccessNeeds:
+    """A variável ``*_ACCESS`` da plataforma e o que cada modo pede, só em nomes."""
+
+    variable: str
+    app: Tuple[str, ...]
+    app_secret: str
+    user: Tuple[str, ...]
+    user_secret: Optional[str] = None
+
+
+_AZURE_APP = ("AZURE_APP_TENANT", "AZURE_APP_CLIENT_ID")
+_AWS_ACCESS = AccessNeeds("AWS_ACCESS", ("AWS_ACCESS_KEY_ID",), "AWS_SECRET_ACCESS_KEY", ("AWS_PROFILE",))
+_SNOWFLAKE_ACCESS = AccessNeeds(
+    "SNOWFLAKE_ACCESS", ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_OAUTH_CLIENT_ID", "SNOWFLAKE_OAUTH_TOKEN_URL", "SNOWFLAKE_OAUTH_SCOPE"),
+    "SNOWFLAKE_OAUTH_CLIENT_SECRET", ("SNOWFLAKE_ACCOUNT",))
+# banco SQL e catálogo Iceberg REST não têm os dois modos: ficam de fora
+ACCESS: Dict[str, AccessNeeds] = {
+    "azure": AccessNeeds("AZURE_ACCESS", ("AZURE_STORAGE_ACCOUNT_URL", *_AZURE_APP), "AZURE_APP_CLIENT_SECRET",
+                         ("AZURE_STORAGE_ACCOUNT_URL", *_AZURE_APP)),
+    "onelake": AccessNeeds("AZURE_ACCESS", _AZURE_APP, "AZURE_APP_CLIENT_SECRET", _AZURE_APP),
+    "aws": _AWS_ACCESS,
+    "glue": _AWS_ACCESS,
+    "redshift": _AWS_ACCESS,
+    "google": AccessNeeds("GOOGLE_ACCESS", ("GOOGLE_CLOUD_PROJECT",), "GOOGLE_SERVICE_ACCOUNT_KEY",
+                          ("GOOGLE_CLOUD_PROJECT", "GOOGLE_APP_CLIENT_ID"), "GOOGLE_APP_CLIENT_SECRET"),
+    "bigquery": AccessNeeds("GOOGLE_ACCESS", (), "GOOGLE_SERVICE_ACCOUNT_KEY", ("GOOGLE_APP_CLIENT_ID",), "GOOGLE_APP_CLIENT_SECRET"),
+    "databricks": AccessNeeds("DATABRICKS_ACCESS", ("DATABRICKS_HOST", "DATABRICKS_CLIENT_ID"), "DATABRICKS_CLIENT_SECRET",
+                              ("DATABRICKS_HOST",)),
+    "unity": AccessNeeds("DATABRICKS_ACCESS", ("DATABRICKS_HOST", "DATABRICKS_HTTP_PATH", "DATABRICKS_CLIENT_ID"),
+                         "DATABRICKS_CLIENT_SECRET", ("DATABRICKS_HOST", "DATABRICKS_HTTP_PATH")),
+    "snowflake": _SNOWFLAKE_ACCESS,
+    "snowflake_db": _SNOWFLAKE_ACCESS,
+    "tsql": AccessNeeds("MSSQL_ACCESS", ("MSSQL_HOST", "MSSQL_USER"), "MSSQL_PASSWORD", ("MSSQL_HOST", *_AZURE_APP)),
+    "synapse_sql": AccessNeeds("SYNAPSE_ACCESS", ("SYNAPSE_HOST", "SYNAPSE_USER"), "SYNAPSE_PASSWORD", ("SYNAPSE_HOST", *_AZURE_APP)),
+    "fabric_warehouse": AccessNeeds("FABRIC_WAREHOUSE_ACCESS", ("FABRIC_WAREHOUSE_HOST", "FABRIC_WAREHOUSE_USER"),
+                                    "FABRIC_WAREHOUSE_PASSWORD", ("FABRIC_WAREHOUSE_HOST", *_AZURE_APP)),
+}
+
 # tabela Delta: o lake e a credencial são os da nuvem; só o pacote muda
 DELTA = CloudNeeds("Delta", "delta", ("deltalake",), (), None, "")
 
@@ -202,10 +243,30 @@ def _package_checks(cloud: str, needs: CloudNeeds, lib_names: Sequence[str]) -> 
     return checks
 
 
+def _access_check(name: str, needs: AccessNeeds) -> Optional[Check]:
+    """O modo que ``*_ACCESS`` escolhe e o que falta para ele; ``None`` sem a variável."""
+    mode = os.environ.get(needs.variable, "").strip().lower()
+    if not mode:
+        return None
+    if mode not in ("app", "user"):
+        return Check(name, FAIL, f"{needs.variable} com valor desconhecido", f"use {needs.variable}=app ou {needs.variable}=user")
+    variables, secret = (needs.app, needs.app_secret) if mode == "app" else (needs.user, needs.user_secret)
+    missing = [variable for variable in variables if not _defined(variable)]
+    if secret and not _defined(SECRETS_PROVIDER_ENV) and not (_is_dev() and _defined(secret)):
+        missing.append(f"{secret} (no cofre de {SECRETS_PROVIDER_ENV})")
+    who = "app registration ou equivalente" if mode == "app" else "OAuth da pessoa, pelo navegador"
+    if missing:
+        return Check(name, FAIL, f"{needs.variable}={mode} ({who}) incompleto", f"defina {', '.join(missing)}")
+    return Check(name, OK, f"{needs.variable}={mode}: {who}" + (f", com {secret} do cofre" if secret else ""))
+
+
 def _identity_check(cloud: str, needs: CloudNeeds) -> Check:
     name = f"{cloud}: credencial"
     if _defined("LAKE_LOCAL_ROOT"):
         return Check(name, OK, "LAKE_LOCAL_ROOT definida: lake local (dev/CI), sem nuvem")
+    declared = _access_check(name, ACCESS[cloud]) if cloud in ACCESS else None
+    if declared is not None:
+        return declared
     for group in needs.identity:
         if all(_defined(v) for v in group):
             return Check(name, OK, f"identidade sem segredo ({' + '.join(group)} definida)")

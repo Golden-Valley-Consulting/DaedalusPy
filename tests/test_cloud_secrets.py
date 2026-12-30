@@ -368,7 +368,8 @@ def test_every_provider_has_a_default_factory():
     assert set(CONFIG_BY_PROVIDER) == set(PROVIDERS)
     req = AzureConfig.requirements()
     assert req["extra"] == "azure" and "AZURE_STORAGE_CONNECTION_STRING" in req["secrets"]
-    assert SnowflakeConfig.requirements()["secrets"].keys() == {"SNOWFLAKE_PRIVATE_KEY", "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"}
+    assert SnowflakeConfig.requirements()["secrets"].keys() == {
+        "SNOWFLAKE_PRIVATE_KEY", "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE", "SNOWFLAKE_OAUTH_CLIENT_SECRET"}
 
 
 def test_local_lake_comes_from_the_environment_it_receives(tmp_path):
