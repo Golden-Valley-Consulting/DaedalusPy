@@ -637,3 +637,27 @@ def test_step_with_the_same_class_in_two_tiers_and_quotes(temp_workspace, cli_ru
     assert "from duo.data.raw.pedido import Pedido as PedidoRaw" in written
     reserved = cli_runner(["create-pipeline", "duo", "Pedido", "--tier", "clear", "--sources", "target=Pedido:raw", "--output", "x"])
     assert reserved["returncode"] == 2
+
+
+def test_source_name_the_generated_code_uses_is_refused():
+    """A fonte vira atributo do config e do step: um nome já usado deixava o pipeline ou o teste dele quebrado."""
+    from daedaluspy._validation import DaedalusError
+    from daedaluspy.generators.pipeline import RESERVED_SOURCE_NAMES, parse_sources
+    from daedaluspy.pipeline_template.base import PipelineConfig, ProcessStep
+
+    config = PipelineConfig.__dataclass_fields__ if hasattr(PipelineConfig, "__dataclass_fields__") else {}
+    used = {name for owner in (ProcessStep, PipelineConfig) for name in dir(owner) if not name.startswith("_")} | set(config)
+    assert used - RESERVED_SOURCE_NAMES == set()
+    for name in ("data", "self", "description", "validate"):
+        with pytest.raises(DaedalusError) as refused:
+            parse_sources([f"{name}=PedidoVenda:raw"], "clear")
+        assert refused.value.exit_code == 2
+
+
+def test_create_step_with_a_repeated_source_and_a_taken_name(shop, cli_runner):
+    _ok(cli_runner(["create-step", "loja_vendas_clear", "Confere", "--reads", "pedidos", "pedidos,,pedidos"]))
+    code = (shop / "jobs" / "loja_vendas_clear" / "steps.py").read_text(encoding="utf-8")
+    compile(code, "steps.py", "exec")
+    assert "def __init__(self, pedidos: Source) -> None:" in code
+    for name in ("Vendas", "PipelineData"):
+        assert cli_runner(["create-step", "loja_vendas_clear", name])["returncode"] == 2

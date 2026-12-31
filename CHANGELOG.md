@@ -61,7 +61,7 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - **Projeto dentro de uma pasta `tests` ou `governance`**: o nome da pasta de cima não desliga mais a varredura de privacidade.
 - **Lib em submódulo git**, ou ignorada pelo git, também passa pela varredura de privacidade do `check`.
 - **`create-step`**: o teste gerado importa a fonte com o apelido do config, e a descrição que quebraria o `steps.py` é recusada.
-  O `create-pipeline` recusa fonte com nome de atributo do config, como `target`.
+  Fonte repetida no `--reads` entra uma vez só. O `create-pipeline` recusa fonte com nome que o código gerado já usa, como `target` ou `data`.
 - **README do pipeline com Fabric Warehouse**: mostra `FabricWarehouseConfig.from_env(..., database=...)`. O nome antigo, `warehouse=`,
   parava com `TypeError`.
 - **Segredos no Synapse com Spark 3.5**: a leitura do Key Vault com linked service falhava, porque o `notebookutils` novo não o
