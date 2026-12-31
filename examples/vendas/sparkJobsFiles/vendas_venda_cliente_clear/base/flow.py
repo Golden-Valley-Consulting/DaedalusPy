@@ -1,4 +1,4 @@
-# daedaluspy-template: base/flow.py v2.4.0 sha256:d38826dee171c3be
+# daedaluspy-template: base/flow.py v2.4.0 sha256:0304f6d506448dd5
 """
 ``FlowBuilder``: lê as fontes, roda os steps na ordem e grava o alvo; ``RunResult`` e ``RunSummary`` contam o
 que houve.
@@ -509,8 +509,15 @@ class FlowBuilder:
     def _record_source_names(self) -> None:
         """Guarda no controle os nomes novos da leitura inteira, depois que o alvo foi gravado."""
         if self._names is not None and self._names.new and self._saved_path:
-            self._names.ledger.record_many(
-                [FileRecord(**{**record.to_dict(), "output_path": self._saved_path}) for record in self._names.new]
+            ledger = self._names.ledger
+            each_file = self.each_file_source() is not None  # a saída é de cada arquivo, e não da leitura inteira
+            path = None if each_file else self._saved_path
+            ledger.record_many(
+                [
+                    FileRecord(**{**record.to_dict(), "output_path": path})
+                    for record in self._names.new
+                    if ledger.get(record.source_key) is None  # o que o arquivo a arquivo acabou de registrar fica
+                ]
             )
             self._names.new = []
 

@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/warehouses.py v2.4.0 sha256:5acf4d3e0de84888
+# daedaluspy-template: data/base/warehouses.py v2.4.0 sha256:7d204a15564e80fd
 """
 Tabelas registradas no catálogo de cada plataforma: Databricks (Unity Catalog), Snowflake, BigQuery, Redshift,
 Glue (Iceberg), Synapse e Fabric. O dev declara o provedor na entidade; o resto é igual às outras tabelas.
@@ -785,11 +785,17 @@ class SynapseHandler(WarehouseHandler):
     PARAMETERS: ClassVar[int] = 2000  # o servidor aceita 2.100 por comando
 
     def _same_key(self, t: TableRef, arrived: str, saved: str, key: str) -> str:
-        """No T-SQL, ``=`` não vê maiúscula nem espaço no fim: ``001A`` e ``001a`` seriam a mesma chave. Os bytes veem."""
+        """
+        No T-SQL, ``=`` não vê a maiúscula: ``001A`` e ``001a`` seriam a mesma chave. A coluna que já existia pode ser
+        ``VARCHAR`` ou ``CHAR``, e a que chegou é ``NVARCHAR``: comparar os bytes nunca acharia a linha.
+        """
         same = f"{arrived} = {saved}"
         if _type_kind(t.schema.field(key).type) != "texto":
             return same
-        return f"{same} AND CAST({arrived} AS VARBINARY(8000)) = CAST({saved} AS VARBINARY(8000))"
+        return f"{same} AND {self._exact(arrived)} = {self._exact(saved)}"
+
+    def _exact(self, text: str) -> str:
+        return f"CAST({text} AS NVARCHAR(4000)) COLLATE Latin1_General_100_BIN2"
 
     def _text(self, value: str) -> str:
         return "N" + super()._text(value)
@@ -951,6 +957,9 @@ class FabricWarehouseHandler(SynapseHandler):
 
     def _copy_credential(self, area: LoadArea) -> str:
         return super()._copy_credential(area) if area.identity else ""
+
+    def _exact(self, text: str) -> str:
+        return f"{text} COLLATE Latin1_General_100_BIN2_UTF8"  # o Fabric só tem VARCHAR, em UTF-8
 
     def _value(self, value: Any) -> Any:
         if isinstance(value, datetime) and value.tzinfo is not None:

@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -357,6 +358,12 @@ class TestPolicyRegistry:
         registry = default_registry()
         with pytest.raises(ValueError, match="duas vezes"):
             registry.register(type(registry.get("DPY001"))())
+
+    def test_company_policy_with_a_taken_code_says_where_it_is(self):
+        manifest = SimpleNamespace(libs=[SimpleNamespace(name="corp_data", policies=[SimpleNamespace(code="DPY001")])])
+        with pytest.raises(DaedalusError, match="DPY001 da lib corp_data") as failed:
+            default_registry().with_lib_policies(manifest)
+        assert failed.value.code == "POLICY_DUPLICATE" and "corp_data/governance/policies.py" in str(failed.value.where)
 
     def test_broken_policy_becomes_error_finding(self):
         class Quebrada(Policy):
