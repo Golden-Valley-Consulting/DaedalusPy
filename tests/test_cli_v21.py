@@ -218,7 +218,7 @@ class TestRunBuildBackfill:
         assert data["result"]["not_run_dates"] == [] and data["result"]["retry_dates"] == ["2026-12-17"]
         error = next(e for e in data["errors"] if e["code"] == "BACKFILL_FAILED")
         assert error["not_done"] == ("1 de 2 data(s) rodaram e gravaram. "
-                                     "Nas que falharam, o pipeline que falhou não gravou nada.")
+                                     "Nas que falharam, o detalhe de cada pipeline diz o que foi gravado.")
 
     def test_backfill_dry_run_and_reversed_range(self, shop_model, cli_runner, tmp_path):
         _seed_lake(shop_model)
