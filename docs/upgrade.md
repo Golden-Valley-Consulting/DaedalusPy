@@ -16,6 +16,17 @@ $ daedaluspy test --unit
 O `--dry-run` mostra o diff de cada arquivo sem gravar. Arquivo base editado à mão é recusado, e
 nada é gravado. Revise o diff e só então use `--force`, que descarta a sua edição.
 
+## Da 2.2 para a 2.3
+
+O seu código não muda. O `upgrade` troca a base da lib e a dos pipelines. Depois dele:
+
+1. Aumente a versão da lib, gere o wheel e instale-o no cluster. No Synapse com Spark 3.5, a leitura do Key Vault por linked service só
+   funciona com a base nova.
+2. Para ler o CSV que o Excel em português exporta, declare o separador e o encoding na entidade. Veja
+   [Leitura e escrita](entities_and_services.md#leitura-e-escrita).
+3. O `check` pode acusar menos coisas: endereço `abfss://`, resposta de API aberta em memória num serviço da lib e o contato que a
+   governança declara deixaram de ser erro.
+
 ## Da 2.1 para a 2.2
 
 O padrão passou do pandas para o Polars. O `upgrade` mantém o que é seu em pandas: escreve `engine=Engine.PANDAS` no

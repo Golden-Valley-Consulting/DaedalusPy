@@ -288,6 +288,21 @@ def test_priv09_real_looking_personal_data_in_versioned_files(governed, cli_runn
     assert "PRIV-09" not in _codes(findings)
 
 
+def test_priv09_declared_contact_in_the_contract_is_not_a_leak(governed, cli_runner):
+    """O contrato ODCS leva a caixa de grupo do domínio; outro e-mail no mesmo arquivo continua sendo erro."""
+    domains = next(governed.rglob("governance/domains.py"))
+    domains.write_text(domains.read_text(encoding="utf-8").replace("@example.com", "@empresa-real.com.br"), encoding="utf-8")
+    assert cli_runner(["governance", "contract"])["returncode"] == 0
+    contracts = sorted((governed / "contracts").rglob("*.odcs.yaml"))
+    assert any("mailto:" in path.read_text(encoding="utf-8") for path in contracts)
+    _, findings = _check(cli_runner)
+    assert "PRIV-09" not in _codes(findings)
+    with open(contracts[0], "a", encoding="utf-8") as handle:
+        handle.write("# fulana@empresa-real.com.br\n")
+    _, findings = _check(cli_runner)
+    assert [f["file"].endswith(contracts[0].name) for f in findings if f["code"] == "PRIV-09"] == [True]
+
+
 def test_priv09_lake_url_is_not_an_email(governed, cli_runner):
     job = governed / "job.json"
     job.write_text('{"file": "abfss://jobs@contalake.dfs.core.windows.net/job.py"}\n', encoding="utf-8")

@@ -2,28 +2,59 @@
 
 **English** | [Português](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/README.pt-BR.md)
 
-DaedalusPy is a code generation toolkit for data engineering. It scaffolds
-**corporate data libraries** (typed entities with data contracts, governance,
-integration services) and **modular pipelines** following the medallion layers
-(`raw`, `clear`, `model`), on Azure, Fabric, Databricks, AWS, Google Cloud or Snowflake.
-Tables are written as Parquet, Delta, Iceberg, SQL or T-SQL, or straight into the catalog of Databricks (Unity Catalog),
-Snowflake, BigQuery, Redshift, Glue, Synapse and Fabric.
+DaedalusPy is a data engineering framework that generates code. It speeds up the construction of
+**corporate data libraries** and **modular pipelines**, with a focus on standardization, governance, reuse and
+productivity, on a single cloud or several.
 
-The goal is to standardize how data is modeled and integrated across a company:
-the data library works as a shared business language, and pipelines consume it.
-Configuration, contracts and policies are written in Python, not YAML.
-
-Generated code never imports `daedaluspy` at runtime: the library you generate
-carries its own base (`data/base/`, `governance/`), and each pipeline carries its
-own `base/` folder (pipelines are always code separate from the library). Both are stamped
-with the template version so `daedaluspy upgrade` can update them later.
-
-Personal data is always masked when read through the library (HMAC-SHA256 by
-default, plus `PARTIAL` and `REDACT`). There is no option to read it in the clear,
-and reading an HMAC column fails when the key (`DATA_MASK_KEY`) is missing.
-The company declares the laws it follows: LGPD, GDPR, CCPA or any other.
+You describe the table, its owner and its rules. DaedalusPy creates the structure, checks the standard and leaves the data
+engineer with what matters: the business rule. The generated code is plain Python, it is yours, and it
+**does not need `daedaluspy` to run**.
 
 > Status: beta. See the [CHANGELOG](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/CHANGELOG.md).
+
+## Goals
+
+| Goal | How DaedalusPy meets it |
+| --- | --- |
+| **A single business language** | "Customer" and "order" are defined once, in the library, and every pipeline uses that definition |
+| **Standardize** modeling, transformation and integration | Libraries, entities, services and pipelines always start with the same structure |
+| **Reuse** instead of copying | Entities, rules, services and connections live in the library, which is distributed as a wheel |
+| **Stop bad data** before it is written | The entity contract is checked on every run. If a required rule fails, the target does not change |
+| **Govern through code** | Owner, glossary, purpose and retention sit next to the column, and `check` enforces them |
+| **Protect personal data** | It is always masked when read through the library. There is no option to read it in the clear |
+| **Avoid cloud lock-in** | The same pipeline runs on Azure, Fabric, Databricks, AWS, Google Cloud, Snowflake or your own computer |
+
+## The three building blocks
+
+### 1. Corporate data library
+
+The library centralizes the company's entities, owners, rules, services and connections. Treat it, together with the
+lake, as a strategic layer: every process that depends on data speaks the same language, wherever the data is stored.
+
+We recommend that a small team, close to the platform, maintains the library and publishes it to the other teams.
+
+### 2. Modular pipelines
+
+Each pipeline writes **one** table and is kept separate from the library. It reads sources, goes through **steps** (each one
+does a single thing) and writes the target, following the medallion layers:
+
+```
+origin  →  raw (as received)  →  clear (clean and masked)  →  model (ready for analysis)
+```
+
+### 3. Governance and monitor
+
+What is in the code becomes a catalog, lineage, a quality score, a committee report and privacy records.
+`daedaluspy monitor` shows it all on one page: what failed, who owns it and how to fix it.
+
+## Who it is for
+
+| Role | What they get |
+| --- | --- |
+| Data engineer | Starts from the business rule, not from the structure. Tests on their own computer, with no cloud |
+| Architect or platform team | A standard that CI can enforce on every team |
+| Governance and privacy | Owners, lineage and LGPD, GDPR or CCPA records taken from the code that runs |
+| Analytics and BI | Tables with a contract, a description and someone responsible |
 
 ## Installation
 
@@ -32,9 +63,7 @@ pip install daedaluspy pytest      # pytest runs daedaluspy test --unit
 daedaluspy --version
 ```
 
-Python 3.10 or newer.
-
-This guide covers version 2.1. If `daedaluspy --version` shows an older number, run
+Python 3.10 or newer. This guide covers version 2.3. If `daedaluspy --version` shows an older number, run
 `pip install -U daedaluspy`.
 
 ## Quick start
@@ -78,6 +107,105 @@ It refreshes on its own.
 
 The [tutorial](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/getting_started.md) (in Portuguese) goes through each step, including the business
 rule. A complete example, with 7 steps and masked personal data, lives in [`examples/vendas/`](https://github.com/Golden-Valley-Consulting/DaedalusPy/tree/main/examples/vendas).
+
+## What it delivers
+
+### 1. Data library
+
+- **What it does:** creates the library with configuration, connections, layers, governance, services, logger and tests.
+- **How it works:** generates the `corp_data/` folder, a Python package that you version in git.
+- **When to use it:** once per company, or per large area that has its own business language.
+
+```bash
+daedaluspy create-lib corp_data
+daedaluspy create-domain vendas --owner "Gerência comercial" --owner-contact dados-vendas@empresa.com.br --steward "Engenharia de dados" --steward-contact eng-dados@empresa.com.br
+```
+
+### 2. Entities
+
+- **What it does:** describes a table: columns, types, key, rules, owner and place in the lake.
+- **How it works:** generates one Python class per table and a test that locks its path. Data is checked against that class.
+- **When to use it:** whenever new data comes in. If the lake or database already exists, `discover` reads it and writes the draft.
+
+```bash
+daedaluspy create-data Cliente --tier raw --cloud azure --domain vendas --columns id_cliente:int,nome:str,email:str --primary-key id_cliente
+daedaluspy discover --cloud azure --container datalake --domain vendas --dry-run
+```
+
+### 3. Services
+
+- **What it does:** creates the integration with an API or a database.
+- **How it works:** generates the credential, the client and the model of the fields. The pipeline uses the service as a source.
+- **When to use it:** to bring in data from an external system, such as an ERP, a CRM or a public API.
+
+```bash
+daedaluspy create-service Erp --type api --models id_pedido:int cliente_id:int valor:decimal
+```
+
+### 4. Pipelines
+
+- **What it does:** creates the flow of one table, with sources, steps, target and tests.
+- **How it works:** you write the rule in `steps.py`. The rest reads, validates, writes and logs the run.
+- **When to use it:** one for each table you need to ingest, treat or deliver.
+
+```bash
+daedaluspy create-pipeline vendas VendaCliente --tier clear --sources pedidos=PedidoVenda
+daedaluspy create-step vendas_venda_cliente_clear RemoveCancelados
+```
+
+### 5. Library wheel
+
+- **What it does:** packages the library for the cluster, CI and the other teams.
+- **How it works:** builds an ordinary `.whl`, installed with `pip`, that does not bring `daedaluspy` along.
+- **When to use it:** on every version of the library. While developing it, install in editable mode.
+
+```bash
+daedaluspy build-wheel corp_data
+daedaluspy install-library corp_data --editable --test-import
+```
+
+### 6. Governance, privacy and monitor
+
+- **What it does:** shows the state of the data and generates the documents that the business and the law ask for.
+- **How it works:** combines what is in the code with what the runs measured. Nothing is filled in by hand twice.
+- **When to use it:** in CI (`check`), in the IT routine (`monitor`), in the committee (`governance report`) and when a data subject asks (`privacy`).
+
+```bash
+daedaluspy check
+daedaluspy monitor
+daedaluspy governance report
+daedaluspy privacy ropa
+```
+
+The options of each command and step-by-step use cases are in the [overview](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/overview.md) (in Portuguese).
+
+## Workflow
+
+| Who | Steps |
+| --- | --- |
+| **Maintains the library** | Creates domains, entities and services → `check` and `test --unit` → bumps the version → `build-wheel` → publishes the wheel |
+| **Writes pipelines** | Installs the wheel → `create-pipeline` → writes the steps → `seed`, `run` and `show` on their own computer → opens the PR |
+| **Operates** | Installs the wheel on the cluster → schedules one task per pipeline → follows it on `monitor` |
+| **Governs** | Reads `monitor` → follows up with the owner → takes `governance report` to the committee |
+
+The library, the pipelines and governance can live in different repositories. Scheduling is done by the tool the company already uses.
+
+## Best practices
+
+- Generate the structure with the CLI and write the business rule in your own files. Do not edit the stamped base.
+- Keep one central library, versioned and with an owner.
+- A pipeline writes one table, and a step does one thing.
+- Every entity has a domain, a description and a key.
+- Run `daedaluspy check` and `daedaluspy test --unit` on every PR.
+
+The full list is in [best practices](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/best_practices.md) (in Portuguese).
+
+## What it does not do
+
+- **It does not schedule.** Use your platform's scheduler: Databricks, Synapse, Fabric, Airflow or another.
+- **It does not create infrastructure** or grant cloud permissions.
+- **It does not replace legal review.** It records the legal bases the company declared.
+- **Not every platform was tested on a real account.** What was, and what was not, is in [Tables](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/tables.md#limites) (in Portuguese).
 
 ## Commands
 
@@ -134,12 +262,14 @@ Stamped files are updated by `daedaluspy upgrade`. Everything else is yours and 
 
 The guides are in Portuguese. Start at the [documentation index](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/README.md):
 
+- [Overview](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/overview.md): goals, roles and use cases
 - [Tutorial](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/getting_started.md), [concepts](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/concepts.md) and [troubleshooting](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/troubleshooting.md)
 - [Entities and services](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/entities_and_services.md), [pipelines](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/pipeline_system.md) and [tests](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/tests.md)
 - [Tables and catalogs](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/tables.md)
 - [Personal data](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/personal_data.md), [privacy laws](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/privacy_laws.md) and [governance](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/governance.md)
 - [Clouds](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/clouds.md), [wheels](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/wheel_distribution.md) and [upgrading](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/upgrade.md)
 - [CLI reference](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/cli.md)
+- [Guide for AI agents](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/ai_agents.md): rules, workflow and the text for your project's `AGENTS.md`
 
 ## Contributing
 

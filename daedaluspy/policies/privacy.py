@@ -22,10 +22,10 @@ caminho: o portão nunca fica cego em silêncio.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 from daedaluspy.governance import scan
-from daedaluspy.governance.project import entities, entity_laws, organization, relative
+from daedaluspy.governance.project import entities, entity_laws, lib_module, organization, relative
 from daedaluspy.policies.base import ERROR, WARN, Finding, Policy
 from daedaluspy.policies.gov import EntityPolicy
 
@@ -352,6 +352,19 @@ def _declared_identifiers(manifest: Any) -> List[scan.Identifier]:
     return list(found.values())
 
 
+def _declared_contacts(manifest: Any) -> Set[str]:
+    """As caixas de grupo que as libs declaram: dono e steward de cada domínio, encarregado e canal do titular."""
+    found: Set[str] = set()
+    for lib in manifest.libs:
+        module = lib_module(manifest, lib.name, "governance.domains")
+        declared = vars(getattr(module, "Domains", None) or object).values()
+        roles: List[Any] = [getattr(domain, name, None) for domain in declared for name in ("owner", "steward")]
+        company = organization(manifest, lib.name)
+        roles += [getattr(company, name, None) for name in ("dpo", "contact")]
+        found.update(role.contact.lower() for role in roles if isinstance(getattr(role, "contact", None), str))
+    return found
+
+
 class PersonalDataVersioned(Policy):
     code = "PRIV-09"
     severity = ERROR
@@ -359,7 +372,8 @@ class PersonalDataVersioned(Policy):
 
     def run(self, manifest: Any) -> List[Finding]:
         findings = []
-        for hit in scan.personal_data(manifest.root, [lib.path for lib in manifest.libs], _declared_identifiers(manifest)):
+        libs = [lib.path for lib in manifest.libs]
+        for hit in scan.personal_data(manifest.root, libs, _declared_identifiers(manifest), _declared_contacts(manifest)):
             if hit.kind == scan.SKIPPED:
                 findings.append(_skipped(self, hit, "CPF, e-mail, telefone e identificadores declarados não foram procurados aqui"))
                 continue
