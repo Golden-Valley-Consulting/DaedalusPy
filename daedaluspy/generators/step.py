@@ -157,7 +157,10 @@ class StepGenerator:
         self.spec = read_config(self.pipeline_dir / "config.py")
         self.reads = self._reads(reads)
         self.description = description or f"{self.step}: faça uma coisa só e devolva o alvo atualizado."
-        if any(ch in self.description for ch in ('"""', "\\", "\n")) or self.description.endswith('"'):
+        if self.step in (*self.spec.imports, "Engine", "PipelineData", "ProcessStep", "Source"):
+            raise usage(f"o nome {self.step} já é importado no pipeline; dê outro nome ao step.", self.step,
+                        f"daedaluspy create-step {self.pipeline_dir.name} Calcula{self.step}", "NAME_RESERVED")
+        if any(ch in self.description for ch in ('"""', "\\")) or not self.description.isprintable() or self.description.endswith('"'):
             raise usage("--description: use uma linha, sem aspas triplas, sem barra invertida e sem aspas no fim.", "--description",
                         '--description "Remove pedidos cancelados"', "TEXT_INVALID")
         self.add_to_flow = add_to_flow
@@ -175,7 +178,7 @@ class StepGenerator:
                     "use uma fonte do config (self.<fonte> = Source(...) no config.py) ou declare a fonte antes",
                     "SOURCE_UNKNOWN",
                 )
-        return names
+        return list(dict.fromkeys(names))
 
     @property
     def _pandas(self) -> bool:

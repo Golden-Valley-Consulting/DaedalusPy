@@ -32,7 +32,9 @@ O seu código não muda. O `upgrade` troca a base da lib e a dos pipelines. Depo
 3. O `check` pode acusar menos coisas: endereço `abfss://`, resposta de API aberta em memória num serviço da lib e o contato que a
    governança declara deixaram de ser erro.
 4. O `check` pode acusar o que antes passava sem aviso: `governance/policies.py` que não carrega, e dado pessoal em projeto que fica dentro
-   de uma pasta `tests` ou `governance`.
+   de uma pasta `tests` ou `governance`, ou numa lib que é submódulo git.
+5. Se um teste criado pelo `create-step` antigo falha no import da fonte (`import PedidoVendaRaw`), troque por
+   `import PedidoVenda as PedidoVendaRaw`. O `upgrade` não mexe nos seus testes.
 
 ## Da 2.1 para a 2.2
 
