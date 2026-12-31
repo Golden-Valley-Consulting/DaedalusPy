@@ -12,6 +12,7 @@ from datetime import date
 from decimal import Decimal
 
 import polars as pl
+import pytest
 
 from tests.frame_helpers import dump, put
 from tests.lib_fixtures import MASK
@@ -390,3 +391,85 @@ def test_spark_type_error_says_count_and_found_type_never_the_value(lib, lake, t
     message = str(caught.value)
     assert message.startswith("NotaFiscalCsv.valor: 1 de 3 linhas não converte para float (tipo encontrado: string;")
     assert "o valor não é mostrado" in message and "Ficticia" not in message
+
+
+@pytest.mark.parametrize("each_file", [False, True])
+def test_spark_lazy_error_never_shows_the_value(lib, lake, tmp_path, each_file):  # noqa: F811
+    """O Spark só faz a conta depois do execute() do step: o erro dela também sai sem o valor do dado."""
+    from pyspark.sql import functions as F  # noqa: N812
+
+    from daedaluspy.lib_template.data.base import DataLayerOptions, HandlerFactory, LocalContainer, SaveByDate
+    from daedaluspy.pipeline_template.base import FlowBuilder, PipelineFailed, ProcessStep, Source, Target
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    class Nota(NotaFiscalCsv):
+        """Nota em Parquet."""
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.file_handler = HandlerFactory.get_file_handler("parquet")
+
+    class NotaClear(Nota):
+        """Nota no clear."""
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.data_layer, self.path_prefix, self.filename = DataLayerOptions.CLEAR, "fiscal/nota_clear", "nota_clear"
+            self.save_by = self.save_by if each_file else SaveByDate(date_reference)
+
+    class Converte(ProcessStep):
+        """Converte a chave para número."""
+
+        def __init__(self, notas):
+            super().__init__(reads=[notas])
+            self.notas = notas
+
+        def execute(self, data):
+            return data.read(self.notas).where(F.expr("cast(chave as int) > 0"))
+
+    client = LocalContainer(tmp_path / "erro", "datalake")
+    Nota(DAY).write_data_by_file(pl.DataFrame({"chave": [_PERSON, "1"], "valor": [1.5, 2.0]}), "n1.parquet", client, MASK)
+    lib.spark.conf.set("spark.sql.ansi.enabled", "true")
+    try:
+        source = Source.each_file(Nota, client=client) if each_file else Source(Nota, client=client)
+        config = _config("fiscal_nota_spark_clear", "spark", lib.spark, source, Target(NotaClear, client=client))
+        with pytest.raises(PipelineFailed) as failed:
+            options = {"stop_on_file_error": False, "reprocess_changed_files": True} if each_file else {}
+            FlowBuilder(config, steps=[Converte(config.notas)], run_results_dir=tmp_path / "rr", **options).run(date(2026, 12, 18))
+    finally:
+        lib.spark.conf.unset("spark.sql.ansi.enabled")
+    saved = (tmp_path / "rr" / "run_results.json").read_text(encoding="utf-8")
+    assert "NumberFormatException" in saved and "Ficticia" not in saved + str(failed.value)
+
+
+def test_spark_sql_step_error_never_shows_the_python_value(lib, lake, tmp_path):  # noqa: F811
+    """O erro do Spark repete o SQL já com o valor do Python."""
+    from daedaluspy.lib_template.data.base import DataLayerOptions, HandlerFactory, LocalContainer, SaveByDate
+    from daedaluspy.pipeline_template.base import FlowBuilder, PipelineFailed, Source, SqlStep, Target
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    class Nota(NotaFiscalCsv):
+        """Nota no clear."""
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.data_layer, self.path_prefix, self.filename = DataLayerOptions.CLEAR, "fiscal/nota_clear", "nota_clear"
+            self.file_handler, self.save_by = HandlerFactory.get_file_handler("parquet"), SaveByDate(date_reference)
+
+    class Filtra(SqlStep):
+        """Filtra pelo valor."""
+
+        sql = "SELECT chave, valor FROM {notas} WHERE valor > {nome}"
+
+    client = LocalContainer(tmp_path / "erro", "datalake")
+    Nota(DAY).write_data_by_date(pl.DataFrame({"chave": ["a"], "valor": [1.5]}), client, MASK)
+    lib.spark.conf.set("spark.sql.ansi.enabled", "true")
+    try:
+        config = _config("fiscal_nota_spark_clear", "spark", lib.spark, Source(Nota, client=client), Target(Nota, client=client))
+        with pytest.raises(PipelineFailed) as failed:
+            FlowBuilder(config, steps=[Filtra(notas=config.notas, nome=_PERSON)], run_results_dir=tmp_path / "rr").run(
+                date(2026, 12, 18))
+    finally:
+        lib.spark.conf.unset("spark.sql.ansi.enabled")
+    saved = (tmp_path / "rr" / "run_results.json").read_text(encoding="utf-8")
+    assert "Exception" in saved and "Ficticia" not in saved + str(failed.value)

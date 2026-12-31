@@ -1,4 +1,4 @@
-# daedaluspy-template: base/cli.py v2.4.0 sha256:57b55e3ded6bc959
+# daedaluspy-template: base/cli.py v2.4.0 sha256:5672d47909bcdfdb
 """A linha de comando do main: argparse em português e saída que não quebra fora de UTF-8."""
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from corp_data.tools.logger.redact import (
     scrub_text,
 )
 
-from .config import guarded_text
+from .config import _closed_error, guarded_text, own_error
 from .errors import DataCheckFailed, FilesFailed, MissingDateReference, OwnershipMissing, StepFailed, UnknownFile
 
 if TYPE_CHECKING:
@@ -100,6 +100,7 @@ def _describe_failure(
     exc: BaseException,
     source_paths: Optional[Mapping[str, str]] = None,
     identifiers: Sequence[Identifier] = (),
+    raw_file: Optional[str] = None,
 ) -> str:
     if isinstance(exc, FilesFailed):
         return f"FALHOU: {exc}"
@@ -110,6 +111,8 @@ def _describe_failure(
         return scrub_text(f"FALHOU na validação do contrato: {exc}", identifiers)
     if isinstance(exc, OwnershipMissing):  # sem scrub: o texto só tem o que vem do código (ver OwnershipMissing)
         return f"FALHOU na governança: {exc}"
+    if raw_file is not None and not own_error(exc):  # a conta do Spark pode falhar só aqui, com o valor
+        return f"FALHOU: {_closed_error(exc, raw_file, None, identifiers)}"
     return f"FALHOU: {guarded_text(exc, source_paths, identifiers)}"
 
 

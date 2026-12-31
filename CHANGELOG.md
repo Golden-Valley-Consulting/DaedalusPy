@@ -48,16 +48,29 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   sentido, em português e em inglês.
 
 ### Corrigido
-- **Managed identity no SQL Server, no Synapse e no Fabric**: sem usuário, a conexão era recusada pelo driver ODBC. Agora conecta.
+- **Managed identity no SQL Server, no Synapse e no Fabric**: sem usuário, a conexão era recusada pelo driver ODBC. A
+  correção foi conferida no texto enviado ao driver, não em conta real.
 - **Inteiro acima de 2^53** não é mais arredondado na conversão para o tipo do contrato.
 - **Raw pelo Spark** mantém a coluna que a origem mandou e o contrato não declara, como já fazia nos outros motores.
 - **Arquivo a arquivo**: a saída antiga que não pôde ser apagada fica anotada e é apagada no run seguinte, em vez de deixar o dado em dobro.
   O arquivo que falhou e foi corrigido na origem volta a ser processado, mesmo com `reprocess_changed_files=False`.
+  Isso vale também para o arquivo renomeado, para a chave de máscara trocada e para o arquivo que saiu da origem. `Window.latest()` na fonte
+  arquivo a arquivo lê a última data com arquivo; antes, lia só o dia do run.
 - **`optional` com `Window.latest()`**: a fonte ainda sem partição entra vazia, em vez de parar o run.
-- **`backfill --exclude`** vale também na execução, e não só no plano.
+- **`--exclude`** tira mesmo o pipeline. Se a entidade que ele grava continuava na seleção, `run`, `build` e `backfill` o executavam. O
+  comando que o `backfill` sugere para reprocessar as datas que falharam também leva o `--exclude`.
+- **Erro do Spark com valor do dado**: o Spark só faz a conta depois do step, e a mensagem do erro ia inteira para o `run_results.json` e para o
+  controle. Agora sai só o tipo do erro.
+- **APPEND e MERGE** não mudam mais o que já estava gravado: inteiro grande, `Decimal`, texto de CSV e campo aninhado voltam iguais.
+- **Excel**: número com mais de 15 dígitos e texto que começa com `=` são gravados e lidos sem mudança.
+- **Valor padrão de coluna** (`default`) entra no tipo do contrato, sem truncar.
+- **MERGE em banco que não diferencia maiúscula** (SQL Server, Synapse, Fabric e MySQL): `001A` não apaga mais `001a`. No MySQL, o MERGE inteiro
+  fica numa transação só.
+- **Retenção com linha sem data de partição**, gravada por fora da lib: a linha é avisada, e a retenção não alcança mais o resto da tabela.
 - **`governance quality`**: uma entidade só com `freshness` medida não é mais aprovada.
 - **Política da empresa que não carrega** agora é erro no `check`. Antes, as regras dela ficavam de fora sem aviso.
 - **Projeto dentro de uma pasta `tests` ou `governance`**: o nome da pasta de cima não desliga mais a varredura de privacidade.
+- **Lib em submódulo git**, ou ignorada pelo git, também passa pela varredura de privacidade do `check`.
 - **`create-step`**: o teste gerado importa a fonte com o apelido do config, e a descrição que quebraria o `steps.py` é recusada.
   O `create-pipeline` recusa fonte com nome de atributo do config, como `target`.
 - **README do pipeline com Fabric Warehouse**: mostra `FabricWarehouseConfig.from_env(..., database=...)`. O nome antigo, `warehouse=`,

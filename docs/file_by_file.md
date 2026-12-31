@@ -72,6 +72,9 @@ de uma gravação, a próxima execução apaga a saída incompleta e processa o 
 Se a saída antiga não puder ser apagada (arquivo aberto, falta de permissão), o run falha e avisa que o alvo está com linhas repetidas.
 O controle guarda o caminho dela, e a próxima execução tenta de novo.
 
+Com `WriteMode.MERGE`, a partição tem as linhas de todos os arquivos. A linha que saiu de um arquivo corrigido na origem continua no
+alvo: o MERGE só troca as chaves que chegaram.
+
 ## Mensagens de erro
 
 O step lê o arquivo de origem aberto, e o texto de uma exceção pode trazer um valor dele. Por isso

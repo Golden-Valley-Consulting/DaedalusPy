@@ -652,7 +652,9 @@ class FlowBuilder:
                 "failed",
                 started_at,
                 clock,
-                _describe_failure(exc, self._source_paths(), self.identifiers),
+                _describe_failure(
+                    exc, self._source_paths(), self.identifiers, self.data.raw_file if self.data is not None else None
+                ),
                 self._files,
                 exit_code=code,
             )

@@ -201,7 +201,7 @@ class BackfillCommand(Command):
             lines.append(f"reprocessar só elas: {retry}")
             parts_done = [f"{ok} de {len(days)} data(s) rodaram e gravaram."]
             if failed_dates:
-                parts_done.append("Nas que falharam, o pipeline que falhou não gravou nada.")
+                parts_done.append("Nas que falharam, veja acima o que cada pipeline gravou.")
             if not_run:
                 parts_done.append(f"As não executadas ({', '.join(not_run)}) não rodaram nem gravaram nada.")
             errors.append(ErrorInfo(

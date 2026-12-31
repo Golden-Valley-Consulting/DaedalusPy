@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 from abc import ABC, abstractmethod
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any, ClassVar, Dict, List, Optional, Sequence
 
@@ -37,6 +37,10 @@ class FileExtensionHandler(ABC):
 
     @abstractmethod
     def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None: ...
+
+    def read_exact(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> Any:
+        """Para regravar o arquivo no APPEND e no MERGE: a coluna que o contrato não declara vem como está, sem adivinhar o tipo."""
+        return self.read_data(buffer, dtypes)
 
 
 # o que é nulo num CSV: vazio e as marcas que o pandas também lê como nulo
@@ -67,14 +71,28 @@ class CSVHandler(FileExtensionHandler):
         return "csv"
 
     def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
+        return self._read(buffer, dtypes, exact=False)
+
+    def read_exact(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
+        return self._read(buffer, dtypes, exact=True)
+
+    def _read(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]], exact: bool) -> pl.DataFrame:
         try:
             if self.encoding != "utf-8":
                 buffer = BytesIO(buffer.getvalue().decode(self.encoding).encode("utf-8"))
             header = pl.read_csv(buffer, separator=self.separator, n_rows=0, infer_schema=False).columns
             buffer.seek(0)
+            if exact:
+                found = pl.read_csv(buffer, separator=self.separator, infer_schema=False)
+                declared = [name for name in header if (dtypes or {}).get(name) is not None]
+                return found.with_columns([pl.col(name).replace(dict.fromkeys(CSV_NULLS)) for name in declared])
             texts = {name: pl.String for name in header if (dtypes or {}).get(name) is not None}
-            return pl.read_csv(buffer, separator=self.separator, schema_overrides=texts, null_values=CSV_NULLS,
-                               infer_schema_length=None)
+            try:
+                return pl.read_csv(buffer, separator=self.separator, schema_overrides=texts, null_values=CSV_NULLS,
+                                   infer_schema_length=None)
+            except pl.exceptions.ComputeError:  # número com mais dígitos do que cabe (chave de 44 dígitos): fica como texto
+                buffer.seek(0)
+                return pl.read_csv(buffer, separator=self.separator, null_values=CSV_NULLS, infer_schema=False)
         except (pl.exceptions.PolarsError, UnicodeDecodeError) as exc:  # a mensagem pode repetir a linha do arquivo
             verbose_log.debug("%s ao ler CSV: %s", type(exc).__name__, verbose_text(str(exc)))
             raise ValueError(
@@ -299,6 +317,11 @@ class ParquetParts:
         self._provider.save_data_buffer(BytesIO(content), self.manifest, self._client)
 
 
+def _digits(value: Any) -> int:
+    """Quantos algarismos o número tem, sem os zeros à esquerda."""
+    return len(re.sub(r"\D", "", format(value, "f") if hasattr(value, "quantize") else str(value)).lstrip("0"))
+
+
 class ExcelHandler(FileExtensionHandler):
     """Excel (xlsx), com openpyxl."""
 
@@ -311,8 +334,28 @@ class ExcelHandler(FileExtensionHandler):
     def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
         import pandas as pd  # o openpyxl já vem nele; planilha é pequena
 
-        text_columns = {name: str for name, dtype in (dtypes or {}).items() if dtype is str}
-        return to_polars(pd.read_excel(buffer, dtype=text_columns or None))
+        # com célula vazia o pandas levaria o inteiro para real e não leria o bool: vêm como estão, e o contrato converte
+        kinds = {name: str if dtype is str else object for name, dtype in (dtypes or {}).items() if dtype not in (None, date, datetime)}
+        return to_polars(pd.read_excel(buffer, dtype=kinds or None))
+
+    def read_exact(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
+        import pandas as pd
+
+        header = [str(name) for name in pd.read_excel(buffer, nrows=0).columns]
+        buffer.seek(0)
+        return to_polars(pd.read_excel(buffer, dtype={n: str if (dtypes or {}).get(n) is str else object for n in header}))
 
     def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None:
-        to_pandas(data).to_excel(buffer, index=False)
+        import pandas as pd
+
+        frame = to_polars(data)
+        # o Excel guarda número com 15 dígitos: o valor que tem mais vai como texto, para não ser arredondado
+        exact = [n for n, kind in frame.schema.items() if kind.is_integer() or kind.is_decimal()]
+        frame = to_pandas(frame).astype({n: object for n in exact})
+        for name in exact:
+            frame[name] = [str(v) if not is_null(v) and _digits(v) > 15 else v for v in frame[name]]
+        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+            frame.to_excel(writer, index=False)
+            for sheet in writer.sheets.values():
+                for cell in (cell for row in sheet.iter_rows() for cell in row if cell.data_type == "f"):
+                    cell.data_type = "s"  # texto que começa com = é texto, e não fórmula

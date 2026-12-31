@@ -37,6 +37,8 @@ from daedaluspy.lib_template.data.base import (
     OutputNameRequired,
     SaveByDate,
     SaveByFile,
+    StorageError,
+    StoragePermissionError,
 )
 from daedaluspy.lib_template.governance.masks import (
     MaskKey,
@@ -62,8 +64,10 @@ from daedaluspy.pipeline_template.base import (
     SourceReadError,
     Target,
     UnknownFile,
+    Window,
     WriteMode,
 )
+from daedaluspy.pipeline_template.base.each_file import EachFileRun
 from tests.frame_helpers import put
 from tests.governance_helpers import cpf
 from tests.lib_fixtures import Domains, NotaFiscalCsv, recording_logger
@@ -706,3 +710,149 @@ def test_failed_file_fixed_at_the_source_runs_even_without_reprocessing(lake, tm
     assert flow().run(DIA).files[0]["status"] == "success" and _values(lake) == [2.0]
     _one_changed_file(lake, 3.0)  # já processado: aqui a opção vale
     assert flow().run(DIA).files[0]["status"] == "skipped_changed" and _values(lake) == [2.0]
+
+
+@pytest.fixture
+def in_use(monkeypatch):
+    """Enquanto ``held[0]`` for verdade, nenhum arquivo pode ser apagado."""
+    held, delete = [False], AzureStorageProvider.delete
+
+    def maybe(self, path, client):
+        if held[0]:
+            raise PermissionError(32, "em uso")
+        return delete(self, path, client)
+
+    monkeypatch.setattr(AzureStorageProvider, "delete", maybe)
+    return held
+
+
+class _FalhaSePedido(_Copia):
+    """Falha quando o teste liga ``broken``."""
+
+    broken = False
+
+    def execute(self, data):
+        if type(self).broken:
+            raise ValueError("ruim")
+        return data.read(self.notas)
+
+
+@pytest.fixture
+def broken(monkeypatch):
+    monkeypatch.setattr(_FalhaSePedido, "broken", False)
+    return lambda value: monkeypatch.setattr(_FalhaSePedido, "broken", value)
+
+
+def _renamed(lake, name="recibo_novo.csv"):
+    raw = NotaFiscalCsv(datetime(2026, 12, 18))
+    raw.storage_provider.delete(raw.path_by_file(RECIBOS["a"]), lake)
+    raw.write_data_by_file(pl.DataFrame({"chave": ["a"], "valor": [1.0]}), name, lake, MASK)
+
+
+def _notas(lake, **options):
+    return _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_NotaClear, client=lake),
+                 steps=(_FalhaSePedido,), **options)
+
+
+@pytest.mark.parametrize("change", ["nome", "chave"])
+def test_new_key_of_the_same_file_that_fails_first_still_replaces_the_old_output(lake, tmp_path, broken, change):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    if change == "nome":
+        _renamed(lake)
+    flow = _notas(lake, mask_key=MASK if change == "nome" else MaskKey("outra-chave-com-mais-de-16", origin="teste"))
+    broken(True)
+    with pytest.raises(PipelineFailed):
+        flow().run(DIA)
+    broken(False)
+    assert flow().run(DIA).ok and _values(lake) == [1.0]
+    assert [r["status"] for r in _control(tmp_path)] == ["success"]
+
+
+def test_old_output_is_remembered_when_the_storage_fails_after_the_write(lake, tmp_path, monkeypatch):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    exists = AzureStorageProvider.exists
+
+    def denied(self, path, client):
+        if path.endswith(f"{PERSON}.parquet"):
+            raise StoragePermissionError(f"Sem permissão para conferir em {path}")
+        return exists(self, path, client)
+
+    monkeypatch.setattr(AzureStorageProvider, "exists", denied)
+    _one_changed_file(lake, 2.0)
+    with pytest.raises(PipelineFailed):
+        _notas(lake)().run(DIA)
+    assert _leaked(tmp_path) == []  # o caminho da saída da 2.0 tem o nome de origem
+    monkeypatch.setattr(AzureStorageProvider, "exists", exists)
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]
+
+
+def test_source_name_the_target_storage_refuses_has_no_old_output(lake, monkeypatch):
+    def refuse(self, path, client):
+        if path.endswith(f"{PERSON}.parquet"):
+            raise StorageError(f"Caminho inválido para stage: {path!r}")
+        return False
+
+    _one_changed_file(lake, 1.0)
+    monkeypatch.setattr(EachFileRun, "_taken_names", lambda self, ledger, item, taken: set())
+    monkeypatch.setattr(AzureStorageProvider, "exists", refuse)
+    assert _notas(lake)().run(DIA).ok
+
+
+def test_leftover_of_a_file_gone_from_the_source_is_still_removed(lake, tmp_path, in_use):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    _one_changed_file(lake, 2.0)
+    in_use[0] = True
+    with pytest.raises(PipelineFailed):
+        _notas(lake)().run(DIA)
+    raw = NotaFiscalCsv(datetime(2026, 12, 18))
+    (tmp_path / "lake" / "datalake" / raw.path_by_file(RECIBOS["a"])).unlink()
+    with pytest.raises(PipelineFailed) as failed:
+        _notas(lake)().run(DIA)
+    assert failed.value.run_result.files[0]["change"] == "fora da origem"
+    in_use[0] = False
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]
+
+
+def test_save_that_writes_and_then_fails_leaves_no_second_output(lake, monkeypatch):
+    _one_changed_file(lake, 1.0)
+    save = FlowBuilder.save
+
+    def late_failure(self, **options):
+        save(self, **options)
+        raise TimeoutError("sem resposta")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FlowBuilder, "save", late_failure)
+        with pytest.raises(PipelineFailed):
+            _notas(lake)().run(DIA)
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [1.0]
+
+
+def test_merge_target_with_a_new_filename_keeps_the_old_partition(lake, tmp_path):
+    """A partição do MERGE tem as linhas de todos os arquivos: não é a saída antiga de um deles."""
+    class _Merge(_NotaClear):
+        FILE = "notas"
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.filename = type(self).FILE
+            self.save_by = SaveByDate(date_reference)
+            self.primary_key = ["chave"]
+
+    _seed(lake)
+    flow = _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_Merge, client=lake, mode=WriteMode.MERGE))
+    flow().run(DIA)
+    old = tmp_path / "lake" / "datalake" / _Merge(datetime(2026, 12, 18)).path_by_date()
+    _Merge.FILE = "notas_novas"
+    _one_changed_file(lake, 9.0)
+    assert flow().run(DIA).ok
+    assert pl.read_parquet(old, hive_partitioning=False).height == 3
+
+
+def test_each_file_with_latest_reads_the_last_day_with_files(lake):
+    _one_changed_file(lake, 1.0)  # dia 18
+    flow = _flow(Source.each_file(NotaFiscalCsv, client=lake, window=Window.latest()), Target(_NotaClear, client=lake))
+    assert len(flow().run(date(2026, 12, 21)).files) == 1 and _values(lake) == [1.0]

@@ -373,7 +373,9 @@ class PersonalDataVersioned(Policy):
     def run(self, manifest: Any) -> List[Finding]:
         findings = []
         libs = [lib.path for lib in manifest.libs]
-        for hit in scan.personal_data(manifest.root, libs, _declared_identifiers(manifest), _declared_contacts(manifest)):
+        pipelines = [pipeline.path for pipeline in manifest.pipelines]
+        for hit in scan.personal_data(manifest.root, libs, _declared_identifiers(manifest), _declared_contacts(manifest),
+                                      pipelines):
             if hit.kind == scan.SKIPPED:
                 findings.append(_skipped(self, hit, "CPF, e-mail, telefone e identificadores declarados não foram procurados aqui"))
                 continue

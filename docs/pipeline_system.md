@@ -304,7 +304,8 @@ resultado do step anterior. O mesmo arquivo roda em qualquer motor do config:
 
 Com `Engine.SQL`, o resultado vai para uma tabela temporária, o contrato é conferido em SQL, e só então a parte da tabela é trocada.
 
-- As fontes e o alvo usam o mesmo `client=`, e todos os steps são em SQL. Tire o step em Python que o `create-pipeline` gerou.
+- As fontes e o alvo usam o mesmo `client=`, e todos os steps são em SQL. Tire o step em Python que o `create-pipeline` gerou e
+  o teste dele, em `tests/test_steps.py`.
 - O tipo de cada coluna precisa bater com o contrato. Texto para número ou data, número para `bool` e data com fuso são recusados:
   converta no `SELECT`, com `CAST`.
 - A coluna da fonte também: `Engine.SQL` recusa a tabela em que o tipo gravado não bate com o contrato, e lê `NaN` como nulo.
@@ -345,7 +346,8 @@ O SQL é lido e conferido antes de rodar, no `daedaluspy check` e de novo no run
 | `WITH RECURSIVE` | Pode não terminar |
 | Caractere invisível | Esconde o que o texto faz |
 
-Também são recusados `PIVOT`, hint, `AT TIME ZONE`, `FETCH FIRST` (use `LIMIT`) e o comando `TABLE nome`. Comentário não chega ao motor. Se uma função é sua e só calcula, declare no step: `functions = ("minha_funcao",)`. Essa linha
+Também são recusados `PIVOT`, `AT TIME ZONE`, `FETCH FIRST` (use `LIMIT`) e o comando `TABLE nome`. Comentário não chega ao motor, e o
+hint em comentário (`/*+ ... */`) sai junto; no Spark, ele é recusado. Se uma função é sua e só calcula, declare no step: `functions = ("minha_funcao",)`. Essa linha
 aparece na revisão do código. A lib confere o nome, não o que a função faz.
 
 Instale o leitor de SQL com `pip install <sua_lib>[step-sql]`. Sem ele, o step não roda.

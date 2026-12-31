@@ -110,11 +110,14 @@ def _git_files(root: Path, skipped: Optional[List[Hit]] = None) -> Optional[List
 
 
 def _excluded_dirs(root: Path) -> Set[Path]:
-    excluded = set()
+    """O lake local. Se ele é a própria raiz ou uma pasta acima dela, não exclui nada: o projeto inteiro sumiria."""
+    excluded: Set[Path] = set()
     lake = os.environ.get("LAKE_LOCAL_ROOT")
     if lake:
         path = Path(lake)
-        excluded.add((path if path.is_absolute() else Path.cwd() / path).resolve())
+        folder = (path if path.is_absolute() else Path.cwd() / path).resolve()
+        if folder != root and folder not in root.parents:
+            excluded.add(folder)
     return excluded
 
 
@@ -125,30 +128,57 @@ def _relative(root: Path, path: Any) -> str:
         return str(path)
 
 
-def project_files(root: Path, skipped: Optional[List[Hit]] = None) -> Iterator[Path]:
+def _tree_files(root: Path, folder: Path, excluded: Set[Path], found: List[Hit]) -> List[Path]:
+    """Os arquivos de ``folder`` pela árvore, sem lake, venv e caches."""
+
+    def unreadable(error: OSError) -> None:
+        found.append(Hit(_relative(root, error.filename), 0, SKIPPED,
+                         f"pasta sem permissão de leitura ({type(error).__name__})"))
+
+    listed: List[Path] = []
+    for name, dirs, files in os.walk(folder, onerror=unreadable):
+        current = Path(name)
+        dirs[:] = sorted(
+            d for d in dirs
+            if d not in _SKIP and d not in LAKE_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
+            and (current / d).resolve() not in excluded
+        )
+        listed.extend(current / file for file in sorted(files))
+    return listed
+
+
+def _listed_files(root: Path, code_dirs: Sequence[Path], excluded: Set[Path], found: List[Hit]) -> Set[Path]:
+    """
+    Os arquivos do git, ou a árvore. O git não entra num submódulo nem num repositório dentro do projeto (lista só a
+    pasta), e um repositório acima pode ignorar o projeto ou uma lib: o que ele não lista é varrido pela árvore.
+    """
+    listed = _git_files(root, found)
+    if not listed:
+        return set(_tree_files(root, root, excluded, found))
+    files: Set[Path] = set()
+    for path in listed:
+        if path.is_dir() and not path.is_symlink():
+            files.update(_listed_files(path, (), excluded, found))
+        else:
+            files.add(path)
+    for folder in {Path(code).resolve() for code in code_dirs}:
+        if root in folder.parents and not any(folder in path.parents for path in files):
+            files.update(_tree_files(root, folder, excluded, found))
+    return files
+
+
+def project_files(
+    root: Path, skipped: Optional[List[Hit]] = None, code_dirs: Sequence[Path] = ()
+) -> Iterator[Path]:
     """
     Arquivos de texto do projeto: os do git quando há repositório; senão a árvore, sem lake,
-    venv e caches. Pasta ou arquivo que não dá para ler entra em ``skipped`` (nunca some).
+    venv e caches. Lib ou pipeline (``code_dirs``) que o git não lista é varrido pela árvore.
+    Pasta ou arquivo que não dá para ler entra em ``skipped`` (nunca some).
     """
     root = Path(root).resolve()
     excluded = _excluded_dirs(root)
     found: List[Hit] = [] if skipped is None else skipped
-    listed = _git_files(root, found)
-    if listed is None:
-        listed = []
-
-        def unreadable(error: OSError) -> None:
-            found.append(Hit(_relative(root, error.filename), 0, SKIPPED,
-                             f"pasta sem permissão de leitura ({type(error).__name__})"))
-
-        for folder, dirs, files in os.walk(root, onerror=unreadable):
-            current = Path(folder)
-            dirs[:] = sorted(
-                d for d in dirs
-                if d not in _SKIP and d not in LAKE_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
-                and (current / d).resolve() not in excluded
-            )
-            listed.extend(current / name for name in sorted(files))
+    listed = _listed_files(root, code_dirs, excluded, found)
     for path in sorted(listed):
         if path.suffix.lower() not in TEXT_SUFFIXES:
             continue
@@ -323,7 +353,7 @@ def lake_bypass(root: Path, code_dirs: Sequence[Path], lib_dirs: Sequence[Path])
     roots = [Path(d).resolve() for d in code_dirs]
     hits: List[Hit] = []
     skipped: List[Hit] = []
-    for path in project_files(root, skipped):
+    for path in project_files(root, skipped, code_dirs):
         rel = path.resolve().relative_to(root).as_posix()
         if path.suffix == ".ipynb":
             try:
@@ -430,7 +460,7 @@ def _personal_in_line(text: str, suffix: str, in_governance: bool, contacts: Abs
 
 
 def personal_data(root: Path, lib_dirs: Sequence[Path], identifiers: Sequence[Identifier] = (),
-                  contacts: AbstractSet[str] = frozenset()) -> List[Hit]:
+                  contacts: AbstractSet[str] = frozenset(), code_dirs: Sequence[Path] = ()) -> List[Hit]:
     """
     PRIV-09: CPF válido, e-mail real, telefone ou identificador declarado em arquivos versionados.
     ``contacts``: caixas de grupo que a governança declara, em minúsculas; aparecem no contrato ODCS e não são achado.
@@ -439,7 +469,7 @@ def personal_data(root: Path, lib_dirs: Sequence[Path], identifiers: Sequence[Id
     root = Path(root).resolve()
     hits: List[Hit] = []
     skipped: List[Hit] = []
-    for path in project_files(root, skipped):
+    for path in project_files(root, skipped, [*lib_dirs, *code_dirs]):
         if _is_managed(path, lib_dirs):
             continue
         rel = path.resolve().relative_to(root).as_posix()

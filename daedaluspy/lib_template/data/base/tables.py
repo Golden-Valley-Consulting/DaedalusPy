@@ -33,6 +33,7 @@ import polars as pl
 
 from ...tools.frames import is_null, rows_frame
 from ...tools.logger.redact import verbose_log, verbose_text
+from ...tools.text import plural
 from .columns import (
     EntityDeclarationError,
 )
@@ -385,7 +386,7 @@ class TableHandler(FileExtensionHandler):
             )
         changed = [
             f"{f.name} ({existing[f.name]} na tabela, {_type_kind(f.type)} no contrato)"
-            for f in t.schema if existing.get(f.name) and existing[f.name] != _type_kind(f.type)
+            for f in t.schema if existing.get(f.name) and not self._same_kind(existing[f.name], _type_kind(f.type))
         ]
         if changed:
             raise TableSchemaError(
@@ -395,6 +396,22 @@ class TableHandler(FileExtensionHandler):
         new = [f for f in t.schema if f.name not in existing]
         if new:
             self._add_columns(session, t, new)
+
+    @staticmethod
+    def _same_kind(existing: str, declared: str) -> bool:
+        """O tipo da tabela é o do contrato?"""
+        return existing == declared
+
+    @staticmethod
+    def _known_parts(t: TableRef, found: Sequence[TablePart]) -> List[TablePart]:
+        """As partes que têm valor. Linha gravada por fora da lib, sem a coluna de partição, não é parte: tratá-la como uma seria mexer
+        na tabela inteira."""
+        known = [part for part in found if part.value is not None]
+        loose = sum(part.rows for part in found if part.value is None)
+        if loose:
+            warnings.warn(f"{t.name}: {plural(loose, 'linha')} sem valor em {t.partition}, gravada por fora da lib. A leitura por data, a "
+                          "retenção e o MERGE não chegam a ela: preencha a coluna ou apague a linha.", CatalogWarning, stacklevel=3)
+        return known
 
     # --- o que cada formato implementa -----------------------------------------------
     @contextmanager
@@ -976,7 +993,7 @@ class SQLHandler(TableHandler):
             return [TablePart(None, int(rows), _moment(moment))]
         column = table.c[t.partition]
         found = session.execute(sa.select(column, sa.func.count(), written).group_by(column).order_by(column))
-        return [TablePart(value, int(rows), _moment(moment)) for value, rows, moment in found]
+        return self._known_parts(t, [TablePart(value, int(rows), _moment(moment)) for value, rows, moment in found])
 
     def _insert(self, session: Any, table: Any, data: Any) -> None:
         import pyarrow as pa
@@ -997,10 +1014,23 @@ class SQLHandler(TableHandler):
             session.execute(table.delete().where(self._where(t, table, part)))
         elif mode == "merge":
             incoming = self._staging(session, t, data.select(list(keys)))
-            same = sa.and_(*[table.c[k] == incoming.c[k] for k in keys])
+            same = sa.and_(*[condition for k in keys for condition in self._same_value(session, table.c[k], incoming.c[k])])
             session.execute(table.delete().where(self._where(t, table, part), sa.exists().where(same)))
-            incoming.drop(session)
+            if session.dialect.name == "mysql":  # sem o TEMPORARY, o DROP do MySQL confirma o DELETE antes do INSERT
+                session.execute(sa.DDL(f"DROP TEMPORARY TABLE {session.dialect.identifier_preparer.format_table(incoming)}"))
+            else:
+                incoming.drop(session)
         self._insert(session, table, data)
+
+    @staticmethod
+    def _same_value(session: Any, saved: Any, arrived: Any) -> List[Any]:
+        """A chave é a mesma? No SQL Server e no MySQL, ``=`` não vê maiúscula, espaço no fim nem acento; os bytes veem."""
+        import sqlalchemy as sa
+
+        found = [saved == arrived]
+        if isinstance(arrived.type, sa.String) and session.dialect.name in ("mssql", "mysql", "sqlite"):
+            found.append(sa.cast(saved, sa.LargeBinary) == sa.cast(arrived, sa.LargeBinary))
+        return found
 
     def _staging(self, session: Any, t: TableRef, keys: Any) -> Any:
         """As chaves que chegaram, numa tabela temporária da transação: o MERGE apaga por elas e insere o novo."""

@@ -20,6 +20,7 @@ from daedaluspy.lib_template.data.base import (
     DriverCheck,
     HandlerFactory,
     LocalContainer,
+    LocalStorageProvider,
     SaveByDate,
     SparkWriter,
     StorageError,
@@ -357,3 +358,20 @@ def test_raw_keeps_the_column_the_contract_does_not_declare(lib, lake):  # noqa:
     kept = pl.concat([pl.read_parquet(io.BytesIO(lake.read_bytes(p))) for p in files], how="diagonal_relaxed").sort("conta")
     assert kept["observacao"].to_list() == ["veio da origem", "linha 2", "linha 3"]
     assert kept["quando"][0] == datetime(2026, 12, 18, 23, 30) and kept["lista"][0].to_list() == [1, 2]
+
+
+@pytest.mark.parametrize("before, sql, expected", [
+    ([{"cidade": "SP", "uf": "SP"}], "named_struct('uf', 'RJ', 'cidade', 'Niterói', 'pais', 'BR')",
+     [{"cidade": "SP", "uf": "SP", "pais": None}, {"cidade": "Niterói", "uf": "RJ", "pais": "BR"}]),
+    ([[1, 2]], "array(3, 4)", [[1, 2], [3, 4]]),
+    ([123456789012345677], "5", [123456789012345677, 5]),
+], ids=["campo novo", "lista", "inteiro"])
+def test_append_keeps_the_nested_value_and_the_big_number(lib, tmp_path, before, sql, expected):  # noqa: F811
+    """O que o Spark gravaria ao acrescentar: o campo entra pelo nome, e nenhum número muda."""
+    client = LocalStorageProvider(tmp_path, "datalake").client()
+    entity, writer = SaldoRaw(DAY), SparkWriter(lib.spark)
+    entity.write_data_by_date(_rows(1, extra=before), client, MASK)
+    arrived = lib.spark.createDataFrame(_rows(2).to_pandas()).selectExpr("*", f"{sql} as extra")
+    combined = writer._combined(entity, arrived, entity.path_by_date(), client, "append", MASK)
+    saved = writer._output(entity, combined, None, set()).orderBy("conta").toArrow().to_pylist()
+    assert [row["extra"] for row in saved] == expected

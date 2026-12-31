@@ -46,9 +46,13 @@ def ordered_pipelines(project: Project, parts: List[str], exclude: Any) -> Tuple
     """Pipelines da seleção, em ordem topológica, e os avisos (entidade sem produtor)."""
     selection = project.select(parts, exclude, default_all=False)
     pipelines, warnings = project.graph.pipelines_for(selection.nodes)
+    if selection.exclude:  # a entidade que ficou na seleção traria de volta o pipeline excluído, que a grava
+        left_out = set(project.graph.pipelines_for(project.selector.evaluate(selection.exclude))[0])
+        pipelines = [name for name in pipelines if name not in left_out]
     if not pipelines:
         raise DaedalusError(
-            f"a seleção '{selection.select}' não tem pipeline para rodar.", exit_code=EXIT_USAGE,
+            f"a seleção '{selection.select}'" + (f" menos '{selection.exclude}'" if selection.exclude else "")
+            + " não tem pipeline para rodar.", exit_code=EXIT_USAGE,
             code="SELECTOR_NO_PIPELINE", fix="daedaluspy ls --select type:pipeline",
         )
     try:
