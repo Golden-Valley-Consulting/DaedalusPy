@@ -52,13 +52,15 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - **Erro do Spark com valor do dado**: o Spark só faz a conta depois do step, e a mensagem do erro ia inteira para o `run_results.json` e para o
   controle. Agora sai só o tipo do erro.
 - **APPEND e MERGE** não mudam mais o que já estava gravado: inteiro grande, `Decimal`, texto de CSV e campo aninhado voltam iguais.
-- **Excel**: número com mais de 15 dígitos e texto que começa com `=` são gravados e lidos sem mudança.
+- **Excel**: número com mais de 15 dígitos e texto que começa com `=` são gravados e lidos sem mudança. O número grande fica na planilha
+  como texto, porque o Excel o arredondaria: uma soma na planilha não o conta.
 - **Valor padrão de coluna** (`default`) entra no tipo do contrato, sem truncar.
 - **MERGE em banco que não diferencia maiúscula** (SQL Server, Synapse, Fabric e MySQL): `001A` não apaga mais `001a`. No MySQL, o MERGE inteiro
   fica numa transação só.
 - **Retenção com linha sem data de partição**, gravada por fora da lib: a linha é avisada, e a retenção não alcança mais o resto da tabela.
 - **`governance quality`**: uma entidade só com `freshness` medida não é mais aprovada.
 - **Política da empresa que não carrega** agora é erro no `check`. Antes, as regras dela ficavam de fora sem aviso.
+  Uma `@policy` com o código de outra também é erro.
 - **Projeto dentro de uma pasta `tests` ou `governance`**: o nome da pasta de cima não desliga mais a varredura de privacidade.
 - **Lib em submódulo git**, ou ignorada pelo git, também passa pela varredura de privacidade do `check`. O submódulo
   que não foi baixado sai como aviso.

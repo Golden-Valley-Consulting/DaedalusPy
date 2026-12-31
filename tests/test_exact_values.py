@@ -3,14 +3,10 @@ from datetime import date, datetime
 from decimal import Decimal as PyDecimal
 from types import SimpleNamespace
 
-import openpyxl
 import pandas as pd
 import polars as pl
 import pyarrow as pa
 import pytest
-import sqlalchemy as sa
-from sqlalchemy.dialects import mssql
-from sqlalchemy.dialects.mysql.pymysql import MySQLDialect_pymysql
 
 from daedaluspy.lib_template.data.base import (
     BaseEntity,
@@ -109,12 +105,14 @@ def test_append_to_a_csv_does_not_touch_the_text_already_there(lake, tmp_path, e
 
 @pytest.mark.parametrize("values", [[BIG, BIG + 2], [BIG, None]])
 def test_excel_keeps_a_number_with_more_than_15_digits(lake, values):
+    pytest.importorskip("openpyxl")
     entity = _entity(lake, "xlsx")
     _write(lake, entity, pl.DataFrame({"id": [1, 2], "valor": values}))
     assert [row["valor"] for row in _rows(lake, entity)] == values
 
 
 def test_excel_keeps_text_that_looks_like_a_formula(lake):
+    pytest.importorskip("openpyxl")
     entity = _entity(lake, "xlsx", typed=str)
     _write(lake, entity, pl.DataFrame({"id": [1], "valor": ["=2+3"]}))
     _write(lake, entity, pl.DataFrame({"id": [2], "valor": ["x"]}), WriteMode.APPEND)
@@ -122,6 +120,7 @@ def test_excel_keeps_text_that_looks_like_a_formula(lake):
 
 
 def test_excel_from_the_source_with_an_empty_boolean(lake, tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
     entity = _entity(lake, "xlsx", typed=bool)
     path = tmp_path / "lake" / entity(DIA).path_by_date()
     path.parent.mkdir(parents=True)
@@ -135,6 +134,7 @@ def test_excel_from_the_source_with_an_empty_boolean(lake, tmp_path):
 # --- bancos ----------------------------------------------------------------------
 def test_merge_does_not_reach_a_key_that_differs_only_in_case(tmp_path):
     """No SQL Server e no MySQL a comparação padrão não vê a maiúscula; aqui, o NOCASE do SQLite."""
+    sa = pytest.importorskip("sqlalchemy")
     from daedaluspy.lib_template.data.base import SQLStorageProvider
     from tests.table_fixtures import TableStore
 
@@ -165,6 +165,9 @@ def test_row_without_partition_value_is_not_a_partition():
 
 
 def test_mysql_merge_drops_the_staging_table_without_committing():
+    sa = pytest.importorskip("sqlalchemy")
+    from sqlalchemy.dialects.mysql.pymysql import MySQLDialect_pymysql
+
     log = []
 
     class Session:
@@ -204,11 +207,15 @@ def test_text_key_is_compared_exactly_in_a_varchar_or_nvarchar_column(handler, e
 
 
 @pytest.mark.parametrize("dialect, expected", [
-    (mssql.dialect(), "(CAST(v.id AS NVARCHAR(max)) COLLATE Latin1_General_100_BIN2) = "
+    ("mssql+pymssql", "(CAST(v.id AS NVARCHAR(max)) COLLATE Latin1_General_100_BIN2) = "
                       "(CAST(s.id AS NVARCHAR(max)) COLLATE Latin1_General_100_BIN2)"),
-    (MySQLDialect_pymysql(), "CAST(convert(v.id USING utf8mb4) AS BINARY) = CAST(convert(s.id USING utf8mb4) AS BINARY)"),
+    ("mysql+pymysql", "CAST(convert(v.id USING utf8mb4) AS BINARY) = CAST(convert(s.id USING utf8mb4) AS BINARY)"),
 ])
 def test_sql_merge_converts_both_sides_of_a_text_key(dialect, expected):
+    sa = pytest.importorskip("sqlalchemy")
+    from sqlalchemy.engine.url import make_url
+
+    dialect = make_url(f"{dialect}://").get_dialect()()
     saved = sa.table("v", sa.column("id", sa.String(20)))
     arrived = sa.table("s", sa.column("id", sa.Unicode()))
     dialect.deprecate_large_types = True
