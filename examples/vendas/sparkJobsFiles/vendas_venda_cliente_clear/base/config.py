@@ -1,4 +1,4 @@
-# daedaluspy-template: base/config.py v2.4.0 sha256:280a57c64bf72937
+# daedaluspy-template: base/config.py v2.4.0 sha256:4bc936480e7b08bd
 """
 O que o config.py do pipeline declara: ``PipelineConfig``, ``Engine``, ``Source``, ``Target``, ``Window`` e
 ``WriteMode``.
@@ -783,8 +783,7 @@ class Target(_EntityAtDate):
     def _combine(
         self, entity: BaseEntity, mask_key: Optional[MaskKey], existing: pl.DataFrame, new: pl.DataFrame
     ) -> pl.DataFrame:
-        if entity.is_typed():  # no tipo do contrato antes de juntar: o dado gravado não passa pelo tipo do que chegou
-            new = entity._coerce(to_polars(new))
+        new = entity.as_saved(to_polars(new), mask_key)
         if self.mode is WriteMode.MERGE:
             keys = [str(k) for k in entity.primary_key]
             position = "__daedalus_posicao__"

@@ -631,7 +631,9 @@ class EachFileRun:
             legacy = self._old_name_output(item)
             if legacy is not None:
                 found, stuck = self._remove_outputs(item, [legacy])
-                removed, leftover = removed or found, [*leftover, *stuck]
+                removed = removed or found
+                if stuck:  # fora do controle: o caminho tem o nome de origem, e o próximo run o acha de novo por ele
+                    raise PipelineError(_stuck(len(leftover) + len(stuck)))
             if removed:
                 record["replaced_output"] = removed
             if leftover:

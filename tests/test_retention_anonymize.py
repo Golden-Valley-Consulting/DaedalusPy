@@ -467,3 +467,38 @@ def test_failure_in_the_middle_keeps_what_was_done_and_names_what_was_not(lake, 
     assert "[feito]" in text and "[falhou]" in text
     assert CPF_OLD not in _get(lake, first) and CPF_OLD_FMT in _get(lake, second)  # a 2ª ficou como estava
     assert not lake.list_paths("_control/retention")  # sem registro: a entidade não terminou
+
+
+@pytest.mark.parametrize("job", ["retenção", "titular"])
+def test_excel_rows_that_stay_are_not_changed(tmp_path, monkeypatch, job):
+    """Era: o CPF e o CEP das outras pessoas viravam número, sem o zero à esquerda, e elas sumiam do pedido seguinte."""
+    openpyxl = pytest.importorskip("openpyxl")
+    from daedaluspy.governance.erase import SubjectErasure
+    from daedaluspy.governance.subject import find_subject
+    from daedaluspy.lib_template.governance import MaskKey
+
+    class Planilha(_Pessoa):
+        """Pessoas em Excel."""
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.path_prefix = "planilha"
+            self.file_handler = HandlerFactory.get_file_handler("xlsx")
+            self.retention = Retention(years=1, after=self.Columns.DATA_CADASTRO, then=Erasure.DELETE)
+
+    monkeypatch.setattr(_Pessoa, "root", str(tmp_path))
+    path = tmp_path / "datalake" / Planilha(DAY).path_by_date()
+    path.parent.mkdir(parents=True)
+    book = openpyxl.Workbook()
+    kept = [(2, CPF_KEPT, "01310100", "NA", datetime(2026, 6, 1), "123456789012345677"), (3, cpf("111222333"), None, "SP", datetime(2026, 6, 1), None)]
+    for row in (["id", "cpf", "nome", "uf", "data_cadastro", "pedido"], [1, CPF_OLD, "x", "SP", datetime(2020, 1, 1), "1"], *map(list, kept)):
+        book.active.append(row)
+    book.save(path)
+    client, key = Planilha(DAY).storage_provider.client(), MaskKey(KEY, origin="teste")
+    if job == "retenção":
+        report = run_retention([Planilha], client, REFERENCE, TEMPLATE_LIB, apply=True)
+    else:
+        report = SubjectErasure([Planilha], lambda _e: client, key, TEMPLATE_LIB, then="delete").apply(CPF_OLD, "PROT-1")
+    assert report.ok
+    assert list(openpyxl.load_workbook(path).active.iter_rows(min_row=2, values_only=True)) == kept
+    assert find_subject(CPF_KEPT, [Planilha], lambda _e: client, key, TEMPLATE_LIB).found

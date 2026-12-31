@@ -258,6 +258,11 @@ def _read_frame(entity: Any, raw: bytes) -> Any:
 
         separator, encoding = _csv_format(entity)
         return pd.read_csv(BytesIO(raw), dtype=str, keep_default_na=False, na_values=[""], sep=separator, encoding=encoding)
+    if handler.extension == "xlsx":
+        import pandas as pd
+
+        # cada célula como está: sem isso, o texto '00000000191' viraria o número 191 nas linhas que ficam
+        return pd.read_excel(BytesIO(raw), dtype=object, keep_default_na=False, na_values=[""])
     frame = handler.read_data(BytesIO(raw), dtypes=None)
     return to_pandas(frame) if is_frame(frame) else frame
 

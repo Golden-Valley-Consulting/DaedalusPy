@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.4.0 sha256:6fa651f02a8192f6
+# daedaluspy-template: data/base/entity.py v2.4.0 sha256:12326979a037dad7
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -1314,6 +1314,18 @@ class BaseEntity:
         keys = [str(k) for k in self.primary_key]
         found = self._coerce(data.select(keys)) if self.is_typed() else data.select(keys)
         return apply_masks(found, self, mask_key) if self.personal_key() else found
+
+    def as_saved(self, data: pl.DataFrame, mask_key: Optional[MaskKey]) -> pl.DataFrame:
+        """
+        As linhas novas como ficam gravadas, para juntar às que já estão no arquivo: no tipo do contrato e, fora do raw,
+        com as regras da coluna pessoal já conferidas no valor aberto e a máscara aplicada. O token que está no arquivo
+        não converte para data nem número.
+        """
+        if not self.is_typed():
+            return data
+        if self.data_layer is DataLayerOptions.RAW or not personal_columns(self):
+            return self._coerce(data)
+        return apply_masks(self._check_personal_rules(self.conform(data)), self, mask_key)  # type: ignore[no-any-return]
 
     def _arrow_schema(self, df: Any) -> Dict[str, Any]:
         """Tipos do Parquet: em clear e model toda coluna pessoal é texto mascarado; no raw, só a que já é token."""

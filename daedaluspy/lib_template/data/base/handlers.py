@@ -74,6 +74,8 @@ class CSVHandler(FileExtensionHandler):
         return self._read(buffer, dtypes, exact=False)
 
     def read_exact(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
+        if type(self).read_data is not CSVHandler.read_data:  # quem herda e troca a leitura: vale a dele
+            return self.read_data(buffer, dtypes)
         return self._read(buffer, dtypes, exact=True)
 
     def _read(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]], exact: bool) -> pl.DataFrame:
@@ -341,9 +343,15 @@ class ExcelHandler(FileExtensionHandler):
     def read_exact(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
         import pandas as pd
 
+        if type(self).read_data is not ExcelHandler.read_data:
+            return self.read_data(buffer, dtypes)
         header = [str(name) for name in pd.read_excel(buffer, nrows=0).columns]
         buffer.seek(0)
-        return to_polars(pd.read_excel(buffer, dtype={n: str if (dtypes or {}).get(n) is str else object for n in header}))
+        kinds = {n: str if (dtypes or {}).get(n) is str else object for n in header}
+        found = pd.read_excel(buffer, dtype=kinds, keep_default_na=False, na_values=[""])  # "NA" é texto, e só some onde é nulo
+        for name in (n for n in header if (dtypes or {}).get(n) is not None):
+            found[name] = found[name].map(lambda v: None if isinstance(v, str) and v in CSV_NULLS else v)
+        return to_polars(found)
 
     def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None:
         import pandas as pd
