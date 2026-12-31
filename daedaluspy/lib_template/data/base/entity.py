@@ -1314,6 +1314,18 @@ class BaseEntity:
         found = self._coerce(data.select(keys)) if self.is_typed() else data.select(keys)
         return apply_masks(found, self, mask_key) if self.personal_key() else found
 
+    def as_saved(self, data: pl.DataFrame, mask_key: Optional[MaskKey]) -> pl.DataFrame:
+        """
+        As linhas novas como ficam gravadas, para juntar às que já estão no arquivo: no tipo do contrato e, fora do raw,
+        com as regras da coluna pessoal já conferidas no valor aberto e a máscara aplicada. O token que está no arquivo
+        não converte para data nem número.
+        """
+        if not self.is_typed():
+            return data
+        if self.data_layer is DataLayerOptions.RAW or not personal_columns(self):
+            return self._coerce(data)
+        return apply_masks(self._check_personal_rules(self.conform(data)), self, mask_key)  # type: ignore[no-any-return]
+
     def _arrow_schema(self, df: Any) -> Dict[str, Any]:
         """Tipos do Parquet: em clear e model toda coluna pessoal é texto mascarado; no raw, só a que já é token."""
         return self._arrow_types(masked_in_values(df, self) if self.data_layer is DataLayerOptions.RAW else personal_columns(self))

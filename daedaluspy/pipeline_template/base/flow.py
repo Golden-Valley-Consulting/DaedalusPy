@@ -535,8 +535,16 @@ class FlowBuilder:
         """Amostra do alvo em montagem (o dado já chega mascarado das fontes)."""
         if self.data is None:
             raise PipelineError("Nada coletado ainda.")
-        target = self._engine.head(self.data.target, rows) if self.data.target is not None else pl.DataFrame()
+        target = self._sample(self.data, rows) if self.data.target is not None else pl.DataFrame()
         return redact_personal(target, self.config.target.entity)  # type: ignore[no-any-return]
+
+    def _sample(self, data: PipelineData, rows: int) -> pl.DataFrame:
+        """As primeiras linhas do alvo. No Spark a conta dos steps só roda aqui, e o erro dela traz o valor do dado."""
+        try:
+            return self._engine.head(data.target, rows)  # type: ignore[no-any-return]
+        except Exception as exc:
+            text = _describe_failure(exc, self._source_paths(), self.identifiers, data.raw_file)
+            raise PipelineError(f"amostra não calculada: {text.removeprefix('FALHOU: ')}") from None
 
     def save(self, file_name: Optional[str] = None, date_reference: Optional[date] = None) -> "FlowBuilder":
         """O único caminho de escrita: descarta colunas de trabalho, valida o contrato e grava o alvo."""
@@ -851,7 +859,7 @@ class FlowBuilder:
             if args.until:
                 data = flow.run_until(args.until, args.date)
                 print(f"{self.config.name} · {args.date} · até {args.until} (nada gravado)")
-                shown = redact_personal(flow._engine.head(data.target, 10), target.entity)
+                shown = redact_personal(flow._sample(data, 10), target.entity)
                 print(to_pandas(shown).to_string())  # a mesma tabela em texto do daedaluspy run --until
                 return 0
             result = flow.run(args.date, file=args.file)

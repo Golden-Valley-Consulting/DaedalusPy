@@ -217,6 +217,7 @@ class RunCommand(Command):
         flow.invocation_id = current_invocation().invocation_id
         try:
             data = flow.run_until(until, day)
+            target = RunCommand._sample(flow, data, limit)
         except KeyboardInterrupt:
             session.interrupted = True
             raise
@@ -232,9 +233,6 @@ class RunCommand(Command):
                                  errors=node_errors(session))
         from daedaluspy.project.reader import masked_preview  # pessoal e fora do contrato saem *** (AUD-20)
 
-        engine = flow._engine
-        # base de antes da 2.2: o motor só entrega o alvo inteiro, em pandas
-        target = engine.head(data.target, limit or len(data.target)) if hasattr(engine, "head") else engine.to_pandas(data.target)
         shown = masked_preview(target, info.config.target.entity, limit)
         preview = shown.frame
         warnings.extend(w for w in shown.warnings if w not in warnings)
@@ -249,6 +247,19 @@ class RunCommand(Command):
             data={"until": until, "results": [r.to_dict() for r in flow.results], "preview_rows": len(preview),
                   "preview": preview.astype(str).to_dict(orient="records")},
         )
+
+    @staticmethod
+    def _sample(flow: Any, data: Any, limit: int) -> Any:
+        """As primeiras linhas do alvo. O erro da conta do Spark, que só roda aqui, sai sem o valor do dado."""
+        rows = limit or len(data.target)
+        if hasattr(flow, "_sample"):
+            return flow._sample(data, rows)
+        engine = flow._engine  # base de antes da 2.3; na de antes da 2.2 o motor só entrega o alvo inteiro, em pandas
+        try:
+            return engine.head(data.target, rows) if hasattr(engine, "head") else engine.to_pandas(data.target)
+        except Exception as exc:
+            raise RuntimeError(f"amostra não calculada: {type(exc).__name__}; o texto da exceção não é mostrado (pode ter "
+                               "valor do dado). Rode daedaluspy upgrade para ver a linha do step") from None
 
 
 def register(subparsers: Any) -> None:

@@ -150,6 +150,14 @@ FILE_COLUMN = "_arquivo"
 SPARK_FORMATS = ("parquet", "csv")
 
 
+def _quiet_query_errors() -> None:
+    """O PySpark 4 escreve no stderr cada erro de consulta, com o valor do dado. O erro segue na exceção."""
+    try:
+        from pyspark.logger import PySparkLogger
+    except ImportError:  # antes do PySpark 4 ele não escreve
+        return
+    for name in ("SQLQueryContextLogger", "DataFrameQueryContextLogger"):
+        PySparkLogger.getLogger(name).disabled = True
 
 
 class SparkEngine:
@@ -175,6 +183,7 @@ class SparkEngine:
                 "(a sessão do notebook ou do job; a lib não cria nem procura uma)."
             )
         self._session = session
+        _quiet_query_errors()
         # caminho de cada arquivo de origem (entidade SaveByFile) lido pela URI → caminho sem o nome, para a
         # mensagem de erro preguiçoso do Spark (Parquet truncado, nome com "[") trocar o nome (AUD-45)
         self.source_paths: Dict[str, str] = {}

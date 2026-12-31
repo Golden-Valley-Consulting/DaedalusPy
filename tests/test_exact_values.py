@@ -11,11 +11,13 @@ import pytest
 from daedaluspy.lib_template.data.base import (
     BaseEntity,
     Column,
+    ContractError,
     DataLayerOptions,
     Decimal,
     HandlerFactory,
     LocalStorageProvider,
     SaveByDate,
+    rules,
 )
 from daedaluspy.lib_template.data.base.tables import CatalogWarning, SQLHandler, TablePart, TableRef, _type_kind
 from daedaluspy.lib_template.data.base.warehouses import (
@@ -24,8 +26,10 @@ from daedaluspy.lib_template.data.base.warehouses import (
     SynapseHandler,
     _kind_of,
 )
+from daedaluspy.lib_template.governance import LGPD, Category, Personal, Purpose
 from daedaluspy.lib_template.tools.frames import to_polars
 from daedaluspy.pipeline_template.base import Target, WriteMode
+from tests.lib_fixtures import MASK
 
 DIA = datetime(2026, 12, 18)
 BIG = 123456789012345677  # um float arredonda
@@ -129,6 +133,89 @@ def test_excel_from_the_source_with_an_empty_boolean(lake, tmp_path):
         book.active.append(row)
     book.save(path)
     assert [row["valor"] for row in _rows(lake, entity)] == [True, None]
+
+
+def test_append_to_excel_keeps_a_text_that_looks_empty(lake, tmp_path):
+    """Era: ``NA`` e ``None`` da coluna que o contrato não declara sumiam da planilha."""
+    openpyxl = pytest.importorskip("openpyxl")
+    entity = _entity(lake, "xlsx", typed=str)
+    path = tmp_path / "lake" / entity(DIA).path_by_date()
+    path.parent.mkdir(parents=True)
+    book = openpyxl.Workbook()
+    for row in (["id", "valor", "sigla"], [1, "a", "NA"], [2, "None", "None"], [3, None, "BR"]):
+        book.active.append(row)
+    book.save(path)
+    _write(lake, entity, pl.DataFrame({"id": [4], "valor": ["x"]}), WriteMode.APPEND)
+    rows = [row[:3] for row in openpyxl.load_workbook(path).active.iter_rows(values_only=True)][1:]
+    assert rows == [(1, "a", "NA"), (2, None, "None"), (3, None, "BR"), (4, "x", None)]
+
+
+@pytest.mark.parametrize("mode", REWRITES)
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_a_handler_that_changes_the_reading_is_used_to_rewrite(lake, tmp_path, mode, extension):
+    if extension == "xlsx":
+        pytest.importorskip("openpyxl")
+    parent = type(HandlerFactory.get_file_handler(extension))
+
+    class Dobro(parent):
+        def read_data(self, buffer, dtypes=None):
+            return super().read_data(buffer, dtypes).with_columns(valor=pl.lit("lido"))
+
+    entity = _entity(lake, extension, typed=str)
+    _write(lake, entity, pl.DataFrame({"id": [1], "valor": ["a"]}))
+    plain = entity.__init__
+
+    def init(self, date_reference):
+        plain(self, date_reference)
+        self.file_handler = Dobro()
+
+    entity.__init__ = init
+    _write(lake, entity, pl.DataFrame({"id": [2], "valor": ["b"]}), mode)
+    entity.__init__ = plain
+    assert [row["valor"] for row in _rows(lake, entity)] == ["lido", "b"]
+
+
+# --- coluna pessoal ---------------------------------------------------------------
+@pytest.mark.parametrize("typed, values, extra", [
+    (date, ["18/12/2026", "19/12/2026"], {"date_format": "%d/%m/%Y"}), (int, ["1", "2"], {}), (Decimal(10, 2), [1.5, None], {"default": 0}),
+    (str, ["52998224725", "11144477735"], {"rules": [rules.cpf()]}), (datetime, ["2026-01-01T10:00:00Z", "2026-01-02T10:00:00Z"], {}),
+])
+@pytest.mark.parametrize("mode", REWRITES)
+def test_personal_column_of_any_type_joins_the_masked_file(lake, mode, typed, values, extra):
+    """Era: ``ContractError`` sempre, porque o token do arquivo não converte para data nem número."""
+    def personal(name):
+        class Pessoa(BaseEntity):
+            """Pessoa."""
+
+            class Columns:
+                ID = Column("id", int)
+                VALOR = Column("valor", typed, personal=Personal(Category.IDENTIFIER, purposes=[
+                    Purpose("Emitir nota fiscal ao cliente", legal_basis=LGPD.CONTRATO)]), **extra)
+
+            def __init__(self, date_reference):
+                self.data_layer = DataLayerOptions.CLEAR
+                self.path_prefix = self.filename = name
+                self.primary_key = (self.Columns.ID,)
+                self.file_handler = HandlerFactory.get_file_handler("parquet")
+                self.storage_provider = lake
+                self.save_by = SaveByDate(date_reference)
+
+        return Pessoa
+
+    def write(entity, frame, how=WriteMode.OVERWRITE_PARTITION):
+        Target(entity, client=lake.client(), mode=how).write(frame, DIA.date(), lake.client(), MASK)
+
+    def read(entity):
+        return entity(DIA).read_data_by_date(lake.client(), MASK).sort("id").rows()
+
+    whole, steps = personal("inteira"), personal("em_partes")
+    write(whole, pl.DataFrame({"id": [1, 2], "valor": values}))
+    write(steps, pl.DataFrame({"id": [1], "valor": values[:1]}))
+    write(steps, pl.DataFrame({"id": [2], "valor": pl.Series(values).slice(1)}), mode)
+    assert read(steps) == read(whole) and all(token.startswith("h1:") for _, token in read(steps))
+    if typed is str:
+        with pytest.raises(ContractError, match="cpf"):
+            write(steps, pl.DataFrame({"id": [3], "valor": ["123"]}), mode)
 
 
 # --- bancos ----------------------------------------------------------------------
