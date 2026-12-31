@@ -248,7 +248,7 @@ def test_service_may_parse_a_response_in_memory_but_not_read_a_path():
 def test_folder_above_the_project_does_not_turn_the_scan_off(tmp_path, above):
     root = tmp_path / above / "projeto"
     root.mkdir(parents=True)
-    (root / "ler.py").write_text('import pandas as pd\nx = pd.read_parquet("clear/x.parquet")\nm = "joao.silva@gmail.com"\n')
+    (root / "ler.py").write_text('import pandas as pd\nx = pd.read_parquet("clear/x.parquet")\nm = "joao.silva@empresa-inventada.com.br"\n')
     assert [h.file for h in scan.lake_bypass(root, [root], [])] == ["ler.py"]
     assert [h.kind for h in scan.personal_data(root, [])] == ["e-mail"]
 
@@ -256,7 +256,7 @@ def test_folder_above_the_project_does_not_turn_the_scan_off(tmp_path, above):
 def _project_with_a_leak(root):
     lib = root / "corp_data"
     lib.mkdir(parents=True)
-    (lib / "ler.py").write_text('import pandas as pd\nx = pd.read_parquet("clear/x.parquet")\nm = "joao.silva@gmail.com"\n')
+    (lib / "ler.py").write_text('import pandas as pd\nx = pd.read_parquet("clear/x.parquet")\nm = "joao.silva@empresa-inventada.com.br"\n')
     return lib
 
 
@@ -285,3 +285,22 @@ def test_scan_reaches_what_git_does_not_list(tmp_path, monkeypatch, case):
         monkeypatch.setenv("LAKE_LOCAL_ROOT", str(root if case == "lake na raiz" else root.parent))
     assert [h.file for h in scan.lake_bypass(root, [lib], [lib])] == ["corp_data/ler.py"]
     assert [h.kind for h in scan.personal_data(root, [lib])] == ["e-mail"]
+
+
+def test_submodule_that_was_not_cloned_is_a_warning(tmp_path):
+    """Um clone sem --recurse-submodules (o padrão do actions/checkout) prendia a varredura num laço."""
+    theme, project, clone = (tmp_path / name for name in ("tema", "projeto", "clone"))
+    lib = _project_with_a_leak(project)
+    theme.mkdir()
+    (theme / "leia.md").write_text("tema")
+    for folder in (theme, project):
+        _git(folder, "init")
+    _git(theme, "add", "-A")
+    _git(theme, "commit", "-m", "x")
+    _git(project, "-c", "protocol.file.allow=always", "submodule", "add", str(theme), "docs_tema")
+    _git(project, "add", "-A")
+    _git(project, "commit", "-m", "x")
+    _git(tmp_path, "clone", str(project), str(clone))
+    hits = scan.personal_data(clone, [clone / lib.name])
+    assert [(h.file, h.kind) for h in hits] == [("corp_data/ler.py", "e-mail"), ("docs_tema", scan.SKIPPED)]
+    assert [(h.file, h.kind) for h in scan.lake_bypass(clone, [clone / lib.name], [])][-1] == ("docs_tema", scan.SKIPPED)

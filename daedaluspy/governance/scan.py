@@ -152,13 +152,17 @@ def _listed_files(root: Path, code_dirs: Sequence[Path], excluded: Set[Path], fo
     Os arquivos do git, ou a árvore. O git não entra num submódulo nem num repositório dentro do projeto (lista só a
     pasta), e um repositório acima pode ignorar o projeto ou uma lib: o que ele não lista é varrido pela árvore.
     """
-    listed = _git_files(root, found)
+    # dentro de um submódulo que não foi baixado, o git devolve a própria pasta
+    listed = [path for path in _git_files(root, found) or [] if path.resolve() != root.resolve()]
     if not listed:
         return set(_tree_files(root, root, excluded, found))
     files: Set[Path] = set()
     for path in listed:
         if path.is_dir() and not path.is_symlink():
-            files.update(_listed_files(path, (), excluded, found))
+            inside = _listed_files(path, (), excluded, found)
+            if not inside and not any(path.iterdir()):
+                found.append(Hit(_relative(root, path), 0, SKIPPED, "submódulo não baixado (git submodule update --init)"))
+            files.update(inside)
         else:
             files.add(path)
     for folder in {Path(code).resolve() for code in code_dirs}:
