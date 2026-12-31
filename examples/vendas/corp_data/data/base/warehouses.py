@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/warehouses.py v2.3.0 sha256:af2d083cc4aa72ff
+# daedaluspy-template: data/base/warehouses.py v2.3.0 sha256:4103fa2338c9188a
 """
 Tabelas registradas no catálogo de cada plataforma: Databricks (Unity Catalog), Snowflake, BigQuery, Redshift,
 Glue (Iceberg), Synapse e Fabric. O dev declara o provedor na entidade; o resto é igual às outras tabelas.
@@ -228,7 +228,7 @@ class WarehouseHandler(TableHandler):
         column = self._quote(t.partition)
         found = self._run(session, f"SELECT {column}, COUNT(*), {written} FROM {self._name(t)} "  # noqa: S608
                                    f"GROUP BY {column} ORDER BY {column}")
-        return [TablePart(value, int(rows), self._when(moment)) for value, rows, moment in found]
+        return self._known_parts(t, [TablePart(value, int(rows), self._when(moment)) for value, rows, moment in found])
 
     def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
         with self._staged(session, t, data) as source:
@@ -248,11 +248,15 @@ class WarehouseHandler(TableHandler):
             if mode == "overwrite":
                 self._run(session, f"DELETE FROM {target} WHERE {where}")  # noqa: S608
             elif mode == "merge":
-                same = " AND ".join(f"s.{self._quote(k)} = {target}.{self._quote(k)}" for k in keys)
+                same = " AND ".join(self._same_key(t, f"s.{self._quote(k)}", f"{target}.{self._quote(k)}", k) for k in keys)
                 self._run(session, f"DELETE FROM {target} WHERE {where} "  # noqa: S608
                                    f"AND EXISTS (SELECT 1 FROM {source} s WHERE {same})")
             self._run(session, f"INSERT INTO {target} ({self._list(names)}) "  # noqa: S608
                                f"SELECT {self._list(names)} FROM {source}")
+
+    def _same_key(self, t: TableRef, arrived: str, saved: str, key: str) -> str:
+        """A condição de que a chave é a mesma."""
+        return f"{arrived} = {saved}"
 
     def _lock(self, session: Any, t: TableRef) -> None:
         """Faz esperar outra gravação na mesma tabela, onde a plataforma tem como."""
@@ -450,6 +454,11 @@ class SnowflakeHandler(WarehouseHandler):
     TYPES = {"inteiro": "NUMBER(38,0)", "real": "FLOAT", "booleano": "BOOLEAN", "data": "DATE", "data e hora": "TIMESTAMP_NTZ",
              "utc": "TIMESTAMP_TZ", "texto": "VARCHAR"}
 
+    @staticmethod
+    def _same_kind(existing: str, declared: str) -> bool:
+        """BIGINT e DECIMAL(38,0) são o mesmo NUMBER(38,0) no Snowflake."""
+        return existing == declared or (existing == "inteiro" and declared == "decimal(38,0)")
+
     def _fold(self, name: str) -> str:
         return name.upper()  # como o Snowflake guarda nome sem aspas: VENDAS.VENDA e vendas.venda são a mesma tabela
 
@@ -590,6 +599,13 @@ class SynapseHandler(WarehouseHandler):
     STAGING_OPTIONS: ClassVar[str] = " WITH (DISTRIBUTION = ROUND_ROBIN, HEAP)"
     TEXT_LIMIT: ClassVar[Tuple[int, str]] = (4000, "utf-16-le")  # caracteres de 2 bytes
     PARAMETERS: ClassVar[int] = 2000  # o servidor aceita 2.100 por comando
+
+    def _same_key(self, t: TableRef, arrived: str, saved: str, key: str) -> str:
+        """No T-SQL, ``=`` não vê maiúscula nem espaço no fim: ``001A`` e ``001a`` seriam a mesma chave. Os bytes veem."""
+        same = f"{arrived} = {saved}"
+        if _type_kind(t.schema.field(key).type) != "texto":
+            return same
+        return f"{same} AND CAST({arrived} AS VARBINARY(8000)) = CAST({saved} AS VARBINARY(8000))"
 
     def _text(self, value: str) -> str:
         return "N" + super()._text(value)
@@ -829,7 +845,7 @@ class BigQueryHandler(TableHandler):
             return [TablePart(None, int(rows), _moment(moment))]
         found = self._query(session, t, f"SELECT `{t.partition}` AS p, COUNT(*) AS n, {written} AS w "  # noqa: S608
                                         f"FROM `{self._id(t)}` GROUP BY p ORDER BY p")
-        return [TablePart(value, int(rows), _moment(moment)) for value, rows, moment in found]
+        return self._known_parts(t, [TablePart(value, int(rows), _moment(moment)) for value, rows, moment in found])
 
     def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
         """Carrega numa tabela de vida curta e troca a parte com um MERGE, que o BigQuery aplica inteiro ou não aplica."""

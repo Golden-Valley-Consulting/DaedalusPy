@@ -13,6 +13,7 @@ o erro de permissão é simulado no ponto exato em que o sistema operacional o d
 import json
 import logging
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -250,3 +251,37 @@ def test_folder_above_the_project_does_not_turn_the_scan_off(tmp_path, above):
     (root / "ler.py").write_text('import pandas as pd\nx = pd.read_parquet("clear/x.parquet")\nm = "joao.silva@gmail.com"\n')
     assert [h.file for h in scan.lake_bypass(root, [root], [])] == ["ler.py"]
     assert [h.kind for h in scan.personal_data(root, [])] == ["e-mail"]
+
+
+def _project_with_a_leak(root):
+    lib = root / "corp_data"
+    lib.mkdir(parents=True)
+    (lib / "ler.py").write_text('import pandas as pd\nx = pd.read_parquet("clear/x.parquet")\nm = "joao.silva@gmail.com"\n')
+    return lib
+
+
+def _git(folder, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],  # noqa: S603, S607
+                   cwd=folder, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("case", ["repositório dentro", "ignorado por cima", "lib ignorada", "lake na raiz", "lake acima"])
+def test_scan_reaches_what_git_does_not_list(tmp_path, monkeypatch, case):
+    root = tmp_path / "casa" / "projeto"
+    lib = _project_with_a_leak(root)
+    if case == "repositório dentro":  # como um submódulo: o git de fora lista só a pasta
+        _git(root, "init")
+        _git(lib, "init")
+        _git(lib, "add", "-A")
+        _git(lib, "commit", "-m", "x")
+    elif case == "ignorado por cima":
+        _git(root.parent, "init")
+        (root.parent / ".gitignore").write_text("projeto/\n")
+    elif case == "lib ignorada":
+        _git(root, "init")
+        (root / ".gitignore").write_text("corp_data/\n")
+        (root / "leia.md").write_text("x")
+    else:
+        monkeypatch.setenv("LAKE_LOCAL_ROOT", str(root if case == "lake na raiz" else root.parent))
+    assert [h.file for h in scan.lake_bypass(root, [lib], [lib])] == ["corp_data/ler.py"]
+    assert [h.kind for h in scan.personal_data(root, [lib])] == ["e-mail"]

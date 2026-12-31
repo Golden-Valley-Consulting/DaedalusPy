@@ -6,11 +6,9 @@ import inspect
 import numbers
 import re
 import time as _time
-import traceback
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
-from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -39,12 +37,10 @@ from daedaluspy.lib_template.tools.frames import is_frame, is_pandas, to_polars
 from daedaluspy.lib_template.tools.logger.redact import (
     Identifier,
     scrub_text,
-    verbose_log,
-    verbose_text,
 )
 from daedaluspy.lib_template.tools.text import plural
 
-from .config import _SOURCE_NAME, Source, _is_entity_class, _position, guarded_text
+from .config import _SOURCE_NAME, Source, _closed_error, _is_entity_class, guarded_text
 from .errors import DataCheckFailed, PipelineConfigError, PipelineError, StepFailed, StepReturnError
 
 if TYPE_CHECKING:
@@ -219,15 +215,19 @@ class ProcessStep(ABC):
     def run(self, data: PipelineData, number: Optional[int] = None, total: Optional[int] = None) -> StepResult:
         """Template Method: mede tempo e linhas, confere o retorno, troca data.target e levanta StepFailed se falhar."""
         engine = data._engine
-        before = data.target
-        rows_in = engine.count(before)
-        columns_in = engine.columns(before)
+        rows_in = 0
+        columns_in: Sequence[str] = ()
         self.__dict__["_metrics"] = []
         started = _time.perf_counter()
         try:
+            before = data.target
+            rows_in = engine.count(before)
+            columns_in = engine.columns(before)
             output = self.execute(data.for_step(self))
             if not engine.is_frame(output):
                 raise _return_error(self, output, engine.name)
+            columns_out = engine.columns(output)
+            rows_out = engine.count(output)  # o Spark só faz a conta aqui: o erro dela também é o do step
         except Exception as exc:
             result = StepResult(
                 step=self.name,
@@ -249,7 +249,6 @@ class ProcessStep(ABC):
                 metrics=tuple(self.__dict__.get("_metrics", ())),
             )
             raise StepFailed(self.name, number, total, exc, result) from exc
-        columns_out = engine.columns(output)
         data.target = output
         return StepResult(
             step=self.name,
@@ -257,7 +256,7 @@ class ProcessStep(ABC):
             number=number,
             total=total,
             rows_in=rows_in,
-            rows_out=engine.count(output),
+            rows_out=rows_out,
             duration_s=_time.perf_counter() - started,
             columns_added=tuple(shown_column_names([c for c in columns_out if c not in columns_in])),
             columns_removed=tuple(shown_column_names([c for c in columns_in if c not in columns_out])),
@@ -265,18 +264,6 @@ class ProcessStep(ABC):
             metrics=tuple(self.__dict__.get("_metrics", ())),
             output=output,
         )
-
-
-def _code_location(exc: BaseException, step: Optional[type]) -> str:
-    """``steps.py:21``: a última linha do arquivo do step no traceback (o código do usuário, nunca dado)."""
-    if step is None:
-        return ""
-    try:
-        source = inspect.getsourcefile(step)
-    except TypeError:
-        return ""
-    frames = [f for f in traceback.extract_tb(exc.__traceback__) if source and f.filename == source]
-    return f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
 
 
 def _return_error(step: ProcessStep, output: Any, engine: str) -> StepReturnError:
@@ -327,21 +314,6 @@ def _step_hint(exc: BaseException, step: ProcessStep, data: PipelineData) -> str
         text = ", ".join(shown) or "(nenhuma coluna)"
         lines.append(f"\n  {label} tem: {text}" + (f" (e {others} fora do contrato)" if others else ""))
     return "\n  dica: se o step procurou uma coluna, estas são as que existem" + "".join(lines)
-
-
-def _closed_error(
-    exc: BaseException, origin: str, step: Optional[type], identifiers: Sequence[Identifier] = ()
-) -> str:
-    """Erro de um step que leu dado aberto de fora do lake mascarado (AUD-37."""
-    where = ", ".join(part for part in (_code_location(exc, step), _position(exc)) if part)
-    shown = verbose_text(str(exc), identifiers)
-    verbose_log.debug("%s %s (%s): %s", type(exc).__name__, origin, where or "-", shown)
-    return (
-        f"{type(exc).__name__} {origin}"
-        + (f" ({where})" if where else "")
-        + "; o texto da exceção não é guardado (pode ter valor do dado de origem): rode com --verbose "
-        "para vê-lo no terminal"
-    )
 
 
 def _describe_error(

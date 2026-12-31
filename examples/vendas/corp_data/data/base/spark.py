@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/spark.py v2.3.0 sha256:6c2caf63ce15ff4a
+# daedaluspy-template: data/base/spark.py v2.3.0 sha256:3ab013f395dd18d1
 """
 Gravação direta pelo Spark: cada nó confere, mascara e grava a sua parte (Parquet, Delta e Unity Catalog).
 
@@ -254,6 +254,69 @@ class WriteBatches:
             yield from _to_arrow(frame.select(self.schema.names), types).to_batches()
 
 
+# --- o tipo comum de duas gravações -------------------------------------------------------
+
+
+def _is_nested(kind: Any) -> bool:
+    from pyspark.sql import types as T  # noqa: N812
+
+    return isinstance(kind, (T.ArrayType, T.MapType, T.StructType, T.BinaryType))  # em texto, o binário também se perde
+
+
+def _common_type(one: Any, other: Any) -> Any:
+    """O tipo que guarda os dois sem mudar nenhum valor; ``None`` se não há."""
+    from pyspark.sql import types as T  # noqa: N812
+
+    if one == other or isinstance(other, T.NullType):
+        return one
+    if isinstance(one, T.NullType):
+        return other
+    if {type(one), type(other)} == {T.TimestampType, T.TimestampNTZType}:
+        return T.TimestampNTZType()
+    whole = {T.ByteType: 3, T.ShortType: 5, T.IntegerType: 10, T.LongType: 19}
+    if type(one) in whole and type(other) in whole:
+        return max(one, other, key=lambda kind: whole[type(kind)])
+    if {type(one), type(other)} == {T.FloatType, T.DoubleType}:
+        return T.DoubleType()
+    sizes = [(k.precision, k.scale) if isinstance(k, T.DecimalType) else (whole.get(type(k), 0), 0) for k in (one, other)]
+    if all(precision for precision, _ in sizes):
+        scale = max(s for _, s in sizes)
+        precision = scale + max(p - s for p, s in sizes)
+        return T.DecimalType(precision, scale) if precision <= 38 else None
+    if isinstance(one, T.ArrayType) and isinstance(other, T.ArrayType):
+        item = _common_type(one.elementType, other.elementType)
+        return None if item is None else T.ArrayType(item, True)
+    if isinstance(one, T.MapType) and isinstance(other, T.MapType):
+        key, value = _common_type(one.keyType, other.keyType), _common_type(one.valueType, other.valueType)
+        return None if key is None or value is None else T.MapType(key, value, True)
+    if isinstance(one, T.StructType) and isinstance(other, T.StructType):
+        left, right = {f.name: f.dataType for f in one.fields}, {f.name: f.dataType for f in other.fields}
+        fields = {n: _common_type(left.get(n, T.NullType()), right.get(n, T.NullType())) for n in [*left, *right]}
+        return None if None in fields.values() else T.StructType([T.StructField(n, kind) for n, kind in fields.items()])
+    return None
+
+
+def _as_type(column: Any, kind: Any, common: Any) -> Any:
+    """A coluna no tipo comum. O campo entra pelo nome (o ``cast`` do Spark casa os campos pela posição)."""
+    from pyspark.sql import functions as F  # noqa: N812
+    from pyspark.sql import types as T  # noqa: N812
+
+    if kind == common or isinstance(kind, T.NullType):
+        return column.cast(common)
+    if isinstance(common, T.ArrayType):
+        return F.transform(column, lambda item: _as_type(item, kind.elementType, common.elementType)).cast(common)
+    if isinstance(common, T.MapType):
+        return F.transform_values(F.transform_keys(column, lambda k, _: _as_type(k, kind.keyType, common.keyType)),
+                                  lambda _, v: _as_type(v, kind.valueType, common.valueType)).cast(common)
+    if isinstance(common, T.StructType):
+        given = {f.name: f.dataType for f in kind.fields}
+        fields = [_as_type(column.getField(f.name), given[f.name], f.dataType) if f.name in given else F.lit(None).cast(f.dataType)
+                  for f in common.fields]
+        return F.when(column.isNull(), F.lit(None)).otherwise(
+            F.struct(*[field.alias(f.name) for field, f in zip(fields, common.fields, strict=True)])).cast(common)
+    return column.cast(common)
+
+
 # --- o que roda no driver -----------------------------------------------------------------
 
 
@@ -446,24 +509,34 @@ class SparkWriter:
                                     how="left_anti").drop(*names)
         return self._same_types(existing, frame)
 
-    @staticmethod
-    def _same_types(existing: Any, new: Any) -> Any:
-        """A união das linhas; coluna com tipo diferente vai como texto, e o contrato converte de novo."""
+    @classmethod
+    def _same_types(cls, existing: Any, new: Any) -> Any:
+        """A união das linhas. Coluna simples com tipo diferente vai como texto, e o contrato converte de novo."""
         from pyspark.sql import functions as F  # noqa: N812
 
         kinds = {f.name: f.dataType for f in new.schema.fields}
-        differ = [f.name for f in existing.schema.fields if f.name in kinds and kinds[f.name] != f.dataType]
-        for name in differ:
-            types = {existing.schema[name].dataType.typeName(), kinds[name].typeName()}
-            common = "timestamp_ntz" if types == {"timestamp", "timestamp_ntz"} else "string"
-            existing = existing.withColumn(name, F.col(f"`{name}`").cast(common))
-            new = new.withColumn(name, F.col(f"`{name}`").cast(common))
+        for item in existing.schema.fields:
+            name = item.name
+            if name not in kinds or kinds[name] == item.dataType:
+                continue
+            common = _common_type(item.dataType, kinds[name])
+            if common is None and any(_is_nested(kind) for kind in (item.dataType, kinds[name])):
+                raise StorageUnsupported(
+                    f"A coluna {name} já está gravada como {item.dataType.simpleString()} e chega como {kinds[name].simpleString()}. "
+                    "Como texto, ela perderia os nomes dos campos. Como corrigir: converta a coluna no step. Nada foi gravado.")
+            column = F.col(f"`{name}`")
+            if common is None:
+                existing, new = existing.withColumn(name, column.cast("string")), new.withColumn(name, column.cast("string"))
+            else:
+                existing = existing.withColumn(name, _as_type(column, item.dataType, common))
+                new = new.withColumn(name, _as_type(column, kinds[name], common))
         return existing.unionByName(new, allowMissingColumns=True)
 
     # --- gravação ---------------------------------------------------------------------
     def _output(self, entity: BaseEntity, frame: Any, mask_key: Any, masked: Set[str]) -> Any:
         """O alvo como vai para o disco, com as marcas da máscara no metadata das colunas."""
         import pyarrow as pa
+        from pyspark.sql import functions as F  # noqa: N812
         from pyspark.sql import types as T  # noqa: N812
         from pyspark.sql.pandas.types import from_arrow_schema, to_arrow_schema
 
@@ -474,6 +547,9 @@ class SparkWriter:
         extras = [f for f in frame.schema.fields if f.name not in schema.names]  # só no raw: nas outras camadas é erro antes daqui
         for item in to_arrow_schema(T.StructType([T.StructField(f.name, self._without_zone(f.dataType)) for f in extras])):
             schema = schema.append(item)
+        for item in extras:  # dentro de lista ou campo, quem tira o fuso é o Spark: no lote do nó a hora já viria em UTC
+            if _is_nested(item.dataType) and self._without_zone(item.dataType) != item.dataType:
+                frame = frame.withColumn(item.name, F.col(f"`{item.name}`").cast(self._without_zone(item.dataType)))
         kid = mask_key.key_id() if mask_key is not None else None
         fields = [
             T.StructField(f.name, f.dataType, True,
@@ -491,6 +567,8 @@ class SparkWriter:
             return T.TimestampNTZType()
         if isinstance(kind, T.ArrayType):
             return T.ArrayType(cls._without_zone(kind.elementType), kind.containsNull)
+        if isinstance(kind, T.MapType):
+            return T.MapType(cls._without_zone(kind.keyType), cls._without_zone(kind.valueType), kind.valueContainsNull)
         if isinstance(kind, T.StructType):
             return T.StructType([T.StructField(f.name, cls._without_zone(f.dataType), f.nullable) for f in kind.fields])
         return kind

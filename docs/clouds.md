@@ -441,7 +441,7 @@ doctor só confere: nada foi alterado."), no stderr e em `errors[]` do `--json`.
 - Os papéis acima seguem a documentação das plataformas, e os testes usam emuladores. Valide-os no
   primeiro deploy com `daedaluspy doctor --connection`.
 - O que não foi testado em Delta, Iceberg e SQL está em [Tabelas](tables.md#limites).
-- Com Spark, o alvo de uma partição é coletado no driver para validar e gravar um arquivo.
+- Com Spark, o alvo em CSV, JSON, Excel, Iceberg ou banco SQL, e o pipeline arquivo a arquivo, passam pelo driver.
   Partições muito grandes pedem um driver maior, ou um alvo particionado em mais datas.
 - `SparkFileSystem` precisa do Spark clássico (py4j). No Spark Connect e no serverless, use
   `from_env`.

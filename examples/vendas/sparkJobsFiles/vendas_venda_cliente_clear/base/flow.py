@@ -1,4 +1,4 @@
-# daedaluspy-template: base/flow.py v2.3.0 sha256:98e8076374e5ea56
+# daedaluspy-template: base/flow.py v2.3.0 sha256:788df3b7c9f1d898
 """
 ``FlowBuilder``: lê as fontes, roda os steps na ordem e grava o alvo; ``RunResult`` e ``RunSummary`` contam o
 que houve.
@@ -646,7 +646,9 @@ class FlowBuilder:
                 "failed",
                 started_at,
                 clock,
-                _describe_failure(exc, self._source_paths(), self.identifiers),
+                _describe_failure(
+                    exc, self._source_paths(), self.identifiers, self.data.raw_file if self.data is not None else None
+                ),
                 self._files,
                 exit_code=code,
             )

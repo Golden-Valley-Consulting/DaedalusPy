@@ -9,10 +9,12 @@ import inspect
 import logging
 import re
 import sys
+import traceback
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from functools import partial
+from pathlib import Path
 from types import MappingProxyType
 from typing import (
     Any,
@@ -310,6 +312,40 @@ def raise_read_failure(exc: BaseException, entity: Any, path: str, label: Option
 
 # "conversion from `str` to `i64` failed in column 'x' for 1 out of 2 values: ["Ana"]": o Polars repete os valores
 _POLARS_VALUES = re.compile(r"(\bout of \d+ values:)\s*\[.*", re.DOTALL)
+
+
+def _code_location(exc: BaseException, step: Optional[type]) -> str:
+    """``steps.py:21``: a última linha do arquivo do step no traceback (o código do usuário, nunca dado)."""
+    if step is None:
+        return ""
+    try:
+        source = inspect.getsourcefile(step)
+    except TypeError:
+        return ""
+    frames = [f for f in traceback.extract_tb(exc.__traceback__) if source and f.filename == source]
+    return f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
+
+
+def _closed_error(
+    exc: BaseException, origin: str, step: Optional[type], identifiers: Sequence[Identifier] = ()
+) -> str:
+    """Erro de um step que leu dado aberto de fora do lake mascarado (AUD-37."""
+    where = ", ".join(part for part in (_code_location(exc, step), _position(exc)) if part)
+    shown = verbose_text(str(exc), identifiers)
+    verbose_log.debug("%s %s (%s): %s", type(exc).__name__, origin, where or "-", shown)
+    return (
+        f"{type(exc).__name__} {origin}"
+        + (f" ({where})" if where else "")
+        + "; o texto da exceção não é guardado (pode ter valor do dado de origem): rode com --verbose "
+        "para vê-lo no terminal"
+    )
+
+
+def own_error(exc: BaseException) -> bool:
+    """A exceção é da lib ou do pipeline base, que já escrevem a mensagem sem valor do dado?"""
+    lib = BaseEntity.__module__.rpartition(".data.base.")[0]
+    bases = (__name__.rpartition(".")[0], *(f"{lib}.{part}" for part in ("data.base", "config", "governance", "tools")))
+    return type(exc).__module__.startswith(tuple(f"{base}." for base in bases))
 
 
 def guarded_text(

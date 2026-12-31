@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.3.0 sha256:f7a3ee9773f05bfd
+# daedaluspy-template: data/base/entity.py v2.3.0 sha256:6fa651f02a8192f6
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -859,11 +859,12 @@ class BaseEntity:
             return handler.load(table, self._table_part(path))
         return self._load_file(path, storage_client)
 
-    def _load_file(self, path: str, storage_client: Any) -> Any:
-        """O arquivo da partição, ou as partes que o Spark gravou, juntas."""
+    def _load_file(self, path: str, storage_client: Any, exact: bool = False) -> Any:
+        """O arquivo da partição, ou as partes que o Spark gravou, juntas. ``exact``: para regravar, sem adivinhar tipo."""
+        load = self.file_handler.read_exact if exact else self.file_handler.read_data
+
         def read(paths: Sequence[str]) -> List[Any]:
-            return [self.file_handler.read_data(self.storage_provider.get_data_buffer(p, storage_client), self._read_dtypes())
-                    for p in paths]
+            return [load(self.storage_provider.get_data_buffer(p, storage_client), self._read_dtypes()) for p in paths]
 
         parts = self.part_paths(path, storage_client)
         try:
@@ -878,7 +879,7 @@ class BaseEntity:
     def _save_table(self, data: Any, path: str, storage_client: Any, mode: str = "overwrite") -> None:
         """Grava as linhas na parte da tabela que ``path`` diz, com as colunas da lib."""
         handler, table = self._table(storage_client)
-        part = self._table_part(path)
+        part = self._required_part(table, path)
         frame = to_polars(data)
         columns = [frame[c] if c in frame.columns else pl.Series(c, [None] * len(frame), dtype=pl.Null) for c in table.contract]
         if table.partition is not None:
@@ -889,7 +890,14 @@ class BaseEntity:
 
     def _delete_table_part(self, path: str, storage_client: Any) -> None:
         handler, table = self._table(storage_client)
-        handler.delete(table, self._table_part(path))
+        handler.delete(table, self._required_part(table, path))
+
+    def _required_part(self, table: TableRef, path: str) -> Any:
+        """A parte que ``path`` diz. Sem ela, numa tabela com partes, a gravação trocaria a tabela inteira."""
+        part = self._table_part(path)
+        if part is None and table.partition is not None:
+            raise StorageUnsupported(f"{self.name}: o caminho não diz a parte ({table.partition}) da tabela {table.name}. Nada foi alterado.")
+        return part
 
     def _purge_table(self, storage_client: Any) -> None:
         """Apaga as versões antigas da tabela: depois da retenção, o histórico não pode guardar o que ela apagou."""
@@ -984,9 +992,19 @@ class BaseEntity:
             key = str(column)
             values = df[key] if key in present else pl.Series(key, [None] * len(df), dtype=pl.Null)
             try:
-                if column.has_default:
-                    values = self._with_default(values, column)
-                out.append(text(values) if key in masked else _convert_series(values, column))
+                if key in masked:
+                    out.append(text(self._with_default(values, column) if column.has_default else values))
+                    continue
+                nulls = null_mask(values)
+                found = _convert_series(values, column)
+                if column.has_default and column.default is not None and nulls.any():
+                    # os dois já no tipo do contrato: no tipo que chegou, o padrão 0.5 viraria 0 numa coluna de inteiros
+                    padding = _convert_series(series_of(key, [column.default]), column)
+                    if column.dtype is None and padding.dtype != found.dtype:
+                        found = self._with_default(values, column)
+                    else:
+                        found = found.zip_with(~nulls, padding.new_from_index(0, len(found)))
+                out.append(found)
             except (ValueError, TypeError, InvalidOperation, OverflowError):
                 problems.append(self._type_problem(column, df))
         if problems:
@@ -1002,7 +1020,10 @@ class BaseEntity:
         if values.dtype == pl.Null:
             return series_of(values.name, [column.default] * len(values))
         try:
-            filled = pl.Series(values.name, [column.default]).cast(values.dtype)
+            given = pl.Series(values.name, [column.default])
+            filled = given.cast(values.dtype)
+            if filled.dtype != pl.String and filled.cast(given.dtype)[0] != column.default:
+                raise TypeError("o tipo que veio perderia parte do padrão")
             return values.zip_with(~nulls, pl.select(pl.repeat(filled[0], len(values), dtype=values.dtype)).to_series())
         except (pl.exceptions.PolarsError, TypeError):  # o padrão não cabe no tipo que veio: o contrato converte
             return series_of(values.name, [column.default if is_null(v) else v for v in values.to_list()])
@@ -1285,7 +1306,7 @@ class BaseEntity:
             )
         if not self.path_exists(path, storage_client):
             return None
-        data = self._load_file(path, storage_client)
+        data = self._load_file(path, storage_client, exact=True)
         return self._coerce(data) if self.is_typed() else data
 
     def comparable_keys(self, data: pl.DataFrame, mask_key: Optional[MaskKey]) -> pl.DataFrame:

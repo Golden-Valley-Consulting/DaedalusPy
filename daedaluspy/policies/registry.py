@@ -7,6 +7,7 @@ suas com ``registry.register(MinhaPolitica())``. As políticas da empresa
 """
 from typing import Any, Dict, Iterable, List, Optional
 
+from daedaluspy._validation import DaedalusError
 from daedaluspy.policies.base import ERROR, Finding, LibPolicy, Policy
 
 # Módulos com políticas nativas; cada um expõe POLICIES (classes de Policy). Um por linha.
@@ -50,6 +51,11 @@ class PolicyRegistry:
         registry = PolicyRegistry(self)
         for lib in manifest.libs:
             for rule in lib.policies:
+                if rule.code in registry._policies:
+                    raise DaedalusError(
+                        f"a política {rule.code} da lib {lib.name} repete o código de outra política.", exit_code=1,
+                        code="POLICY_DUPLICATE", where=f"{lib.name}/governance/policies.py",
+                        fix="troque o código da @policy por um que ninguém usa (ex.: ACME-02)")
                 registry.register(LibPolicy(lib.name, rule))
         return registry
 
