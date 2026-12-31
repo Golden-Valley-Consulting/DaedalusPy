@@ -45,6 +45,7 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   O arquivo que falhou e foi corrigido na origem volta a ser processado, mesmo com `reprocess_changed_files=False`.
   Isso vale também para o arquivo renomeado, para a chave de máscara trocada e para o arquivo que saiu da origem. `Window.latest()` na fonte
   arquivo a arquivo lê a última data com arquivo; antes, lia só o dia do run.
+  Um arquivo com erro não para mais os outros quando o alvo é MERGE, e a mesma entidade pode ser lida inteira e arquivo a arquivo no mesmo pipeline.
 - **`optional` com `Window.latest()`**: a fonte ainda sem partição entra vazia, em vez de parar o run.
 - **`--exclude`** tira mesmo o pipeline. Se a entidade que ele grava continuava na seleção, `run`, `build` e `backfill` o executavam. O
   comando que o `backfill` sugere para reprocessar as datas que falharam também leva o `--exclude`.
@@ -59,7 +60,8 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - **`governance quality`**: uma entidade só com `freshness` medida não é mais aprovada.
 - **Política da empresa que não carrega** agora é erro no `check`. Antes, as regras dela ficavam de fora sem aviso.
 - **Projeto dentro de uma pasta `tests` ou `governance`**: o nome da pasta de cima não desliga mais a varredura de privacidade.
-- **Lib em submódulo git**, ou ignorada pelo git, também passa pela varredura de privacidade do `check`.
+- **Lib em submódulo git**, ou ignorada pelo git, também passa pela varredura de privacidade do `check`. O submódulo
+  que não foi baixado sai como aviso.
 - **`create-step`**: o teste gerado importa a fonte com o apelido do config, e a descrição que quebraria o `steps.py` é recusada.
   Fonte repetida no `--reads` entra uma vez só. O `create-pipeline` recusa fonte com nome que o código gerado já usa, como `target` ou `data`.
 - **README do pipeline com Fabric Warehouse**: mostra `FabricWarehouseConfig.from_env(..., database=...)`. O nome antigo, `warehouse=`,

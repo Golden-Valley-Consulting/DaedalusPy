@@ -1,4 +1,4 @@
-# daedaluspy-template: base/each_file.py v2.3.0 sha256:71421d55ed3d4515
+# daedaluspy-template: base/each_file.py v2.3.0 sha256:554ebca2d64b29bd
 """Arquivo a arquivo (``Source.each_file``): uma saída por arquivo de origem e o controle em ``_control/``."""
 
 from __future__ import annotations
@@ -208,6 +208,11 @@ class FileLedger:
     def get(self, source_key: str) -> Optional[FileRecord]:
         return self.records().get(source_key)
 
+    def processed(self, source_key: str) -> Optional[FileRecord]:
+        """O registro do arquivo a arquivo. O da leitura inteira, sem etag, só guarda o nome."""
+        record = self.get(source_key)
+        return record if record is not None and record.etag else None
+
     def by_output(self, name: str) -> Optional[FileRecord]:
         """O registro cujo nome fora do raw é ``name`` (o ``output_name`` ou o nome da saída gravada)."""
         for record in self.records().values():
@@ -221,7 +226,9 @@ class FileLedger:
         names |= {r.output_path.rsplit("/", 1)[-1] for r in self.records().values() if r.output_path}
         return names
 
-    def predecessor(self, date_reference: str, etag: str, current: Set[str]) -> Optional[FileRecord]:
+    def predecessor(
+        self, date_reference: str, etag: str, current: Set[str], taken: Sequence[FileRecord] = ()
+    ) -> Optional[FileRecord]:
         """O registro do mesmo arquivo de origem com outra chave (AUD-39): renomeado, ou com outra chave de máscara."""
         candidates = [
             r
@@ -230,8 +237,9 @@ class FileLedger:
             and r.etag == etag
             and (r.output_path or r.leftover or r.status == FILE_PENDING)
             and r.source_key not in current
+            and not any(r is other for other in taken)
         ]
-        return candidates[0] if len(candidates) == 1 else None
+        return candidates[0] if candidates else None  # com mais de um, o conteúdo é o mesmo: serve qualquer um
 
     def record(self, record: FileRecord, replaces: Optional[FileRecord] = None) -> None:
         """Atualiza o registro do arquivo e grava o controle inteiro (troca o arquivo de uma vez)."""
@@ -241,7 +249,7 @@ class FileLedger:
         """Vários registros numa gravação só do controle (a leitura inteira grava os nomes novos de uma vez)."""
         current = self.records()
         for old in replaces:
-            if old.source_key and current.get(old.source_key) is old:
+            if old.source_key:
                 current.pop(old.source_key, None)
             self._dropped = [r for r in self._dropped if r is not old]
         for record in records:
@@ -388,11 +396,16 @@ class EachFileRun:
             except Exception as exc:  # o arquivo sumiu entre a listagem e o stat: sem o nome de origem (AUD-45)
                 raise_read_failure(exc, item.entity, item.path)
 
+        taken: List[FileRecord] = []
+
         def replaces(item: _InputFile, etag: str) -> Optional[FileRecord]:
-            previous = ledger.get(item.key)
+            previous = ledger.processed(item.key)
             if previous is not None and (previous.output_path or previous.leftover):
                 return previous
-            return ledger.predecessor(item.day.isoformat(), etag, current)
+            found = ledger.predecessor(item.day.isoformat(), etag, current, taken)
+            if found is not None:
+                taken.append(found)
+            return found
 
         if only is not None:
             item = self.find(source, only, ledger, window)
@@ -409,7 +422,7 @@ class EachFileRun:
         plan = []
         for item in window:
             etag = stat(item).etag
-            previous = ledger.get(item.key)
+            previous = ledger.processed(item.key)
             if previous is None:
                 change, process = "novo", True
             elif previous.etag != etag:
@@ -490,18 +503,26 @@ class EachFileRun:
         return prior.output_path if from_old_ledger or self._recordable(prior.output_path) else None
 
     def _settle_missing(self, source: Source, ledger: FileLedger, current: Set[str]) -> None:
-        """As saídas que sobraram de um arquivo que já saiu da origem: ele não volta na janela para tentar de novo."""
+        """
+        O que sobrou de um arquivo que já saiu da origem, e por isso não volta na janela: a saída antiga que não foi
+        apagada e a nova de um run que caiu antes de confirmá-la (a anterior continua valendo).
+        """
         target = self.flow.config.target
         window, today = source.window or Window.day(), self.flow._require_date()
         days = window.dates(today)
         for record in list(ledger.records().values()):
-            if not record.leftover or record.source_key in current:
+            unconfirmed = record.status == FILE_PENDING and record.output_path is not None
+            if record.source_key in current or not (record.leftover or unconfirmed):
                 continue
             day = date.fromisoformat(record.date_reference)
             if day not in days and not (window.kind == "latest" and day <= today):
                 continue
-            _, kept = self._remove(target.entity_for(day), self.flow._client(target), record.leftover)
-            ledger.record(replace(record, leftover=tuple(kept)))
+            entity, paths = target.entity_for(day), list(record.leftover)
+            if unconfirmed and isinstance(entity.save_by, SaveByFile):
+                paths.append(entity.path_by_file(record.output_name))
+            _, kept = self._remove(entity, self.flow._client(target), [p for p in paths if p != record.output_path])
+            status = "failed" if unconfirmed else record.status  # se o arquivo voltar à origem, é processado de novo
+            ledger.record(replace(record, leftover=tuple(kept), status=status))
             if kept:
                 self.flow._files.append(
                     {
@@ -545,7 +566,8 @@ class EachFileRun:
         taken: Dict[date, Set[str]] = {}
         try:
             if only is None:
-                self._settle_missing(source, ledger, {entry["item"].key for entry in plan})
+                followed = [entry["replaces"].source_key for entry in plan if entry["replaces"] is not None]
+                self._settle_missing(source, ledger, {*followed, *(entry["item"].key for entry in plan)})
             for entry in plan:
                 self._run_one(source_name, entry, ledger, shared, taken)
         finally:
@@ -566,7 +588,7 @@ class EachFileRun:
     ) -> None:
         """Um arquivo de entrada: nome fora do raw → steps → gravação → saída antiga apagada → controle."""
         item: _InputFile = entry["item"]
-        previous = ledger.get(item.key)
+        previous = ledger.processed(item.key)
         if not entry["process"]:
             if entry["change"] == "alterado":
                 self.flow._files.append(
@@ -659,7 +681,8 @@ class EachFileRun:
         """O erro de um arquivo, para o controle e o ``run_results.json``: sem valor do dado e sem o nome de origem."""
         raw_file = self.flow.data.raw_file if self.flow.data is not None else None
         text = _describe_failure(exc, self.flow._source_paths(), self.flow.identifiers, raw_file)
-        paths = [item.path, self._old_name_path(item)]
+        by_file = isinstance(self._naming_entity(item).save_by, SaveByFile)
+        paths = [item.path, *([self._old_name_path(item)] if by_file else [])]
         hidden = hide_source_names(text, {path: hidden_name_path(path, split_extension(path)[1]) for path in paths})
         if hidden is None and _is_io_error(exc):
             return f"FALHOU: {type(exc).__name__}: o texto da exceção não é guardado (tem o nome do arquivo de origem)."
