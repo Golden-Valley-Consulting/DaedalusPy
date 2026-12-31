@@ -135,6 +135,8 @@ A entidade já descreve o dado, e a lib leva essa descrição para onde as pesso
 
 - **Uma transação por gravação.** Quem lê vê a versão anterior ou a nova, nunca a metade.
   `WriteMode.APPEND` e `WriteMode.MERGE` rodam na mesma transação.
+- **O `MERGE` diferencia maiúscula e acento na chave**, mesmo num banco que não diferencia. No SQL Server, no Synapse e no Fabric,
+  espaço no fim da chave não conta: `A` e `A ` são a mesma.
 - **A tabela nasce do contrato.** A primeira gravação cria o schema e a tabela. Coluna nova na entidade
   é acrescentada.
 - **A lib nunca apaga nem converte coluna.** Coluna a mais ou de outro tipo levanta

@@ -21,8 +21,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import polars as pl
 
 from ...governance.masks import personal_columns
-from ...tools.frames import rows_frame
-from .columns import Column, ContractError, Rule, RuleResult, ValidationReport, rules
+from ...tools.frames import rows_frame, series_of
+from .columns import Column, ContractError, Rule, RuleResult, ValidationReport, _convert_series, rules
 from .entity import BaseEntity
 from .sql_guard import SqlQuery, source_name
 from .storage import StorageUnsupported
@@ -192,14 +192,21 @@ class SqlContract:
         self.given: Dict[str, str] = {}  # o tipo com que cada coluna chega do SELECT
 
     # --- o que não dá para conferir em SQL --------------------------------------------
-    @staticmethod
-    def refusals(entity: BaseEntity) -> List[str]:
+    @classmethod
+    def refusals(cls, entity: BaseEntity) -> List[str]:
         """O que impede o alvo de ser gravado por SQL, sem conectar em nada."""
         found = [f"a coluna '{name}' é dado pessoal, e a máscara é aplicada em Python" for name in personal_columns(entity)]
         for column in entity.columns():
             if column.dtype is None:
                 found.append(f"a coluna '{column}' não declara o tipo")
             found += [f"a regra {rule.name} de '{column}' só roda em Python" for rule in column.rules if rule.kind not in SQL_RULES]
+            zoned = any(isinstance(v, datetime) and v.tzinfo is not None for rule in column.rules for v in rule.params)
+            if zoned:
+                found.append(f"a regra de '{column}' tem data com fuso (passe em UTC, sem fuso)")
+            try:
+                cls.default(column)
+            except (ValueError, TypeError, ArithmeticError):
+                found.append(f"o default de '{column}' não vale no tipo do contrato")
         found += [f"o @check {attr} só roda em Python" for attr, _ in entity._checks()]
         return found
 
@@ -211,6 +218,16 @@ class SqlContract:
                                      "Engine.POLARS ou Engine.SPARK neste pipeline. Nada foi lido nem gravado.")
 
     # --- literais e conversão -----------------------------------------------------------
+    @staticmethod
+    def default(column: Column) -> Any:
+        """O valor padrão já no tipo do contrato, convertido em Python: o banco arredondaria 0.5 e ignoraria o fuso."""
+        if not column.has_default or column.default is None:
+            return None
+        value = _convert_series(series_of(str(column), [column.default]), column).to_list()[0]
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
+
     def literal(self, value: Any) -> str:
         """Um valor do contrato (limite, valor aceito, padrão) como literal."""
         if value is None:
@@ -237,9 +254,10 @@ class SqlContract:
         for column in self.entity.columns():
             name = str(column)
             value = self._arrived(name, present) if name in present else "NULL"
-            if column.has_default and column.default is not None:
+            padding = self.default(column)
+            if padding is not None:
                 kind = self.handler._sql_type(self.kinds[name])  # cada lado no tipo do contrato, antes de juntar
-                default = f"CAST({self.literal(column.default)} AS {kind})"
+                default = f"CAST({self.literal(padding)} AS {kind})"
                 value = f"COALESCE(CAST({value} AS {kind}), {default})" if name in present else default
             items.append(self._cast(value, name))
         if self.table.partition is not None:

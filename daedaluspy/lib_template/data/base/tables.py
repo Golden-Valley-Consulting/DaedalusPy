@@ -886,7 +886,7 @@ class SQLHandler(TableHandler):
         t.provider.validate_client(t.client)
         _table_package("sqlalchemy", "sql", "sqlalchemy")
         with t.client.connect() as connection:
-            if t.client.dialect.name in ("postgresql", "mssql", "mysql"):  # dois runs na mesma parte não se misturam
+            if t.client.dialect.name in ("postgresql", "mssql", "mysql", "mariadb"):  # dois runs na mesma parte não se misturam
                 connection = connection.execution_options(isolation_level="SERIALIZABLE")
             with connection.begin():
                 yield connection
@@ -1016,7 +1016,7 @@ class SQLHandler(TableHandler):
             incoming = self._staging(session, t, data.select(list(keys)))
             same = sa.and_(*[condition for k in keys for condition in self._same_value(session, table.c[k], incoming.c[k])])
             session.execute(table.delete().where(self._where(t, table, part), sa.exists().where(same)))
-            if session.dialect.name == "mysql":  # sem o TEMPORARY, o DROP do MySQL confirma o DELETE antes do INSERT
+            if session.dialect.name in ("mysql", "mariadb"):  # sem o TEMPORARY, o DROP do MySQL confirma o DELETE antes do INSERT
                 session.execute(sa.DDL(f"DROP TEMPORARY TABLE {session.dialect.identifier_preparer.format_table(incoming)}"))
             else:
                 incoming.drop(session)
@@ -1024,13 +1024,28 @@ class SQLHandler(TableHandler):
 
     @staticmethod
     def _same_value(session: Any, saved: Any, arrived: Any) -> List[Any]:
-        """A chave é a mesma? No SQL Server e no MySQL, ``=`` não vê maiúscula, espaço no fim nem acento; os bytes veem."""
+        """
+        A chave é a mesma? No SQL Server e no MySQL, ``=`` não vê a maiúscula nem o acento. A coluna que já existia pode ser
+        ``VARCHAR`` ou ``CHAR``, e a que chegou é Unicode: os dois lados vão para Unicode antes de comparar.
+        """
         import sqlalchemy as sa
 
-        found = [saved == arrived]
-        if isinstance(arrived.type, sa.String) and session.dialect.name in ("mssql", "mysql", "sqlite"):
-            found.append(sa.cast(saved, sa.LargeBinary) == sa.cast(arrived, sa.LargeBinary))
-        return found
+        found, kind = [saved == arrived], session.dialect.name
+        one: Any
+        other: Any
+        if not isinstance(arrived.type, sa.String):
+            return found
+        if kind == "mssql":
+            found = [saved == sa.collate(arrived, "DATABASE_DEFAULT")]  # a tabela temporária nasce com o collation do tempdb
+            one, other = (sa.collate(sa.cast(side, sa.Unicode()), "Latin1_General_100_BIN2") for side in (saved, arrived))
+        elif kind in ("mysql", "mariadb"):
+            unicode_text = sa.text("utf8mb4")
+            one, other = (sa.cast(sa.func.convert(side.op("USING")(unicode_text)), sa.LargeBinary) for side in (saved, arrived))
+        elif kind == "sqlite":
+            one, other = (sa.cast(side, sa.LargeBinary) for side in (saved, arrived))
+        else:
+            return found
+        return [*found, one == other]
 
     def _staging(self, session: Any, t: TableRef, keys: Any) -> Any:
         """As chaves que chegaram, numa tabela temporária da transação: o MERGE apaga por elas e insere o novo."""

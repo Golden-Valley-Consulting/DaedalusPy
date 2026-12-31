@@ -6,7 +6,7 @@ O banco aqui é o Snowflake do ``fakesnow`` (DuckDB por baixo): prova o SQL e o 
 import sys
 import types
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal as PyDecimal
 
 import polars as pl
@@ -564,3 +564,25 @@ class TestSourceContract:
         flow(external, target, step("SELECT CASE WHEN id > 1 THEN id END AS x FROM {vendas} v"),
              source=Source(self.source(id=int), client=external), engine=engine).run(DIA)
         assert sorted(everything(target, external)) == [(0.5,), (2.0,)]
+
+
+@pytest.mark.parametrize("engine", [Engine.POLARS, Engine.SQL])
+@pytest.mark.parametrize("dtype, default, expected", [
+    (datetime, datetime(2026, 4, 5, 22, tzinfo=timezone(timedelta(hours=-3))), datetime(2026, 4, 6, 1)),
+    (Decimal(10, 2), "1.50", PyDecimal("1.50")), (str, True, "True"),
+])
+def test_default_is_the_same_in_every_engine(dw, engine, dtype, default, expected):
+    Venda(DIA).write_data_by_date(rows([1], ["a"]), dw)
+    target = one(dtype, default=default)
+    flow(dw, target, step("SELECT CASE WHEN id > 5 THEN id END AS x FROM {vendas} v" if dtype is not datetime else
+                          "SELECT CASE WHEN id > 5 THEN CAST('2026-01-01 00:00:00' AS TIMESTAMP) END AS x FROM {vendas} v"),
+         engine=engine).run(DIA)
+    assert everything(target, dw) == [(expected,)]
+
+
+@pytest.mark.parametrize("dtype, extra, text", [
+    (int, {"default": 0.5}, "default de 'x'"),
+    (datetime, {"rules": [rules.ge(datetime(2026, 1, 1, tzinfo=timezone.utc))]}, "data com fuso"),
+])
+def test_contract_value_the_database_would_change_is_refused(dtype, extra, text):
+    assert any(text in reason for reason in SqlContract.refusals(one(dtype, **extra).sample()))

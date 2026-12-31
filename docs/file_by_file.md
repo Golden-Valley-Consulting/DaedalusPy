@@ -85,6 +85,8 @@ foi você: não ponha valor do dado nela.
 ## Limites
 
 - Um pipeline tem no máximo uma fonte `Source.each_file`.
+- Não rode o mesmo pipeline duas vezes ao mesmo tempo para a mesma data: os dois processariam os mesmos arquivos. No agendador, limite a uma
+  execução por vez.
 - Projeto vindo da 2.0 tem saídas com o nome de origem. Veja
   [Atualização](upgrade.md#confira-os-pipelines-arquivo-a-arquivo).
 

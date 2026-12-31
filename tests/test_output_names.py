@@ -856,3 +856,91 @@ def test_each_file_with_latest_reads_the_last_day_with_files(lake):
     _one_changed_file(lake, 1.0)  # dia 18
     flow = _flow(Source.each_file(NotaFiscalCsv, client=lake, window=Window.latest()), Target(_NotaClear, client=lake))
     assert len(flow().run(date(2026, 12, 21)).files) == 1 and _values(lake) == [1.0]
+
+
+def _raw_file(tmp_path, name):
+    return tmp_path / "lake" / "datalake" / NotaFiscalCsv(datetime(2026, 12, 18)).path_by_file(name)
+
+
+def test_merge_target_goes_on_after_a_bad_file(lake, tmp_path):
+    """O erro do arquivo ruim é o dele, vai para o controle, e os outros são gravados."""
+    class _Merge(_NotaClear):
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.save_by, self.primary_key = SaveByDate(date_reference), ["chave"]
+
+    _seed(lake)
+    _raw_file(tmp_path, RECIBOS["b"]).write_text("chave,valor\nb,xx\n", encoding="utf-8")
+    flow = _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_Merge, client=lake, mode=WriteMode.MERGE))
+    with pytest.raises(PipelineFailed) as failed:
+        flow().run(DIA)
+    assert failed.value.exit_code == 3
+    assert sorted(f["status"] for f in failed.value.run_result.files) == ["failed", "success", "success"]
+    assert sorted(_Merge(datetime(2026, 12, 18)).read_data_by_date(lake, MASK)["chave"]) == ["a", "c"]
+    assert sorted(r["status"] for r in _control(tmp_path)) == ["failed", "success", "success"]
+
+
+def test_file_renamed_twice_with_a_locked_output_leaves_one_output(lake, tmp_path, in_use):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    _one_changed_file(lake, 2.0)
+    in_use[0] = True
+    with pytest.raises(PipelineFailed):
+        _notas(lake)().run(DIA)
+    in_use[0] = False
+    _raw_file(tmp_path, RECIBOS["a"]).rename(_raw_file(tmp_path, "nota_b.csv"))
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0] and len(_control(tmp_path)) == 1
+    _raw_file(tmp_path, "nota_b.csv").rename(_raw_file(tmp_path, "nota_c.csv"))
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0] and len(_control(tmp_path)) == 1
+
+
+def test_two_equal_files_with_a_new_mask_key_leave_two_outputs(lake, tmp_path):
+    for name in ("nota_a.csv", "nota_b.csv"):
+        NotaFiscalCsv(datetime(2026, 12, 18)).write_data_by_file(pl.DataFrame({"chave": ["a"], "valor": [1.0]}), name, lake, MASK)
+    _notas(lake)().run(DIA)
+    _notas(lake, mask_key=MaskKey("outra-chave-com-mais-de-16", origin="teste"))().run(DIA)
+    assert _values(lake) == [1.0, 1.0] and len(_control(tmp_path)) == 2
+
+
+@pytest.mark.parametrize("reprocess", [True, False])
+def test_same_entity_by_file_and_whole_keeps_the_control(lake, tmp_path, reprocess):
+    """A leitura inteira ao lado gravava por cima do registro de cada arquivo, e o run seguinte os via como alterados."""
+    class _Compara(_Copia):
+        def __init__(self, notas, historico):
+            ProcessStep.__init__(self, reads=[notas, historico])
+            self.notas, self.historico = notas, historico
+
+        def execute(self, data):
+            data.read(self.historico)
+            return data.read(self.notas)
+
+    def run():
+        config = PipelineConfig(name="fiscal_nota_clear", logger=recording_logger(), success_message="Success: teste.",
+                                error_message="Error: teste.", mask_key=MASK)
+        config.notas = Source.each_file(NotaFiscalCsv, client=lake)
+        config.historico = Source(NotaFiscalCsv, client=lake, window=Window.days(3), optional=True)
+        config.target = Target(_NotaClear, client=lake)
+        return FlowBuilder(config, steps=[_Compara(config.notas, config.historico)], stop_on_file_error=False,
+                           reprocess_changed_files=reprocess).run(DIA)
+
+    _seed(lake)
+    assert len(run().files) == 3
+    assert run().files == () and len(_values(lake)) == 3
+
+
+def test_crash_after_the_write_and_file_gone_leaves_one_output(lake, tmp_path, monkeypatch):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    _one_changed_file(lake, 2.0)
+
+    def stop(self, item, paths):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(EachFileRun, "_remove_outputs", stop)
+        with pytest.raises(KeyboardInterrupt):
+            _notas(lake)().run(DIA)
+    _raw_file(tmp_path, RECIBOS["a"]).unlink()
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [1.0]
+    _one_changed_file(lake, 2.0)  # voltou: não está processado
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]
