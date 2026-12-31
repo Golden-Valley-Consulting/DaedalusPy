@@ -9,6 +9,7 @@ import polars as pl
 import pyarrow as pa
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects.mysql.pymysql import MySQLDialect_pymysql
 
 from daedaluspy.lib_template.data.base import (
@@ -21,7 +22,12 @@ from daedaluspy.lib_template.data.base import (
     SaveByDate,
 )
 from daedaluspy.lib_template.data.base.tables import CatalogWarning, SQLHandler, TablePart, TableRef, _type_kind
-from daedaluspy.lib_template.data.base.warehouses import SnowflakeHandler, SynapseHandler, _kind_of
+from daedaluspy.lib_template.data.base.warehouses import (
+    FabricWarehouseHandler,
+    SnowflakeHandler,
+    SynapseHandler,
+    _kind_of,
+)
 from daedaluspy.lib_template.tools.frames import to_polars
 from daedaluspy.pipeline_template.base import Target, WriteMode
 
@@ -184,8 +190,27 @@ def test_snowflake_integer_column_takes_the_whole_decimal(declared, accepted):
     assert SnowflakeHandler._same_kind(_kind_of("NUMBER", 38, 0), _type_kind(declared)) is accepted
 
 
-def test_synapse_merge_compares_the_bytes_of_a_text_key():
+@pytest.mark.parametrize("handler, expected", [
+    (SynapseHandler, "CAST({} AS NVARCHAR(4000)) COLLATE Latin1_General_100_BIN2"),
+    (FabricWarehouseHandler, "{} COLLATE Latin1_General_100_BIN2_UTF8"),
+])
+def test_text_key_is_compared_exactly_in_a_varchar_or_nvarchar_column(handler, expected):
+    """Era pelos bytes: ``001A`` em VARCHAR e em NVARCHAR nunca são iguais, e o MERGE duplicava a linha."""
     schema = pa.schema([("id", pa.string()), ("numero", pa.int64())])
     table = TableRef("dw.vendas.v", None, None, schema, ("id", "numero"), (), None)
-    assert "VARBINARY" in SynapseHandler()._same_key(table, "s.id", "v.id", "id")
-    assert "VARBINARY" not in SynapseHandler()._same_key(table, "s.numero", "v.numero", "numero")
+    same = handler()._same_key(table, "s.id", "v.id", "id")
+    assert same == f"s.id = v.id AND {expected.format('s.id')} = {expected.format('v.id')}" and "VARBINARY" not in same
+    assert handler()._same_key(table, "s.numero", "v.numero", "numero") == "s.numero = v.numero"
+
+
+@pytest.mark.parametrize("dialect, expected", [
+    (mssql.dialect(), "(CAST(v.id AS NVARCHAR(max)) COLLATE Latin1_General_100_BIN2) = "
+                      "(CAST(s.id AS NVARCHAR(max)) COLLATE Latin1_General_100_BIN2)"),
+    (MySQLDialect_pymysql(), "CAST(convert(v.id USING utf8mb4) AS BINARY) = CAST(convert(s.id USING utf8mb4) AS BINARY)"),
+])
+def test_sql_merge_converts_both_sides_of_a_text_key(dialect, expected):
+    saved = sa.table("v", sa.column("id", sa.String(20)))
+    arrived = sa.table("s", sa.column("id", sa.Unicode()))
+    dialect.deprecate_large_types = True
+    found = SQLHandler._same_value(SimpleNamespace(dialect=dialect), saved.c.id, arrived.c.id)
+    assert str(found[1].compile(dialect=dialect)) == expected
