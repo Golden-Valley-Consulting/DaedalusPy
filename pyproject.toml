@@ -26,7 +26,7 @@ classifiers = [
 ]
 keywords = ["code-generation", "data-engineering", "python", "cli"]
 dependencies = [
-    "build>=1.0.0",  # Usado por `daedaluspy build-wheel`
+    "build>=1.6.1",  # Usado por `daedaluspy build-wheel`
     "polars>=1.30",  # Base da lib gerada (create-data calcula o caminho com ela; check e run importam a lib)
     "pandas>=1.5",  # Engine.PANDAS, Excel e as tabelas que o CLI mostra
     # Parquet da camada clear e model. Abaixo da 26.0.1, um arquivo malicioso pode executar código (GHSA-9v8h-qqgm-4m35).
