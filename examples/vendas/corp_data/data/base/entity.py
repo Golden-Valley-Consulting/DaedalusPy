@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.4.0 sha256:ec32927d200714d6
+# daedaluspy-template: data/base/entity.py v2.4.0 sha256:52caddada8093c26
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -195,6 +195,12 @@ class DataLayerOptions(Enum):
 _MASKED_CHECK = (
     "As linhas novas passam sozinhas: a regra falhou junto das já gravadas, que têm a coluna pessoal mascarada. Se ela olha uma "
     "linha por vez (o formato de um valor, por exemplo), declare @check(each_row=True)"
+)
+
+
+_MASKED_DOUBT = (
+    "Só linhas já gravadas, e pode vir da máscara: PARTIAL e REDACT igualam pessoas diferentes, e a regra usa uma coluna assim. "
+    "Por isso a carga não foi recusada"
 )
 
 
@@ -1406,10 +1412,12 @@ class BaseEntity:
                     "mascarado. Se a regra olha uma linha por vez, declare @check(each_row=True): ela recebe as linhas novas "
                     "com o valor aberto. Nada foi gravado."
                 ) from None
-            unsure = not whole.equals(told) and self._blurred(attr, options, (whole, old), (told, old_told), opened)
-            if unsure:
-                found = replace(found, failed_rows=0, message="", sample=())
-            if not found.failed_rows:
+            blurred = None if whole.equals(told) else self._blurred(attr, options, (whole, old), (told, old_told), opened)
+            unsure = blurred is not None
+            if blurred is not None:  # a carga entra, e a falha que pode ser real continua contada, como alerta
+                message = f"{self.check_message(attr, blurred)}. {_MASKED_DOUBT}" if blurred else ""
+                found = replace(found, failed_rows=blurred, severity="warn" if blurred else found.severity, message=message, sample=())
+            if unsure or not found.failed_rows:
                 repeated, doubt = self._repeated_people(attr, options, existing, opened, saved)
                 found = repeated or found
                 if unsure or doubt is _Doubt.MASK:
@@ -1422,19 +1430,32 @@ class BaseEntity:
         return results
 
     def _blurred(self, attr: str, options: CheckOptions, plain: Tuple[pl.DataFrame, pl.DataFrame],
-                 told: Tuple[pl.DataFrame, pl.DataFrame], opened: pl.DataFrame) -> bool:
+                 told: Tuple[pl.DataFrame, pl.DataFrame], opened: pl.DataFrame) -> Optional[int]:
         """
-        A falha vem só da máscara que iguala pessoas nas linhas já gravadas? Cada par é (alvo inteiro, só o gravado), com a
-        máscara como está e com um texto por linha. É da máscara se aparece em um só, ou se acusa só o que já estava gravado e
-        muda de linha com ela. A regra que não depende da máscara acusa as mesmas linhas nos dois, e vale como está.
+        A falha pode vir só da máscara que iguala pessoas nas linhas já gravadas? Cada par é (alvo inteiro, só o gravado), com a
+        máscara como está e com um texto por linha. Devolve quantas linhas a regra acusa dos dois jeitos, as que podem ser
+        falha de verdade, ou ``None`` se a falha vale como está: a regra não usa a coluna mascarada, ou acusa uma linha nova.
         """
+        weak = self._weak_columns()
+        common = [name for name in plain[0].columns if name not in weak]
         accused = [self._violating(attr, options, frames[0]) for frames in (plain, told)]
-        if accused[0].is_empty() != accused[1].is_empty():
-            return True
-        rows = self._tally(accused[0], accused[1], [n for n in plain[0].columns if n not in self._weak_columns()])
-        same = len(accused[0]) == len(accused[1]) and (rows is None or rows.filter(pl.col("__real") != pl.col("__apart")).is_empty())
-        return not same and not self.run_check(attr, options, opened).failed_rows and not all(
-            self._newly_accused(attr, options, frames)[0] for frames in (plain, told))
+        if accused[0].is_empty() and accused[1].is_empty():
+            return None
+        rows = self._tally(accused[0], accused[1], common)
+        both = min(map(len, accused)) if rows is None else int(rows.select(pl.min_horizontal("__real", "__apart").sum()).item())
+        if accused[0].is_empty() or accused[1].is_empty():
+            return both
+        try:
+            alone = self._violating(attr, options, plain[0].drop(weak, strict=False))
+            rows = self._tally(accused[0], alone, common)
+            if len(alone) == len(accused[0]) and (rows is None or rows.filter(pl.col("__real") != pl.col("__apart")).is_empty()):
+                return None
+        except TypeError:  # a regra usa a coluna
+            pass
+        if self.run_check(attr, options, opened).failed_rows or all(
+                self._newly_accused(attr, options, frames)[0] for frames in (plain, told)):
+            return None
+        return both
 
     def _weak_columns(self) -> List[str]:
         """As colunas pessoais cuja máscara dá o mesmo texto a pessoas diferentes."""
@@ -1494,10 +1515,15 @@ class BaseEntity:
         return saved.with_columns(columns)
 
     @staticmethod
+    def _comparable(real: pl.DataFrame, apart: pl.DataFrame, columns: Iterable[str]) -> List[str]:
+        """As colunas que servem para reconhecer a linha nas duas respostas: lista, estrutura e objeto ficam de fora."""
+        return [name for name in columns if name in real.columns and name in apart.columns
+                and not any(frame[name].dtype.is_nested() or frame[name].dtype == pl.Object for frame in (real, apart))]
+
+    @staticmethod
     def _tally(real: pl.DataFrame, apart: pl.DataFrame, columns: Sequence[str]) -> Optional[pl.DataFrame]:
         """Quantas vezes cada linha, por ``columns``, sai em ``real`` e em ``apart``; ``None`` se nenhuma coluna serve para comparar."""
-        names = [name for name in columns if name in real.columns and name in apart.columns
-                 and not real[name].dtype.is_nested() and real[name].dtype != pl.Object]
+        names = BaseEntity._comparable(real, apart, columns)
         if not names:
             return None
         rows = pl.concat([real.select(*names, pl.lit(1).alias("__real"), pl.lit(0).alias("__apart")),
@@ -1512,7 +1538,7 @@ class BaseEntity:
         """
         real, apart = (self._violating(attr, options, frame) for frame in frames)
         back = {} if marks is None else dict(zip(marks["mark"].to_list(), marks["text"].to_list(), strict=True))
-        personal = [name for name in personal_columns(self) if name in real.columns and name in apart.columns]
+        personal = [name for name in personal_columns(self) if name in self._comparable(real, apart, real.columns)]
         apart = apart.with_columns(pl.col(name).cast(pl.String).replace(back) for name in personal)
         real = real.with_columns(pl.col(name).cast(pl.String) for name in personal)
         rows = self._tally(real, apart, frames[0].columns)

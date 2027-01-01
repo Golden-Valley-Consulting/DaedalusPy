@@ -113,6 +113,7 @@ as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until
   abertas e com todas mascaradas, para achar a mesma pessoa em duas linhas. A regra de formato (o CPF tem 11 dígitos) pede
   `each_row=True`: sem isso, ela acusa a linha já mascarada. A que procura repetido entre cargas pede a máscara `HMAC`: com `PARTIAL` ou
   `REDACT`, pessoas diferentes podem ficar iguais, e sai só um aviso (o `rules.unique()` recusa).
+  A falha só em linhas já gravadas, numa regra que usa essa coluna, fica no relatório como alerta, e a carga entra.
   Não misture formato e repetido no mesmo `@check`. A regra que exige que a pessoa já exista em outra linha também é recusada, porque o
   valor aberto não é igual ao mascarado. A que usa coluna pessoal de data ou número é recusada com
   erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token.
