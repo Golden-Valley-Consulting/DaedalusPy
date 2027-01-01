@@ -44,7 +44,7 @@ dev = [
     # sem ninguém mudar código. O job lint do CI usa as versões exatas de constraints-lint.txt.
     "ruff>=0.17.8,<0.18",
     "mypy>=2.5,<2.6",
-    "pre-commit>=3.0",
+    "pre-commit>=4.6.2",
     "psutil>=5.9",  # tests/test_integration.py::test_memory_usage
     "pyyaml>=6.0",  # tests/test_governance_quality.py: lê o contrato ODCS que o CLI escreve
     "jsonschema>=4.0",  # tests/test_schemas.py: valida manifest.json e run_results.json
