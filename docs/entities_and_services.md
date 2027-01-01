@@ -117,7 +117,8 @@ as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until
   valor aberto não é igual ao mascarado. A que usa coluna pessoal de data ou número é recusada com
   erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token.
   Ao ler um arquivo que já está no raw também: ali, só as `rules` da coluna conferem o valor aberto, por exemplo `rules.regex(...)`.
-  O resultado sai em `daedaluspy test --select <lib>.raw.<Entidade>`; o `run` não para por ela.
+  O resultado sai em `daedaluspy test --select <Entidade> --date AAAA-MM-DD`; o `run` não para por ela. Se a entidade existe em mais de
+  uma camada, use o nome que o `daedaluspy ls` mostra, como `corp_data.raw.Cliente`.
 - `primary_key`, `version`, `domain`, `freshness` e `classification` completam o contrato.
 - Data em texto é lida como `AAAA-MM-DD` (com ou sem hora). Outro formato pede `date_format` na coluna, por exemplo
   `Column("nascimento", date, date_format="%d/%m/%Y")`; sem ele, a leitura para com erro e não adivinha.

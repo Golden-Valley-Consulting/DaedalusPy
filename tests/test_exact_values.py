@@ -644,6 +644,36 @@ def test_check_that_mixes_format_and_repetition_never_stays_silent(lake):
         write(pl.DataFrame({"id": [2], "nome": ["Ana"], "obs": ["nova"]}), WriteMode.APPEND)
 
 
+@pytest.mark.parametrize("mode", [WriteMode.APPEND, WriteMode.MERGE])
+def test_check_sees_the_repeated_person_next_to_another_group(lake, mode):
+    """Um titular por pessoa: separar os tokens do grupo correto não pode esconder o titular repetido."""
+    def titular(self, df):
+        """Um titular por pessoa."""
+        return df.filter((pl.col("obs") == "T").sum().over("nome") != 1)
+
+    write, read = _checked(lake, str, check()(titular))
+    write(pl.DataFrame({"id": [1], "nome": ["Ana"], "obs": ["T"]}))
+    with pytest.raises(ContractError, match="titular"):
+        write(pl.DataFrame({"id": [2, 3, 4, 5], "nome": ["Ana", "Bia", "Bia", "Bia"], "obs": ["T", "T", "D", "D"]}), mode)
+    write(pl.DataFrame({"id": [3, 4, 5], "nome": ["Bia"] * 3, "obs": ["T", "D", "D"]}), mode)
+    assert len(read()) == 4
+
+
+def test_check_by_group_accepts_valid_rows_after_masked_groups(lake):
+    """Com ``REDACT`` as pessoas gravadas ficam iguais: a regra por pessoa não pode recusar o lote por causa delas."""
+    def titular(self, df):
+        """Um titular por pessoa."""
+        return df.filter((pl.col("obs") == "T").sum().over("nome") != 1)
+
+    write, read = _checked(lake, str, check()(titular), mask=Mask.REDACT)
+    write(pl.DataFrame({"id": [1, 2, 3], "nome": ["Ana", "Ana", "Bia"], "obs": ["T", "D", "T"]}))
+    with pytest.warns(MaskedComparison):
+        write(pl.DataFrame({"id": [4, 5], "nome": ["Davi", "Davi"], "obs": ["T", "D"]}), WriteMode.APPEND)
+    assert len(read()) == 5
+    with pytest.raises(ContractError, match="titular"):
+        write(pl.DataFrame({"id": [6, 7], "nome": ["Eva", "Eva"], "obs": ["T", "T"]}), WriteMode.APPEND)
+
+
 def test_check_without_parentheses_says_so():
     with pytest.raises(EntityDeclarationError, match=r"escreva @check\(\)"):
         check(lambda self, df: df)
