@@ -187,7 +187,7 @@ def cmd_parquet_colunas(target: str, columns: List[str]) -> int:
 def cmd_tabelas_iguais(left: str, right: str) -> int:
     import pyarrow.parquet as pq
 
-    a, b = pq.read_table(left), pq.read_table(right)
+    a, b = pq.ParquetFile(left).read(), pq.ParquetFile(right).read()
     same = a.schema.remove_metadata().equals(b.schema.remove_metadata()) and a.equals(b, check_metadata=False)
     print(f"{a.num_rows} e {b.num_rows} linha(s): {'iguais' if same else 'DIFERENTES'}")
     return 0 if same else 1
@@ -389,7 +389,7 @@ def cmd_tokens(path: str, columns: List[str]) -> int:
     import pyarrow.parquet as pq
 
     opened = [v for v in sys.stdin.read().split("\n") if v]
-    table = pq.read_table(path)
+    table = pq.ParquetFile(path).read()
     token = re.compile(r"[0-9a-f]{64}")
     bad = []
     for column in columns:

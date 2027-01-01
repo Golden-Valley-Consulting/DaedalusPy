@@ -1,4 +1,4 @@
-# daedaluspy-template: base/config.py v2.4.0 sha256:2f63f004225e1898
+# daedaluspy-template: base/config.py v2.4.0 sha256:d99e7b74b6361b11
 """
 O que o config.py do pipeline declara: ``PipelineConfig``, ``Engine``, ``Source``, ``Target``, ``Window`` e
 ``WriteMode``.
@@ -783,14 +783,15 @@ class Target(_EntityAtDate):
     def _combine(
         self, entity: BaseEntity, mask_key: Optional[MaskKey], existing: pl.DataFrame, new: pl.DataFrame
     ) -> pl.DataFrame:
-        new = entity.as_saved(to_polars(new), mask_key)
+        opened = entity.open_rows(to_polars(new), existing)
+        new = entity.as_saved(opened, mask_key)
         if self.mode is WriteMode.MERGE:
             keys = [str(k) for k in entity.primary_key]
             position = "__daedalus_posicao__"
             arriving = entity.comparable_keys(new, mask_key)
             current = key_texts(existing, keys).with_row_index(position)
             existing = existing[current.join(key_texts(arriving, keys), on=keys, how="anti")[position].sort()]
-        return with_attrs(concat_frames([existing, new]), frame_attrs(new))  # type: ignore[no-any-return]
+        return entity.join_saved(existing, opened, new)
 
 
 def _checked_name(label: str, name: Any) -> str:

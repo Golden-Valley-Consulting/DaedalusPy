@@ -17,6 +17,7 @@ from daedaluspy.lib_template.data.base import (
     HandlerFactory,
     LocalStorageProvider,
     SaveByDate,
+    check,
     rules,
 )
 from daedaluspy.lib_template.data.base.tables import CatalogWarning, SQLHandler, TablePart, TableRef, _type_kind
@@ -218,6 +219,86 @@ def test_personal_column_of_any_type_joins_the_masked_file(lake, mode, typed, va
             write(steps, pl.DataFrame({"id": [3], "valor": ["123"]}), mode)
 
 
+def _checked(lake, typed, rule):
+    class Cliente(BaseEntity):
+        """Cliente."""
+
+        class Columns:
+            ID = Column("id", int)
+            NOME = Column("nome", typed, personal=Personal(Category.IDENTIFIER, purposes=[
+                Purpose("Emitir nota fiscal ao cliente", legal_basis=LGPD.CONTRATO)]))
+            OBS = Column("obs", str)
+
+        def __init__(self, date_reference):
+            self.data_layer = DataLayerOptions.CLEAR
+            self.path_prefix = self.filename = "cliente"
+            self.primary_key = (self.Columns.ID,)
+            self.file_handler = HandlerFactory.get_file_handler("parquet")
+            self.storage_provider = lake
+            self.save_by = SaveByDate(date_reference)
+
+        regra = rule
+
+    def write(frame, mode=WriteMode.OVERWRITE_PARTITION):
+        Target(Cliente, client=lake.client(), mode=mode).write(frame, DIA.date(), lake.client(), MASK)
+
+    return write, lambda: Cliente(DIA).read_data_by_date(lake.client(), MASK).sort("id")
+
+
+@pytest.mark.parametrize("mode", REWRITES)
+@pytest.mark.parametrize("options", [{}, {"each_row": True}, {"engine": "pandas"}], ids=["alvo", "linha", "pandas"])
+def test_check_sees_the_open_value_of_the_new_rows(lake, mode, options):
+    """Era: a regra recebia o token no lugar do nome, e a linha que ela recusa era gravada sem aviso."""
+    def sem_teste(self, df):
+        """Nome de teste não entra."""
+        if "engine" in options:
+            return df[df["nome"].str.contains("TESTE")]
+        return df.filter(pl.col("nome").str.contains("TESTE"))
+
+    write, read = _checked(lake, str, check(**options)(sem_teste))
+    write(pl.DataFrame({"id": [1], "nome": ["Ana"], "obs": ["a"]}))
+    with pytest.raises(ContractError, match="Nome de teste não entra") as failure:
+        write(pl.DataFrame({"id": [2], "nome": ["Cliente TESTE"], "obs": ["b"]}), mode)
+    assert "Cliente TESTE" not in str(failure.value)
+    assert read()["id"].to_list() == [1]
+    write(pl.DataFrame({"id": [3], "nome": ["Bia"]}), mode)  # a coluna opcional que não veio entra nula
+    assert read()["obs"].to_list() == ["a", None]
+    assert all(token.startswith("h1:") for token in read()["nome"])
+
+
+@pytest.mark.parametrize("mode", REWRITES)
+def test_check_on_a_personal_date_runs_by_row_or_is_refused(lake, mode):
+    def no_passado(self, df):
+        """Nascimento no futuro."""
+        return df.filter(pl.col("nome") > date(2026, 12, 18))
+
+    first, future = [pl.DataFrame({"id": [n], "nome": [date(year, 1, 1)], "obs": ["a"]}) for n, year in ((1, 1990), (2, 2030))]
+    write, read = _checked(lake, date, check(each_row=True)(no_passado))
+    write(first)
+    with pytest.raises(ContractError, match="Nascimento no futuro"):
+        write(future, mode)
+    write, read = _checked(lake, date, check()(no_passado))
+    write(first)
+    with pytest.raises(TypeError, match=r"não recebe nome.*each_row=True"):
+        write(future, mode)
+    assert read()["id"].to_list() == [1]
+
+
+@pytest.mark.parametrize("mode", REWRITES)
+def test_check_on_the_whole_target_still_sees_the_old_rows(lake, mode):
+    def ate_duas(self, df):
+        """Passou de duas linhas."""
+        return df if len(df) > 2 else df.clear()
+
+    write, read = _checked(lake, date, check()(ate_duas))
+    rows = [pl.DataFrame({"id": [n], "nome": [date(1990, 1, n)], "obs": ["a"]}) for n in (1, 2, 3)]
+    write(rows[0])
+    write(rows[1], mode)
+    with pytest.raises(ContractError, match="Passou de duas linhas"):
+        write(rows[2], mode)
+    assert len(read()) == 2
+
+
 # --- bancos ----------------------------------------------------------------------
 def test_merge_does_not_reach_a_key_that_differs_only_in_case(tmp_path):
     """No SQL Server e no MySQL a comparação padrão não vê a maiúscula; aqui, o NOCASE do SQLite."""
@@ -250,6 +331,51 @@ def test_row_without_partition_value_is_not_a_partition():
     known, loose = TablePart(value=date(2026, 12, 18), rows=2, written_at=None), TablePart(value=None, rows=1, written_at=None)
     with pytest.warns(CatalogWarning, match="sem valor em _date_reference"):
         assert SQLHandler._known_parts(table, [known, loose]) == [known]
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "delta"])
+def test_subject_in_a_row_without_partition_value_is_never_not_found(tmp_path, kind):
+    """Era: a linha solta ficava fora da busca, e a resposta ao titular saía "não encontrado"."""
+    from daedaluspy.governance.subject import find_subject
+    from daedaluspy.lib_template.data.base import AzureStorageProvider, LocalStorageProvider, SQLStorageProvider
+    from tests.table_fixtures import FATURAMENTO, TableStore
+    from tests.test_table_formats import TEMPLATE_LIB
+
+    holder = "52998224725"
+
+    class Clientes:
+        ID = Column("id_cliente", int, nullable=False)
+        CPF = Column("cpf", str, personal=Personal(Category.IDENTIFIER, purposes=[FATURAMENTO]))
+
+    if kind == "sqlite":
+        sa = pytest.importorskip("sqlalchemy")
+        client = sa.create_engine(f"sqlite:///{(tmp_path / 'dw.db').as_posix()}")
+        store = TableStore("sqlite", "sql", lambda: SQLStorageProvider("dw", "vendas"), client, lambda: b"")
+    else:
+        deltalake = pytest.importorskip("deltalake")
+        lake = LocalStorageProvider(str(tmp_path / "lake"), "datalake")
+        client = lake.client()
+        store = TableStore("delta", "delta", lambda: AzureStorageProvider(container="datalake"), client, lambda: b"")
+    entity = store.entity("date", columns=Clientes, filename="v", tier=DataLayerOptions.RAW)
+    entity.subject_key = Clientes.CPF
+    entity(DIA.date()).write_data_by_date(pl.DataFrame({"id_cliente": [1], "cpf": ["11144477735"]}), client, MASK)
+    clean = find_subject(holder, [entity], lambda e: client, MASK, TEMPLATE_LIB)
+    assert clean.complete and not clean.found
+    if kind == "sqlite":
+        with client.begin() as session:
+            session.exec_driver_sql(f"insert into \"vendas.v\" (id_cliente, cpf) values (2, '{holder}')")
+    else:
+        folder = next((tmp_path / "lake").rglob("_delta_log")).parent
+        table = deltalake.DeltaTable(str(folder))
+        row = {"id_cliente": [2], "cpf": [holder]}
+        deltalake.write_deltalake(table, pa.table({
+            f.name: pa.array(row.get(f.name, [None]), f.type) for f in pa.schema(table.schema().to_arrow())}), mode="append")
+    with pytest.warns(CatalogWarning, match="1 linha sem valor em _date_reference"):
+        report = find_subject(holder, [entity], lambda e: client, MASK, TEMPLATE_LIB)
+    if kind == "sqlite":
+        client.dispose()
+    assert not report.complete
+    assert "sem valor na coluna de partição" in report.incomplete[0][1]
 
 
 def test_mysql_merge_drops_the_staging_table_without_committing():

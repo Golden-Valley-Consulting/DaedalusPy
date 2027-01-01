@@ -55,9 +55,11 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   Confira também a versão do `pyarrow` no cluster onde a sua lib roda.
 - O aviso de segredo lido de variável de ambiente fora de desenvolvimento é um texto fixo: nada do ambiente entra no log.
 - No repositório: o gitleaks roda antes de cada commit, um teste recusa qualquer texto com formato de credencial, e o CI e a publicação
-  só instalam dependências travadas por hash.
+  só instalam dependências travadas por hash, inclusive o `setuptools`, que monta o pacote.
 
 ### Corrigido
+- **Processo que quebrava ou ficava preso ao encerrar**: depois de ler Parquet, cerca de 1 em cada 100 comandos curtos no Linux terminava o
+  trabalho e então caía com o código 134 (Python 3.10) ou não encerrava nunca (Python 3.13). Rode `daedaluspy upgrade` na lib.
 - **Id da execução cortado no log**: cerca de 1 em cada 60 ids tem dígitos com forma de telefone ou cartão, e a limpeza de dado
   pessoal os trocava por `***`. O log não casava com a execução, e o monitor podia contá-la duas vezes. Rode `daedaluspy upgrade` na lib.
 - **Managed identity no SQL Server, no Synapse e no Fabric**: sem usuário, a conexão era recusada pelo driver ODBC. A
@@ -68,6 +70,7 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   O arquivo que falhou e foi corrigido na origem volta a ser processado, mesmo com `reprocess_changed_files=False`.
   Isso vale também para o arquivo renomeado, para a chave de máscara trocada e para o arquivo que saiu da origem. `Window.latest()` na fonte
   arquivo a arquivo lê a última data com arquivo; antes, lia só o dia do run.
+  O controle aponta a saída nova antes de a antiga ser apagada: uma queda entre as duas não deixa o alvo sem saída.
   Um arquivo com erro não para mais os outros quando o alvo é MERGE, e a mesma entidade pode ser lida inteira e arquivo a arquivo no mesmo pipeline.
 - **`optional` com `Window.latest()`**: a fonte ainda sem partição entra vazia, em vez de parar o run.
 - **`--exclude`** tira mesmo o pipeline. Se a entidade que ele grava continuava na seleção, `run`, `build` e `backfill` o executavam. O
@@ -81,10 +84,12 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - **Retenção e eliminação de titular em Excel** não mudam mais as outras linhas. O CPF e o CEP gravados como texto viravam número, sem o zero à
   esquerda, e a pessoa não era mais achada no pedido seguinte.
 - **APPEND e MERGE com coluna pessoal** de data ou número funcionam em clear e model. Antes, paravam no contrato.
+  O `@check` que olha o alvo inteiro e usa uma coluna dessas pede `each_row=True`: nas linhas já gravadas só há o valor mascarado.
 - **Valor padrão de coluna** (`default`) entra no tipo do contrato, sem truncar.
 - **MERGE em banco que não diferencia maiúscula** (SQL Server, Synapse, Fabric e MySQL): `001A` não apaga mais `001a`. No MySQL, o MERGE inteiro
   fica numa transação só.
 - **Retenção com linha sem data de partição**, gravada por fora da lib: a linha é avisada, e a retenção não alcança mais o resto da tabela.
+  A busca de titular numa tabela assim sai como incompleta, nunca como "não encontrado".
 - **`governance quality`**: uma entidade só com `freshness` medida não é mais aprovada.
 - **Política da empresa que não carrega** agora é erro no `check`. Antes, as regras dela ficavam de fora sem aviso.
   Uma `@policy` com o código de outra também é erro.

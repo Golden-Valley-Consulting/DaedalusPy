@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.4.0 sha256:eb14cc229471d837
+# daedaluspy-template: data/base/entity.py v2.4.0 sha256:3e8914ebc8d1f97e
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -191,6 +191,7 @@ class DataLayerOptions(Enum):
 
 
 PERSONAL_CHECKS_ATTR = "daedalus_personal_checks"
+_OPEN_CHECKS = "daedalus_open_checks"  # os @check do APPEND e do MERGE, que rodaram antes da máscara
 
 
 _ROWS = "__daedalus_linhas__"  # quantas linhas tem cada chave repetida
@@ -1103,8 +1104,11 @@ class BaseEntity:
                     continue
                 results.append(self._run_rule(rule, column, df))
         results.extend(self._validate_primary_key(df, rows_only))
+        opened = frame_attrs(df).get(_OPEN_CHECKS) or {}
         for attr, options in self._checks():
-            if options.each_row or not rows_only:
+            if attr in opened:
+                results.append(opened[attr])
+            elif options.each_row or not rows_only:
                 results.append(self.run_check(attr, options, df))
         if self.min_rows is not None and not rows_only:
             results.append(self.enough_rows(len(df)))
@@ -1315,17 +1319,59 @@ class BaseEntity:
         found = self._coerce(data.select(keys)) if self.is_typed() else data.select(keys)
         return apply_masks(found, self, mask_key) if self.personal_key() else found
 
-    def as_saved(self, data: pl.DataFrame, mask_key: Optional[MaskKey]) -> pl.DataFrame:
+    def _joins_masked(self) -> bool:
+        """O APPEND e o MERGE desta entidade juntam linha nova a linha já mascarada?"""
+        return self.is_typed() and self.data_layer is not DataLayerOptions.RAW and bool(personal_columns(self))
+
+    def open_rows(self, data: pl.DataFrame, existing: pl.DataFrame) -> pl.DataFrame:
         """
-        As linhas novas como ficam gravadas, para juntar às que já estão no arquivo: no tipo do contrato e, fora do raw,
-        com as regras da coluna pessoal já conferidas no valor aberto e a máscara aplicada. O token que está no arquivo
-        não converte para data nem número.
+        As linhas novas no tipo do contrato, ainda abertas e com as regras da coluna pessoal conferidas. Coluna que já está
+        no arquivo e não veio entra nula, como em qualquer junção.
         """
         if not self.is_typed():
             return data
-        if self.data_layer is DataLayerOptions.RAW or not personal_columns(self):
+        if not self._joins_masked():
             return self._coerce(data)
-        return apply_masks(self._check_personal_rules(self.conform(data)), self, mask_key)  # type: ignore[no-any-return]
+        absent = [str(c) for c in self.columns() if str(c) in existing.columns and str(c) not in data.columns]
+        data = with_attrs(data.with_columns(pl.lit(None).alias(name) for name in absent), frame_attrs(data))
+        return self._check_personal_rules(self.conform(data))
+
+    def as_saved(self, opened: pl.DataFrame, mask_key: Optional[MaskKey]) -> pl.DataFrame:
+        """As linhas de ``open_rows`` como ficam no arquivo. O token que está lá não converte para data nem número."""
+        return apply_masks(opened, self, mask_key) if self._joins_masked() else opened  # type: ignore[no-any-return]
+
+    def join_saved(self, existing: pl.DataFrame, opened: pl.DataFrame, saved: pl.DataFrame) -> pl.DataFrame:
+        """O alvo inteiro, com os ``@check`` já conferidos no valor aberto das linhas novas: depois só há token."""
+        attrs = frame_attrs(saved)
+        if self._joins_masked() and self._checks():
+            attrs[_OPEN_CHECKS] = self._open_checks(existing, opened)
+        return with_attrs(concat_frames([existing, saved]), attrs)  # type: ignore[no-any-return]
+
+    def _open_checks(self, existing: pl.DataFrame, opened: pl.DataFrame) -> Dict[str, RuleResult]:
+        """
+        ``each_row`` olha só as linhas novas: as outras passaram por ela quando foram gravadas. O ``@check`` do alvo inteiro
+        recebe as novas abertas e as antigas em token. Coluna pessoal que não é texto não tem como vir nas duas formas: ela
+        fica de fora, e a regra que a usa é recusada.
+        """
+        mixed = [str(c) for c in personal_columns(self) if str(c) in opened.columns
+                 and opened[str(c)].dtype not in (pl.String, pl.Null)]
+        whole = concat_frames([existing.drop(mixed, strict=False), opened.drop(mixed)])
+        results = {}
+        for attr, options in self._checks():
+            if options.each_row:
+                results[attr] = self.run_check(attr, options, opened)
+                continue
+            try:
+                results[attr] = self.run_check(attr, options, whole)
+            except TypeError as exc:
+                if not mixed:
+                    raise
+                raise TypeError(
+                    f"{exc} No APPEND e no MERGE este @check não recebe {', '.join(mixed)}: nas linhas já gravadas só há o valor "
+                    "mascarado. Se a regra olha uma linha por vez, declare @check(each_row=True): ela recebe as linhas novas "
+                    "com o valor aberto. Nada foi gravado."
+                ) from None
+        return results
 
     def _arrow_schema(self, df: Any) -> Dict[str, Any]:
         """Tipos do Parquet: em clear e model toda coluna pessoal é texto mascarado; no raw, só a que já é token."""
