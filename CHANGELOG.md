@@ -52,7 +52,8 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 ### Segurança
 - **`pyarrow` a partir da 26.0.1**, no Python 3.11 ou superior. Nas versões anteriores, um Parquet malicioso pode executar código
   (GHSA-9v8h-qqgm-4m35). O `pyarrow` corrigido não existe para o Python 3.10: quem lê arquivo de terceiros deve usar o 3.11 ou mais novo.
-  Confira também a versão do `pyarrow` no cluster onde a sua lib roda.
+  O `requirements.txt` da lib gerada continua aceitando as anteriores (`pyarrow>=14.0.1`), porque a versão quem define é o cluster: confira a
+  que está instalada onde a sua lib roda e, se ele aceitar, suba o mínimo.
 - O aviso de segredo lido de variável de ambiente fora de desenvolvimento é um texto fixo: nada do ambiente entra no log.
 - No repositório: o gitleaks roda antes de cada commit, um teste recusa qualquer texto com formato de credencial, e o CI e a publicação
   só instalam dependências travadas por hash, inclusive o `setuptools`, que monta o pacote.
