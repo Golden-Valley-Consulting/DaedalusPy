@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/spark.py v2.4.0 sha256:026c120fba789dae
+# daedaluspy-template: data/base/spark.py v2.4.0 sha256:6a52b7238ccc2813
 """
 Gravação direta pelo Spark: cada nó confere, mascara e grava a sua parte (Parquet, Delta e Unity Catalog).
 
@@ -27,7 +27,7 @@ from ...governance.masks import (
     spark_column_marks,
 )
 from ...governance.types import Mask
-from ...tools.frames import rows_frame, text
+from ...tools.frames import frame_attrs, rows_frame, text, with_attrs
 from ...tools.logger.redact import verbose_log, verbose_text
 from .columns import (
     ROW_RULES,
@@ -40,7 +40,7 @@ from .columns import (
     type_problem_text,
     unconvertible_rows,
 )
-from .entity import SAMPLE_ROWS, BaseEntity, DataLayerOptions
+from .entity import _OPEN_CHECKS, SAMPLE_ROWS, BaseEntity, DataLayerOptions
 from .handlers import CSV_NULLS, _to_arrow
 from .save_by import SaveByFile
 from .storage import StorageError, StorageUnsupported
@@ -88,7 +88,11 @@ class ContractCheck:
     opened: Set[str] = field(default_factory=set)  # coluna pessoal com algum valor que não tem a forma da máscara
 
     @classmethod
-    def of(cls, entity: BaseEntity, frame: pl.DataFrame) -> "ContractCheck":
+    def of(cls, entity: BaseEntity, frame: pl.DataFrame, joined: bool = False) -> "ContractCheck":
+        """``joined``: as linhas já estão em token, e os ``@check`` rodaram antes, no valor aberto."""
+        if joined:
+            done = {attr: RuleResult(entity.name, attr, options.severity, 0, len(frame)) for attr, options in entity._checks()}
+            frame = with_attrs(frame, {**frame_attrs(frame), _OPEN_CHECKS: done})
         masked = set(masked_in_values(frame, entity))
         opened = {c for c in personal_columns(entity) if c in frame.columns and c not in masked and frame[c].count()}
         try:
@@ -130,15 +134,17 @@ class CheckBatches:
 
     SCHEMA = "resumo string"
 
-    def __init__(self, entity: BaseEntity):
+    def __init__(self, entity: BaseEntity, joined: bool = False):
         self.entity = entity
+        self.joined = joined
 
     def __call__(self, batches: Iterator[Any]) -> Iterator[Any]:
         import pyarrow as pa
 
         found = ContractCheck()
         for batch in batches:
-            found.add(ContractCheck.of(self.entity, _local_time(pl.from_arrow(batch))))  # type: ignore[arg-type]
+            frame = _local_time(pl.from_arrow(batch))  # type: ignore[arg-type]
+            found.add(ContractCheck.of(self.entity, frame, self.joined))
         yield pa.RecordBatch.from_pydict({"resumo": [found.to_json()]})
 
 
@@ -365,11 +371,16 @@ class SparkWriter:
         if entity.data_layer is not DataLayerOptions.RAW and any(p.effective_mask is Mask.HMAC for p in personal.values()):
             require_key(mask_key, f"Gravação de {entity.name} (colunas HMAC) sem chave de máscara", "quem gravou não passou mask_key")
         self._require_columns(entity, frame)
-        if mode != "overwrite" and not entity.is_table:
-            frame = self._combined(entity, frame, path, client, mode, mask_key)
-        kept = self._keep(frame)
+        opened, before, kept = frame, None, False
+        joins = mode != "overwrite" and not entity.is_table and entity.path_exists(path, client)
+        kept_new = self._keep(frame) if joins and entity._joins_masked() else False
         try:
-            report, masked = self.validate(entity, frame, mask_key)
+            if joins and entity._joins_masked():
+                frame, before = self._join_saved(entity, frame, path, client, mode, mask_key)
+            elif joins:
+                frame = self._combined(entity, frame, path, client, mode, mask_key)
+            kept = self._keep(frame)
+            report, masked = self.validate(entity, frame, mask_key, before)
             entity.last_report = report
             if report.errors:
                 raise ContractError(report, path=path)
@@ -380,6 +391,8 @@ class SparkWriter:
         finally:
             if kept:
                 frame.unpersist()
+            if kept_new:
+                opened.unpersist()
         return path
 
     @staticmethod
@@ -397,11 +410,28 @@ class SparkWriter:
         """Coluna que falta ou sobra é erro antes de rodar qualquer job."""
         entity.conform(pl.DataFrame({name: [None] for name in frame.columns}))  # uma linha: erro em zero linha não conta
 
-    def validate(self, entity: BaseEntity, frame: Any, mask_key: Any = None) -> Tuple[ValidationReport, Set[str]]:
-        """O relatório do contrato e, para o raw, que colunas pessoais já chegaram mascaradas."""
+    def validate(self, entity: BaseEntity, frame: Any, mask_key: Any = None,
+                 before: Optional[List[RuleResult]] = None) -> Tuple[ValidationReport, Set[str]]:
+        """
+        O relatório do contrato e, para o raw, que colunas pessoais já chegaram mascaradas. ``before``: as regras que
+        ``_join_saved`` conferiu no valor aberto, porque ``frame`` já está em token.
+        """
+        found = self._in_nodes(entity, frame, joined=before is not None)
+        results = [self._worded(entity, frame, r, found.rows) for r in found.results]
+        wrong_type = tuple(r for r in results if r.rule == _TYPE_RULE)
+        if wrong_type:  # como na gravação sem Spark: as outras regras esperam o tipo certo
+            return ValidationReport(entity.name, found.rows, wrong_type), set()
+        if before is not None:
+            done = {(r.rule, r.column): r for r in before}
+            results = [done.pop((r.rule, r.column), r) for r in results] + list(done.values())
+        results.extend(self._whole(entity, frame, found.rows, mask_key, before))
+        return ValidationReport(entity.name, found.rows, tuple(results)), found.masked - found.opened
+
+    def _in_nodes(self, entity: BaseEntity, frame: Any, joined: bool = False) -> ContractCheck:
+        """As regras que olham uma linha por vez, conferidas em cada nó."""
         found = ContractCheck(results=list(self._empty(entity).results))
         try:
-            checked = frame.mapInArrow(CheckBatches(entity), CheckBatches.SCHEMA).collect()
+            checked = frame.mapInArrow(CheckBatches(entity, joined), CheckBatches.SCHEMA).collect()
         except Exception as exc:  # o texto do Spark repete o do Python, que pode ter um valor da linha
             verbose_log.debug("%s ao conferir %s: %s", type(exc).__name__, entity.name, verbose_text(str(exc)))
             rule = re.search(r"TypeError: ((?:@check|a regra) [^\n]+)", str(exc))  # a frase da lib, que não tem valor
@@ -411,12 +441,7 @@ class SparkWriter:
             ) from None
         for row in checked:
             found.add(ContractCheck.from_json(row[0]))
-        results = [self._worded(entity, frame, r, found.rows) for r in found.results]
-        wrong_type = tuple(r for r in results if r.rule == _TYPE_RULE)
-        if wrong_type:  # como na gravação sem Spark: as outras regras esperam o tipo certo
-            return ValidationReport(entity.name, found.rows, wrong_type), set()
-        results.extend(self._whole(entity, frame, found.rows, mask_key))
-        return ValidationReport(entity.name, found.rows, tuple(results)), found.masked - found.opened
+        return found
 
     @staticmethod
     def _empty(entity: BaseEntity) -> ValidationReport:
@@ -437,9 +462,21 @@ class SparkWriter:
             message = entity.check_message(result.rule, result.failed_rows)
         return replace(result, total_rows=total, message=message)
 
-    def _whole(self, entity: BaseEntity, frame: Any, total: int, mask_key: Any) -> List[RuleResult]:
-        """As regras que olham o conjunto: ``unique``, chave repetida, ``@check`` do alvo inteiro e ``min_rows``."""
-        results = []
+    @staticmethod
+    def _driver_checks(entity: BaseEntity) -> List[Tuple[str, Any]]:
+        """Os ``@check`` do alvo inteiro, que o Spark traz ao driver."""
+        whole = [(attr, options) for attr, options in entity._checks() if not options.each_row]
+        if whole:
+            names = ", ".join(attr for attr, _ in whole)
+            warnings.warn(
+                f"{entity.name}: o @check {names} recebe o alvo inteiro, então ele veio para o driver. Se a regra olha uma "
+                "linha por vez, declare @check(each_row=True): cada nó confere a sua parte.", DriverCheck, stacklevel=2)
+        return whole
+
+    def _whole(self, entity: BaseEntity, frame: Any, total: int, mask_key: Any,
+               before: Optional[List[RuleResult]] = None) -> List[RuleResult]:
+        """As regras que olham o conjunto, menos as de ``before``: ``unique``, chave repetida, ``@check`` e ``min_rows``."""
+        results, done = [], {(r.rule, r.column) for r in before or ()}
         for column in entity.columns():
             for rule in column.rules:
                 if rule.kind == "unique":
@@ -450,19 +487,15 @@ class SparkWriter:
                         column=str(column),
                         sample=entity._sample(shown, pl.Series([True] * len(shown), dtype=pl.Boolean), [str(column)]),
                     ))
-                elif rule.kind not in ROW_RULES:  # regra própria: pode olhar a coluna inteira
+                elif rule.kind not in ROW_RULES and (rule.name, str(column)) not in done:  # regra própria: pode olhar a coluna inteira
                     values = _convert_series(spark_to_polars(frame.select(f"`{column}`"))[str(column)], column)
                     results.append(entity._run_rule(rule, column, values.to_frame()))
         keys = [str(k) for k in entity.primary_key]
         if keys:
             groups, rows, sample = self._repeated(entity, frame, keys, mask_key)
             results.append(entity.repeated_keys(groups, rows, total, sample))
-        whole = [(attr, options) for attr, options in entity._checks() if not options.each_row]
+        whole = self._driver_checks(entity) if before is None else []
         if whole:
-            names = ", ".join(attr for attr, _ in whole)
-            warnings.warn(
-                f"{entity.name}: o @check {names} recebe o alvo inteiro, então ele veio para o driver. Se a regra olha uma "
-                "linha por vez, declare @check(each_row=True): cada nó confere a sua parte.", DriverCheck, stacklevel=2)
             data = entity.conform(spark_to_polars(frame))
             results.extend(entity.run_check(attr, options, data) for attr, options in whole)
         if entity.min_rows is not None:
@@ -495,8 +528,41 @@ class SparkWriter:
     # --- acrescentar e trocar por chave ---------------------------------------------------
     def _combined(self, entity: BaseEntity, frame: Any, path: str, client: Any, mode: str, mask_key: Any) -> Any:
         """APPEND e MERGE num arquivo: o que já está gravado (menos as chaves que chegaram, no MERGE) e as linhas novas."""
-        if not entity.path_exists(path, client):
-            return frame
+        return self._same_types(self._current(entity, frame, path, client, mode, mask_key), frame)
+
+    def _join_saved(self, entity: BaseEntity, frame: Any, path: str, client: Any, mode: str,
+                    mask_key: Any) -> Tuple[Any, List[RuleResult]]:
+        """
+        O mesmo, quando o arquivo guarda coluna pessoal em token: as linhas novas são conferidas abertas e entram já
+        mascaradas. Devolve também o que foi conferido no valor aberto.
+        """
+        existing = self._current(entity, frame, path, client, mode, mask_key)
+        found = self._in_nodes(entity, frame)
+        results = [self._worded(entity, frame, r, found.rows) for r in found.results]
+        failed = tuple(r for r in results if r.failed_rows and r.severity == "error")
+        if failed:
+            entity.last_report = ValidationReport(entity.name, found.rows, failed)
+            raise ContractError(entity.last_report, path=path)
+        personal, by_row = personal_columns(entity), {attr for attr, options in entity._checks() if options.each_row}
+        before = [r for r in results if (r.column in personal and r.rule != "not_null") or (r.column is None and r.rule in by_row)]
+        for name, column in ((str(c), c) for c in entity.columns() if str(c) in personal):
+            for rule in column.rules:
+                if rule.kind in ROW_RULES or rule.applies_to_masked:
+                    continue
+                if name in found.masked - found.opened:  # já chegou em token: a regra rodou antes, na origem
+                    before.append(RuleResult(entity.name, rule.name, rule.severity, 0, found.rows, column=name, skipped=True))
+                    continue
+                values = _convert_series(spark_to_polars(frame.select(f"`{name}`"))[name], column)
+                before.append(entity._run_rule(rule, column, values.to_frame()))
+        saved = self._output(entity, frame, mask_key, set())
+        whole = self._driver_checks(entity)
+        if whole:
+            opened, tokens = entity.conform(spark_to_polars(frame)), spark_to_polars(saved)
+            before.extend(entity._open_checks(spark_to_polars(existing), opened, tokens, [attr for attr, _ in whole]).values())
+        return self._same_types(existing, saved), before
+
+    def _current(self, entity: BaseEntity, frame: Any, path: str, client: Any, mode: str, mask_key: Any) -> Any:
+        """O que já está gravado e continua: no MERGE, menos as chaves que chegaram."""
         paths = entity.part_paths(path, client) or [path]
         existing = self._session.read.parquet(*[spark_path(entity.storage_provider.spark_uri(p, client)) for p in paths])
         if entity.data_layer is not DataLayerOptions.RAW:  # o raw guarda também o que o contrato não declara
@@ -507,7 +573,7 @@ class SparkWriter:
             names = TextBatches(entity, keys).names()
             existing = current.join(self._texts(entity, frame, keys, mask_key=mask_key).distinct(), on=names,
                                     how="left_anti").drop(*names)
-        return self._same_types(existing, frame)
+        return existing
 
     @classmethod
     def _same_types(cls, existing: Any, new: Any) -> Any:

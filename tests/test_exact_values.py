@@ -30,6 +30,7 @@ from daedaluspy.lib_template.data.base.warehouses import (
 from daedaluspy.lib_template.governance import LGPD, Category, Personal, Purpose
 from daedaluspy.lib_template.tools.frames import to_polars
 from daedaluspy.pipeline_template.base import Target, WriteMode
+from daedaluspy.pipeline_template.base.config import own_error
 from tests.lib_fixtures import MASK
 
 DIA = datetime(2026, 12, 18)
@@ -267,6 +268,23 @@ def test_check_sees_the_open_value_of_the_new_rows(lake, mode, options):
 
 
 @pytest.mark.parametrize("mode", REWRITES)
+@pytest.mark.parametrize("engine", ["polars", "pandas"])
+def test_check_that_compares_rows_finds_the_same_person_in_two_runs(lake, mode, engine):
+    """Era: o nome aberto da linha nova nunca era igual ao token da antiga, e o repetido era gravado sem aviso."""
+    def sem_repetir(self, df):
+        """Pessoa repetida."""
+        return df[df["nome"].duplicated(keep=False)] if engine == "pandas" else df.filter(pl.col("nome").is_duplicated())
+
+    write, read = _checked(lake, str, check(engine=engine)(sem_repetir))
+    write(pl.DataFrame({"id": [1], "nome": ["Ana"], "obs": ["a"]}))
+    with pytest.raises(ContractError, match="Pessoa repetida"):
+        write(pl.DataFrame({"id": [2], "nome": ["Ana"], "obs": ["b"]}), mode)
+    write(pl.DataFrame({"id": [3], "nome": ["Bia"], "obs": ["b"]}), mode)
+    write(pl.DataFrame({"id": [3], "nome": ["Bia"], "obs": ["c"]}), WriteMode.MERGE)  # a mesma linha trocada não se repete
+    assert read()["id"].to_list() == [1, 3]
+
+
+@pytest.mark.parametrize("mode", REWRITES)
 def test_check_on_a_personal_date_runs_by_row_or_is_refused(lake, mode):
     def no_passado(self, df):
         """Nascimento no futuro."""
@@ -279,8 +297,9 @@ def test_check_on_a_personal_date_runs_by_row_or_is_refused(lake, mode):
         write(future, mode)
     write, read = _checked(lake, date, check()(no_passado))
     write(first)
-    with pytest.raises(TypeError, match=r"não recebe nome.*each_row=True"):
+    with pytest.raises(TypeError, match=r"não recebe nome.*each_row=True") as failure:
         write(future, mode)
+    assert own_error(failure.value)  # a orientação chega à tela e ao controle do arquivo a arquivo
     assert read()["id"].to_list() == [1]
 
 
@@ -336,6 +355,7 @@ def test_row_without_partition_value_is_not_a_partition():
 @pytest.mark.parametrize("kind", ["sqlite", "delta"])
 def test_subject_in_a_row_without_partition_value_is_never_not_found(tmp_path, kind):
     """Era: a linha solta ficava fora da busca, e a resposta ao titular saía "não encontrado"."""
+    from daedaluspy.governance.cloud_audit import CloudAudit
     from daedaluspy.governance.subject import find_subject
     from daedaluspy.lib_template.data.base import AzureStorageProvider, LocalStorageProvider, SQLStorageProvider
     from tests.table_fixtures import FATURAMENTO, TableStore
@@ -372,8 +392,11 @@ def test_subject_in_a_row_without_partition_value_is_never_not_found(tmp_path, k
             f.name: pa.array(row.get(f.name, [None]), f.type) for f in pa.schema(table.schema().to_arrow())}), mode="append")
     with pytest.warns(CatalogWarning, match="1 linha sem valor em _date_reference"):
         report = find_subject(holder, [entity], lambda e: client, MASK, TEMPLATE_LIB)
+    with pytest.warns(CatalogWarning, match="sem valor"):  # a auditoria também não leu a linha: nunca "conforme"
+        audit = CloudAudit([("corp", entity(DIA.date()))], lambda e: client, DIA.date()).run()
     if kind == "sqlite":
         client.dispose()
+    assert [v.status for v in audit.verdicts] == ["não verificado"] and "LAKE-14" in {f.code for f in audit.findings}
     assert not report.complete
     assert "sem valor na coluna de partição" in report.incomplete[0][1]
 

@@ -304,7 +304,7 @@ def test_nested_column_reaches_the_step_as_it_is(lib):
 
     moment = datetime(2026, 12, 18, 23, 30)
     given = pl.DataFrame({
-        "lista": [[1, 2], None], "horas": [[moment], []],
+        "lista": [[1, 2], None], "horas": [[moment], []], "binario": [b"\xff\x01", None],
         "campos": [{"uf": "SP", "quando": moment, "itens": [{"n": 1}]}, {"uf": None, "quando": None, "itens": []}],
     })
     engine = SparkEngine(lib.spark)

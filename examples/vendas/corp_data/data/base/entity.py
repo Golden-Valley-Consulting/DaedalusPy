@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.4.0 sha256:3e8914ebc8d1f97e
+# daedaluspy-template: data/base/entity.py v2.4.0 sha256:051eea70373a150f
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -188,6 +188,10 @@ class DataLayerOptions(Enum):
     RAW = "raw"
     CLEAR = "clear"
     MODEL = "model"
+
+
+class CheckNeedsOpenValue(TypeError):
+    """O ``@check`` do alvo inteiro usa coluna pessoal que não é texto, e as linhas já gravadas só têm o valor mascarado."""
 
 
 PERSONAL_CHECKS_ATTR = "daedalus_personal_checks"
@@ -1344,33 +1348,39 @@ class BaseEntity:
         """O alvo inteiro, com os ``@check`` já conferidos no valor aberto das linhas novas: depois só há token."""
         attrs = frame_attrs(saved)
         if self._joins_masked() and self._checks():
-            attrs[_OPEN_CHECKS] = self._open_checks(existing, opened)
+            attrs[_OPEN_CHECKS] = self._open_checks(existing, opened, saved)
         return with_attrs(concat_frames([existing, saved]), attrs)  # type: ignore[no-any-return]
 
-    def _open_checks(self, existing: pl.DataFrame, opened: pl.DataFrame) -> Dict[str, RuleResult]:
+    def _open_checks(self, existing: pl.DataFrame, opened: pl.DataFrame, saved: pl.DataFrame,
+                     only: Optional[Sequence[str]] = None) -> Dict[str, RuleResult]:
         """
         ``each_row`` olha só as linhas novas: as outras passaram por ela quando foram gravadas. O ``@check`` do alvo inteiro
-        recebe as novas abertas e as antigas em token. Coluna pessoal que não é texto não tem como vir nas duas formas: ela
-        fica de fora, e a regra que a usa é recusada.
+        roda duas vezes, e basta uma falhar: com as linhas novas abertas, para a regra que olha o valor, e com todas em token,
+        para a que compara linhas (a mesma pessoa só é igual a ela mesma na mesma forma). Coluna pessoal que não é texto não
+        tem como vir aberta ao lado do token: ela fica fora da primeira, e a regra que a usa é recusada.
         """
         mixed = [str(c) for c in personal_columns(self) if str(c) in opened.columns
                  and opened[str(c)].dtype not in (pl.String, pl.Null)]
         whole = concat_frames([existing.drop(mixed, strict=False), opened.drop(mixed)])
+        masked = concat_frames([existing, saved])
         results = {}
         for attr, options in self._checks():
+            if only is not None and attr not in only:
+                continue
             if options.each_row:
                 results[attr] = self.run_check(attr, options, opened)
                 continue
             try:
-                results[attr] = self.run_check(attr, options, whole)
+                found = self.run_check(attr, options, whole)
             except TypeError as exc:
                 if not mixed:
                     raise
-                raise TypeError(
+                raise CheckNeedsOpenValue(
                     f"{exc} No APPEND e no MERGE este @check não recebe {', '.join(mixed)}: nas linhas já gravadas só há o valor "
                     "mascarado. Se a regra olha uma linha por vez, declare @check(each_row=True): ela recebe as linhas novas "
                     "com o valor aberto. Nada foi gravado."
                 ) from None
+            results[attr] = found if found.failed_rows else self.run_check(attr, options, masked)
         return results
 
     def _arrow_schema(self, df: Any) -> Dict[str, Any]:

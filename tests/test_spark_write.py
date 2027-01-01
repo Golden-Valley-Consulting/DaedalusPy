@@ -21,6 +21,7 @@ from daedaluspy.lib_template.data.base import (
     HandlerFactory,
     LocalContainer,
     LocalStorageProvider,
+    Rule,
     SaveByDate,
     SparkWriter,
     StorageError,
@@ -327,6 +328,70 @@ def test_personal_key_matches_what_is_saved_as_token(lib, lake, motor):  # noqa:
     assert sorted(got["conta"]) == [2, 5] and got["titular"].n_unique() == 2
     with pytest.raises(ContractError, match="duplicada"):
         write(_rows(6, apelido=["outra"]), WriteMode.APPEND)
+
+
+def _com_regra(attribute, rule, kind=str, column_rules=()):
+    """Um saldo com uma regra sobre a coluna pessoal, que no arquivo só existe em token."""
+    class Conta(BaseEntity):
+        """Conta."""
+
+        class Columns:
+            CONTA = Column("conta", int, nullable=False)
+            TITULAR = Column("titular", kind, rules=list(column_rules),
+                             personal=Personal(Category.IDENTIFIER, purposes=[FATURAMENTO]))
+
+        def __init__(self, date_reference: datetime):
+            self.data_layer = DataLayerOptions.CLEAR
+            self.path_prefix, self.filename = "contas/regra", "regra"
+            self.file_handler = HandlerFactory.get_file_handler("parquet")
+            self.storage_provider = AzureStorageProvider(container="datalake")
+            self.save_by = SaveByDate(date_reference)
+            self.primary_key = (self.Columns.CONTA,)
+
+    if rule is not None:
+        setattr(Conta, attribute, rule)
+    return Conta
+
+
+def _repetido(self, df):
+    """Titular repetido."""
+    return df.filter(pl.col("titular").is_duplicated())
+
+
+def _nome_curto(values):
+    return values.str.len_chars() < 5
+
+
+def _de_teste(self, df):
+    """Titular de teste."""
+    return df.filter(pl.col("titular").str.contains("TESTE"))
+
+
+def _no_futuro(self, df):
+    """Data no futuro."""
+    return df.filter(pl.col("titular") > date(2026, 12, 18))
+
+
+@pytest.mark.parametrize("mode", [WriteMode.APPEND, WriteMode.MERGE])
+@pytest.mark.parametrize("rule, kind, column_rules, first, bad, good, message", [
+    (check()(_repetido), str, (), NOME, NOME, NOME_2, "Titular repetido"),
+    (None, str, (rules.unique(),), NOME, NOME, NOME_2, "unique"),
+    (None, str, (Rule("nome_curto", "proprio", _nome_curto),), NOME, "Ana", NOME_2, "nome_curto"),
+    (check()(_de_teste), str, (), NOME, "Conta TESTE", NOME_2, "Titular de teste"),
+    (check(each_row=True)(_de_teste), str, (), NOME, "Conta TESTE", NOME_2, "Titular de teste"),
+    (check(each_row=True)(_no_futuro), date, (), date(1990, 1, 1), date(2030, 1, 1), date(1991, 1, 1), "Data no futuro"),
+], ids=["repetido", "unique", "regra própria", "valor", "por linha", "data"])
+@pytest.mark.filterwarnings("ignore::daedaluspy.lib_template.data.base.DriverCheck")
+def test_rule_on_a_personal_column_sees_old_and_new_rows(lib, lake, mode, rule, kind, column_rules, first, bad, good, message):  # noqa: F811
+    """Era: a linha nova aberta nunca era igual ao token da antiga, e o Spark gravava o repetido sem aviso."""
+    entity = _com_regra("regra", rule, kind, column_rules)
+    entity(DAY).write_data_by_date(pl.DataFrame({"conta": [1], "titular": [first]}), lake, MASK)
+    with pytest.raises(ContractError, match=message) as error:
+        _write(lib, lake, pl.DataFrame({"conta": [2], "titular": [bad]}), entity, mode)
+    assert str(bad) not in str(error.value)
+    _write(lib, lake, pl.DataFrame({"conta": [3], "titular": [good]}), entity, mode)
+    got = entity(DAY).read_data_by_date(lake, MASK).sort("conta")
+    assert got["conta"].to_list() == [1, 3] and all(token.startswith("h1:") for token in got["titular"])
 
 
 class SaldoComRegraQuebrada(Saldo):

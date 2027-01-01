@@ -19,7 +19,7 @@ as colunas da lib (partição e instante da gravação). Nunca lê linha do cont
 | LAKE-11 | erro | coluna pessoal marcada como mascarada sem min/max no rodapé: não verificável só por metadado |
 | LAKE-12 | erro | objeto fora do raw com dado pessoal no nome (CPF, e-mail ou telefone): saída da 2.0 de um arquivo de origem nomeado pelo titular |
 | LAKE-13 | erro | objeto de entidade ``SaveByFile`` fora do raw cujo nome não é ``<filename>_<timestamp UTC>.<extensão>``: saída de antes da 2.1 (nome de origem, ``pii-...``) ou gravada sem a lib |
-| LAKE-14 | erro | arquivo ou tabela que não dá para ler (corrompido, permissão ou lista de partes quebrada): não conferido, e a auditoria segue |
+| LAKE-14 | erro | arquivo ou tabela que não dá para ler (corrompido, permissão ou lista de partes quebrada), ou linha de tabela sem valor na coluna de partição: não conferido, e a auditoria segue |
 | LAKE-15 | erro/aviso | partes do Spark: ``_partes.json`` cita parte que não existe (erro) ou sobrou parte fora da lista (aviso) |
 
 Caminho com dado pessoal no nome do arquivo (o raw guarda o nome de origem) sai em todo achado
@@ -709,12 +709,19 @@ class LakeAudit:
     # --- tabela (Delta, Iceberg, SQL) ---------------------------------------------
     def _table(self, report: AuditReport, lib: str, entity: Any, client: Any) -> None:
         """Colunas, partes, frescor e retenção de uma tabela, sem ler linha do contrato."""
-        from daedaluspy.governance.lake import table_parts
+        from daedaluspy.governance.lake import loose_rows, table_parts
         from daedaluspy.lib_template.data.base.tables import LIB_TABLE_COLUMNS, _type_kind
 
         handler, table = entity._table(client)
         columns = handler.columns(table)
-        partitions = [] if columns is None else table_parts(entity, client)
+        with loose_rows() as loose:
+            partitions = [] if columns is None else table_parts(entity, client)
+        if loose:
+            report.findings.append(LakeFinding(
+                "LAKE-14", ERROR, f"há linha sem valor em {table.partition}, gravada por fora da lib: ela não foi conferida",
+                path=table.name, lib=lib, entity=entity.name, column=table.partition,
+                fix="preencha a coluna ou apague a linha, e rode a auditoria de novo",
+            ))
         self._freshness(report, lib, entity, partitions)
         if columns is None:
             return

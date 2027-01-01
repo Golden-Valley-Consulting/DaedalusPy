@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/tables.py v2.4.0 sha256:41cc80ed14c7f2c0
+# daedaluspy-template: data/base/tables.py v2.4.0 sha256:7405dc8852cae5bc
 """
 Tabelas: Delta, Iceberg e bancos SQL (PostgreSQL e outros, SQL Server), com o handler e o provedor de cada
 uma.
@@ -413,7 +413,7 @@ class TableHandler(FileExtensionHandler):
         loose = sum(part.rows for part in found if part.value is None)
         if loose:
             warnings.warn(f"{t.name}: {plural(loose, 'linha')} sem valor em {t.partition}, gravada por fora da lib. A leitura por data, a "
-                          "retenção, a busca de titular e o MERGE não chegam a ela: preencha a coluna ou apague a linha.", LooseRowsWarning,
+                          "retenção, a busca de titular, a auditoria e o MERGE não chegam a ela: preencha a coluna ou apague a linha.", LooseRowsWarning,
                           stacklevel=3)
         return known
 

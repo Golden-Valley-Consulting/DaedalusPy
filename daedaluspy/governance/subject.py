@@ -34,7 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import polars as pl
 
-from daedaluspy.governance.lake import entity_labels, list_partitions
+from daedaluspy.governance.lake import entity_labels, list_partitions, loose_rows
 from daedaluspy.governance.project import LibGovernance
 from daedaluspy.lib_template.governance.masks import EMAIL_PATTERN, cpf_digits_valid, shown_entity_path
 from daedaluspy.lib_template.tools.frames import to_pandas
@@ -276,15 +276,12 @@ class SubjectSearch:
         collected: Dict[str, Set[str]] = {name: set() for name in collect}
         try:
             client = self.client_for(entity)
-            with warnings.catch_warnings(record=True) as raised:
-                warnings.simplefilter("always")
+            with loose_rows() as loose:
                 partitions = list_partitions(entity, client, self.start, self.end)
         except Exception as exc:  # sem listar não dá para afirmar nada: busca incompleta
             report.incomplete.append((self._key(entity), f"não consegui listar as partições ({type(exc).__name__})"))
             return collected
-        for warning in raised:
-            warnings.warn_explicit(warning.message, warning.category, warning.filename, warning.lineno)
-        if any(w.category.__name__ == "LooseRowsWarning" for w in raised):  # o titular pode estar na linha que a lib não lê
+        if loose:  # o titular pode estar na linha que a lib não lê
             report.incomplete.append((self._key(entity), "a tabela tem linha sem valor na coluna de partição, e a busca não chega a "
                                                          "ela: preencha a coluna ou apague a linha"))
         report.searched.setdefault(self._key(entity), 0)

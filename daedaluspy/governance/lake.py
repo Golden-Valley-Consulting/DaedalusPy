@@ -13,9 +13,11 @@ disco (dev e CI). Credencial nunca passa pelo CLI.
 from __future__ import annotations
 
 import re
+import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Dict, Iterable, List, Optional, Pattern, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Pattern, Sequence, Tuple
 
 from daedaluspy._validation import DaedalusError
 from daedaluspy.project.connections import open_client
@@ -50,6 +52,22 @@ def is_table(entity: Any) -> bool:
 def stores_files(entity: Any) -> bool:
     """O storage da entidade guarda arquivos (lake)? Banco e catálogo Iceberg só guardam tabela."""
     return bool(getattr(entity.storage_provider, "stores_files", True))
+
+
+@contextmanager
+def loose_rows() -> Iterator[List[str]]:
+    """
+    O que a lib avisou, no bloco, sobre linha sem valor na coluna de partição: ela não aparece em parte nenhuma, e quem
+    confere a tabela não pode dizer que viu tudo. O aviso segue para a tela.
+    """
+    found: List[str] = []
+    with warnings.catch_warnings(record=True) as raised:
+        warnings.simplefilter("always")
+        yield found
+    for warning in raised:
+        warnings.warn_explicit(warning.message, warning.category, warning.filename, warning.lineno)
+        if warning.category.__name__ == "LooseRowsWarning":
+            found.append(str(warning.message))
 
 
 def table_parts(entity: Any, client: Any) -> List[Partition]:
@@ -217,6 +235,6 @@ def select_entities(project: Any, select: Optional[Sequence[str]] = None, exclud
 
 
 __all__ = [
-    "LakeAccess", "Partition", "control_path", "entity_labels", "entity_root", "is_table", "lib_of", "list_partitions", "partition_of",
+    "LakeAccess", "Partition", "control_path", "entity_labels", "entity_root", "is_table", "lib_of", "list_partitions", "loose_rows", "partition_of",
     "path_pattern", "select_entities", "stores_files", "table_parts",
 ]
