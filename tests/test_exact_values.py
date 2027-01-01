@@ -1,4 +1,5 @@
 """O valor gravado é o que chegou: APPEND, MERGE, Excel, CSV e bancos que comparam texto sem ver a maiúscula."""
+import time
 from datetime import date, datetime
 from decimal import Decimal as PyDecimal
 from types import SimpleNamespace
@@ -672,6 +673,78 @@ def test_check_by_group_accepts_valid_rows_after_masked_groups(lake):
     assert len(read()) == 5
     with pytest.raises(ContractError, match="titular"):
         write(pl.DataFrame({"id": [6, 7], "nome": ["Eva", "Eva"], "obs": ["T", "T"]}), WriteMode.APPEND)
+
+
+@pytest.mark.parametrize("mask", [Mask.REDACT, Mask.PARTIAL])
+@pytest.mark.parametrize("severity", ["warn", "error"])
+def test_check_on_a_common_column_still_counts_the_saved_rows(lake, monkeypatch, recwarn, mask, severity):
+    """A máscara igual nas linhas gravadas não pode esconder a falha de uma regra que nem usa a coluna pessoal."""
+    ruim = {"ligada": False}
+
+    def obs(self, df):
+        """Obs ruim."""
+        return df.filter(pl.col("obs") == "ruim") if ruim["ligada"] else df.clear()
+
+    write, read = _checked(lake, str, check(severity=severity)(obs), mask=mask)
+    write(pl.DataFrame({"id": [1, 2], "nome": ["Ana Lima", "Ana Lins"], "obs": ["ruim", "boa"]}))
+    ruim["ligada"] = True
+    new = pl.DataFrame({"id": [3], "nome": ["Bia"], "obs": ["boa"]})
+    if severity == "error":
+        with pytest.raises(ContractError, match="Obs ruim"):
+            write(new, WriteMode.APPEND)
+        return
+    checked, original = [], BaseEntity._open_checks
+    monkeypatch.setattr(BaseEntity, "_open_checks", lambda self, *args: checked.append(original(self, *args)) or checked[-1])
+    write(new, WriteMode.APPEND)
+    assert checked[-1]["regra"].failed_rows == 1
+    assert not [w for w in recwarn if issubclass(w.category, MaskedComparison)]
+    assert len(read()) == 3
+
+
+@pytest.mark.parametrize("mode", [WriteMode.APPEND, WriteMode.MERGE])
+def test_check_that_compares_two_redacted_columns_warns(lake, mode):
+    """Duas colunas que a máscara iguala escondem uma à outra: a regra passa, e quem lê precisa saber que não deu para conferir."""
+    def nomes(self, df):
+        """CPF com dois nomes."""
+        return df.filter(pl.col("nome").n_unique().over("cpf") > 1)
+
+    personal = Personal(Category.IDENTIFIER, purposes=[Purpose("Emitir nota fiscal ao cliente", legal_basis=LGPD.CONTRATO)],
+                        mask=Mask.REDACT)
+    write, _ = _checked(lake, str, check()(nomes), mask=Mask.REDACT, extra={"CPF": Column("cpf", str, personal=personal)})
+    write(pl.DataFrame({"id": [1, 2], "nome": ["Ana", "Bia"], "obs": ["a", "a"], "cpf": ["1", "2"]}))
+    with pytest.warns(MaskedComparison):
+        write(pl.DataFrame({"id": [3, 4], "nome": ["Eva", "Eva"], "obs": ["n", "n"], "cpf": ["2", "2"]}), mode)
+
+
+@pytest.mark.parametrize("mask", [None, Mask.PARTIAL, Mask.REDACT])
+def test_check_stays_fast_with_many_people_under_the_same_mask(lake, mask):
+    """Era: cada pessoa com a mesma máscara alongava um texto, e 10 mil linhas levavam minutos."""
+    def obs(self, df):
+        """Obs ruim."""
+        return df.filter(pl.col("obs") == "ruim")
+
+    write, read = _checked(lake, str, check()(obs), mask=mask)
+    write(pl.DataFrame({"id": [1, 2], "nome": ["Ana Lima", "Ana Lins"], "obs": ["a", "a"]}))
+    new = pl.DataFrame({"id": range(10, 20_010), "nome": [f"Ana {n}" for n in range(20_000)], "obs": ["a"] * 20_000})
+    start = time.perf_counter()
+    write(new, WriteMode.APPEND)
+    assert time.perf_counter() - start < 30
+    assert len(read()) == 20_002
+
+
+@pytest.mark.parametrize("mode", [WriteMode.APPEND, WriteMode.MERGE])
+@pytest.mark.parametrize("mask", [None, Mask.REDACT])
+@pytest.mark.parametrize("values", [[["a", "b"], ["c"]], [b"\xff\x00", b"\xfe"]], ids=["lista", "bytes"])
+def test_check_accepts_a_personal_column_that_is_not_text(lake, values, mask, mode):
+    """Lista e bytes não convertem para texto no Polars, e a comparação entre cargas não pode parar por isso."""
+    def obs(self, df):
+        """Obs ruim."""
+        return df.filter(pl.col("obs") == "ruim")
+
+    write, read = _checked(lake, None, check()(obs), mask=mask)
+    write(pl.DataFrame({"id": [1], "nome": values[:1], "obs": ["a"]}))
+    write(pl.DataFrame({"id": [2, 3], "nome": values, "obs": ["n", "n"]}), mode)
+    assert len(read()) == 3
 
 
 def test_check_without_parentheses_says_so():
