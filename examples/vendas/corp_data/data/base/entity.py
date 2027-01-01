@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.3.0 sha256:bc537b11492fbdf7
+# daedaluspy-template: data/base/entity.py v2.3.0 sha256:febf037759269ad2
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -199,7 +199,7 @@ _MASKED_CHECK = (
 
 
 class MaskedComparison(UserWarning):
-    """O ``@check`` compara pessoas por uma coluna cuja máscara (``PARTIAL`` ou ``REDACT``) não as distingue."""
+    """O ``@check`` compara pessoas por uma coluna cuja máscara (``PARTIAL`` ou ``REDACT``) não as distingue: a linha foi aceita."""
 
 
 class CheckNeedsOpenValue(TypeError):
@@ -1374,10 +1374,10 @@ class BaseEntity:
         mixed = [str(c) for c in personal_columns(self) if str(c) in opened.columns
                  and opened[str(c)].dtype not in (pl.String, pl.Null)]
         if existing.is_empty():  # o MERGE que refaz o dia: nenhuma linha em token continua
-            mixed, whole = [], opened
+            mixed, whole, told = [], opened, opened
         else:
-            old = self._told_apart(existing, self._weak_columns())
-            whole = concat_frames([old.drop(mixed, strict=False), opened.drop(mixed)])
+            whole, told = (concat_frames([old.drop(mixed, strict=False), opened.drop(mixed)])
+                           for old in (existing, self._told_apart(existing, self._weak_columns())))
         masked = concat_frames([existing, saved])
         results = {}
         for attr, options in self._checks():
@@ -1396,8 +1396,14 @@ class BaseEntity:
                     "mascarado. Se a regra olha uma linha por vez, declare @check(each_row=True): ela recebe as linhas novas "
                     "com o valor aberto. Nada foi gravado."
                 ) from None
+            unsure = not whole.equals(told) and bool(found.failed_rows) != bool(self.run_check(attr, options, told).failed_rows)
+            if unsure:
+                found = replace(found, failed_rows=0, message="", sample=())
             if not found.failed_rows:
-                found = self._repeated_people(attr, options, masked) or found
+                repeated, unknown = self._repeated_people(attr, options, masked)
+                found = repeated or found
+                if (unsure or unknown) and not repeated:
+                    self._warn_weak_mask(attr)
             elif not self.run_check(attr, options, opened).failed_rows:
                 found = replace(found, message=f"{found.message}. {_MASKED_CHECK}")
             results[attr] = found
@@ -1416,15 +1422,15 @@ class BaseEntity:
             .otherwise(pl.col(name).cast(pl.String)).alias(name)
             for name in names if name in frame.columns)
 
-    def _repeated_people(self, attr: str, options: CheckOptions, masked: pl.DataFrame) -> Optional[RuleResult]:
+    def _repeated_people(self, attr: str, options: CheckOptions, masked: pl.DataFrame) -> Tuple[Optional[RuleResult], bool]:
         """
         A falha que existe porque um token se repete: a regra acusa mais linhas do que com os mesmos tokens sem repetição. A
         que olha o formato acusa o token do mesmo jeito nos dois, e isso não diz nada do dado. ``PARTIAL`` e ``REDACT`` dão o
-        mesmo texto a pessoas diferentes: se só eles se repetem, não há prova, e sai um aviso no lugar da recusa.
+        mesmo texto a pessoas diferentes, e o texto igual não prova nem que é a mesma, nem que é outra: só recusa a falha que
+        aparece com a máscara como está e também com um texto por linha. Se aparece em uma só, devolve ``True``: não dá para saber.
         """
-        weak = self._weak_columns()
-        proved = self._told_apart(masked, weak)
-        apart = self._told_apart(proved, [name for name in personal_columns(self) if name not in weak])
+        told = self._told_apart(masked, self._weak_columns())
+        apart = self._told_apart(told, personal_columns(self))
 
         def failure(frame: pl.DataFrame) -> Optional[RuleResult]:
             if frame.equals(apart):
@@ -1435,13 +1441,17 @@ class BaseEntity:
             except TypeError:  # a regra converte o valor, e o token não converte: ela não compara pessoas
                 return None
 
-        found = failure(proved)
-        if found is None and weak and failure(masked) is not None:
-            warnings.warn(
-                f"{self.name}: o @check {attr} achou linhas iguais só na máscara de {', '.join(weak)}. PARTIAL e REDACT podem dar o "
-                "mesmo texto a pessoas diferentes, então não dá para saber se é a mesma, e a linha foi aceita. Para comparar "
-                "pessoas entre cargas, use Mask.HMAC na coluna.", MaskedComparison, stacklevel=2)
-        return found
+        found = failure(masked)
+        if masked.equals(told):
+            return found, False
+        sure = failure(told) is not None
+        return (found if sure else None), (found is not None) != sure
+
+    def _warn_weak_mask(self, attr: str) -> None:
+        warnings.warn(
+            f"{self.name}: o @check {attr} depende de saber se duas linhas são da mesma pessoa, e a máscara de "
+            f"{', '.join(self._weak_columns())} não diz: PARTIAL e REDACT podem dar o mesmo texto a pessoas diferentes. A linha foi "
+            "aceita. Para comparar pessoas entre cargas, use Mask.HMAC na coluna.", MaskedComparison, stacklevel=2)
 
     def _arrow_schema(self, df: Any) -> Dict[str, Any]:
         """Tipos do Parquet: em clear e model toda coluna pessoal é texto mascarado; no raw, só a que já é token."""

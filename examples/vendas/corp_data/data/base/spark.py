@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/spark.py v2.3.0 sha256:947a6861a18951c4
+# daedaluspy-template: data/base/spark.py v2.3.0 sha256:d328b1c514bb06e2
 """
 Gravação direta pelo Spark: cada nó confere, mascara e grava a sua parte (Parquet, Delta e Unity Catalog).
 
@@ -477,7 +477,7 @@ class SparkWriter:
     def _whole(self, entity: BaseEntity, frame: Any, total: int, mask_key: Any,
                before: Optional[List[RuleResult]] = None) -> List[RuleResult]:
         """As regras que olham o conjunto, menos as de ``before``: ``unique``, chave repetida, ``@check`` e ``min_rows``."""
-        results, done = [], {(r.rule, r.column) for r in before or ()}
+        results, opened = [], personal_columns(entity) if before is not None else {}
         for column in entity.columns():
             for rule in column.rules:
                 if rule.kind == "unique":
@@ -488,8 +488,12 @@ class SparkWriter:
                         column=str(column),
                         sample=entity._sample(shown, pl.Series([True] * len(shown), dtype=pl.Boolean), [str(column)]),
                     ))
-                elif rule.kind not in ROW_RULES and (rule.name, str(column)) not in done:  # regra própria: pode olhar a coluna inteira
-                    values = _convert_series(spark_to_polars(frame.select(f"`{column}`"))[str(column)], column)
+                elif rule.kind in ROW_RULES or (str(column) in opened and not rule.applies_to_masked):
+                    continue  # já conferida em cada nó, ou no valor aberto: o nome não basta, porque pode se repetir
+                else:  # regra própria: pode olhar a coluna inteira
+                    values = spark_to_polars(frame.select(f"`{column}`"))[str(column)]
+                    if str(column) not in opened:  # o token de uma data continua texto
+                        values = _convert_series(values, column)
                     results.append(entity._run_rule(rule, column, values.to_frame()))
         keys = [str(k) for k in entity.primary_key]
         if keys:

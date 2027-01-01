@@ -223,7 +223,7 @@ def test_personal_column_of_any_type_joins_the_masked_file(lake, mode, typed, va
             write(steps, pl.DataFrame({"id": [3], "valor": ["123"]}), mode)
 
 
-def _checked(lake, typed, rule, mask=None, column_rules=()):
+def _checked(lake, typed, rule, mask=None, column_rules=(), extra=None):
     class Cliente(BaseEntity):
         """Cliente."""
 
@@ -242,6 +242,9 @@ def _checked(lake, typed, rule, mask=None, column_rules=()):
             self.save_by = SaveByDate(date_reference)
 
         regra = rule
+
+    for attribute, column in (extra or {}).items():
+        setattr(Cliente.Columns, attribute, column)
 
     def write(frame, mode=WriteMode.OVERWRITE_PARTITION):
         Target(Cliente, client=lake.client(), mode=mode).write(frame, DIA.date(), lake.client(), MASK)
@@ -546,6 +549,26 @@ def test_one_person_written_in_two_ways_does_not_hide_a_repeated_one(lake, mode,
     with pytest.raises(ContractError, match="Pessoa repetida"):
         write(pl.DataFrame({"id": range(2, 2 + len(names)), "nome": names, "obs": ["b"] * len(names)}), mode)
     assert read()["id"].to_list() == [1]
+
+
+@pytest.mark.parametrize("mask", [Mask.PARTIAL, Mask.REDACT])
+def test_rule_that_looks_for_different_names_accepts_the_same_weak_mask(lake, mask):
+    """Nem igual nem diferente: o texto da máscara fraca não pode virar "outra pessoa" na regra que procura conflito."""
+    def outro_nome(self, df):
+        """O mesmo CPF com nomes diferentes."""
+        return df.filter((pl.col("nome").n_unique().over("cpf") > 1) & pl.col("cpf").is_not_null())
+
+    purposes = [Purpose("Emitir nota fiscal ao cliente", legal_basis=LGPD.CONTRATO)]
+    write, read = _checked(lake, str, check()(outro_nome), mask, extra={
+        "CPF": Column("cpf", str, personal=Personal(Category.IDENTIFIER, purposes=purposes))})
+    ana, bia = "52998224725", "11144477735"
+    write(pl.DataFrame({"id": [1], "nome": ["Ana"], "obs": ["a"], "cpf": [ana]}))
+    for number, name, cpf in ((2, "Ana", ana), (3, "Bia", bia)):
+        with pytest.warns(MaskedComparison, match="não diz"):
+            write(pl.DataFrame({"id": [number], "nome": [name], "obs": ["b"], "cpf": [cpf]}), WriteMode.APPEND)
+    assert read()["id"].to_list() == [1, 2, 3]
+    with pytest.raises(ContractError, match="nomes diferentes"):  # no mesmo lote, os nomes estão abertos
+        write(pl.DataFrame({"id": [4, 5], "nome": ["Davi", "Ester"], "obs": ["c"] * 2, "cpf": ["39053344705"] * 2}), WriteMode.APPEND)
 
 
 def test_format_check_accepts_a_person_with_many_rows(lake):
