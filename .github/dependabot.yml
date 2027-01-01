@@ -6,6 +6,12 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7  # versão recém-publicada espera; correção de segurança não
+  - package-ecosystem: npm
+    directory: /.github/azurite
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: pip
     directories:
       - /

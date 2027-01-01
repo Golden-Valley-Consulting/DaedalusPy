@@ -38,7 +38,17 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - Nova página [Visão geral](docs/overview.md), com os objetivos, os papéis, cada entrega e os casos de uso. O README foi reescrito no mesmo
   sentido, em português e em inglês.
 
+### Segurança
+- **`pyarrow` a partir da 26.0.1**, no Python 3.11 ou superior. Nas versões anteriores, um Parquet malicioso pode executar código
+  (GHSA-9v8h-qqgm-4m35). O `pyarrow` corrigido não existe para o Python 3.10: quem lê arquivo de terceiros deve usar o 3.11 ou mais novo.
+  Confira também a versão do `pyarrow` no cluster onde a sua lib roda.
+- O aviso de segredo lido de variável de ambiente fora de desenvolvimento é um texto fixo: nada do ambiente entra no log.
+- No repositório: o gitleaks roda antes de cada commit, um teste recusa qualquer texto com formato de credencial, e o CI e a publicação
+  só instalam dependências travadas por hash.
+
 ### Corrigido
+- **Id da execução cortado no log**: cerca de 1 em cada 60 ids tem dígitos com forma de telefone ou cartão, e a limpeza de dado
+  pessoal os trocava por `***`. O log não casava com a execução, e o monitor podia contá-la duas vezes. Rode `daedaluspy upgrade` na lib.
 - **README do pipeline com Fabric Warehouse**: mostra `FabricWarehouseConfig.from_env(..., database=...)`. O nome antigo, `warehouse=`,
   parava com `TypeError`.
 - **Segredos no Synapse com Spark 3.5**: a leitura do Key Vault com linked service falhava, porque o `notebookutils` novo não o

@@ -80,7 +80,7 @@ class Result:
     @classmethod
     def from_exception(cls, exc: BaseException, message: str, context: Optional[Dict[str, Any]] = None,
                        correlation_id: Optional[str] = None) -> "Result":
-        """Erro registrado só com o tipo da exceção (SEC-06): sem traceback e sem ``str(exc)``."""
+        """Erro registrado só com o tipo da exceção: sem traceback e sem ``str(exc)``."""
         ctx = dict(context or {})
         ctx["error_type"] = type(exc).__name__
         return cls._make(ResultStatus.ERROR, ctx, None, message, correlation_id)

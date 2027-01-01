@@ -434,14 +434,14 @@ def test_redact_secrets_covers_common_credentials():
         f"Authorization: Bearer {CANARY}",
         f"password={CANARY}",
         f"token={CANARY}",
-        "AKIAABCDEFGHIJKLMNOP",
+        "AKIA" + "ABCDEFGHIJKLMNOP",  # idem
         "dapi" + "0123456789abcdef" * 2,  # falso; partido para a busca de segredos não acusar
         f"-----BEGIN PRIVATE KEY-----\n{CANARY}\n-----END PRIVATE KEY-----",
         f"https://s3/x?X-Amz-Signature={CANARY}&X-Amz-Credential={CANARY}",
     ]
     for sample in samples:
         cleaned = redact_secrets(sample)
-        assert CANARY not in cleaned and "AKIAABCDEFGHIJKLMNOP" not in cleaned and "dapi0123" not in cleaned, cleaned
+        assert CANARY not in cleaned and "ABCDEFGHIJKLMNOP" not in cleaned and "dapi0123" not in cleaned, cleaned
         assert "***" in cleaned
 
 

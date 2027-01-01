@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "daedaluspy"
 version = "2.3.0"
-description = "Code generation toolkit for data engineering with wheel distribution support"
+description = "Generates corporate data libraries and modular pipelines, with contracts, governance and masked personal data"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -29,7 +29,10 @@ dependencies = [
     "build>=1.0.0",  # Usado por `daedaluspy build-wheel`
     "polars>=1.30",  # Base da lib gerada (create-data calcula o caminho com ela; check e run importam a lib)
     "pandas>=1.5",  # Engine.PANDAS, Excel e as tabelas que o CLI mostra
-    "pyarrow>=14.0.1",  # Parquet da camada clear e model
+    # Parquet da camada clear e model. Abaixo da 26.0.1, um arquivo malicioso pode executar código (GHSA-9v8h-qqgm-4m35).
+    # A correção não existe para o Python 3.10.
+    "pyarrow>=26.0.1; python_version >= '3.11'",
+    "pyarrow>=14.0.1; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
@@ -84,7 +87,7 @@ cloud-tests = [
 
 [project.urls]
 Homepage = "https://github.com/Golden-Valley-Consulting/DaedalusPy"
-Documentation = "https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/README.md"
+Documentation = "https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/README.md"
 Repository = "https://github.com/Golden-Valley-Consulting/DaedalusPy"
 "Bug Tracker" = "https://github.com/Golden-Valley-Consulting/DaedalusPy/issues"
 Changelog = "https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/CHANGELOG.md"
@@ -96,7 +99,7 @@ daedaluspy = "daedaluspy.cli:main"
 packages = {find = {include = ["daedaluspy*"]}}
 
 [tool.setuptools.package-data]
-daedaluspy = ["**/*.py", "**/*.txt", "**/*.md", "**/*.tmpl", "**/*.json", "monitor_site/*"]
+daedaluspy = ["**/*.tmpl", "**/*.json", "monitor_site/*"]
 
 [tool.ruff]
 line-length = 120

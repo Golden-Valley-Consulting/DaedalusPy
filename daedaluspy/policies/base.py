@@ -37,7 +37,7 @@ class Finding:
 
     @property
     def object(self) -> Optional[str]:
-        """O objeto do achado (CHK-09): ``lib.Entidade``, ``pipeline.step``, ``lib``... sem a coluna; ``None`` se é só um arquivo."""
+        """O objeto do achado: ``lib.Entidade``, ``pipeline.step``, ``lib``... sem a coluna; ``None`` se é só um arquivo."""
         return ".".join(p for p in (self.lib, self.pipeline, self.entity, self.step) if p) or None
 
     @property
@@ -57,7 +57,7 @@ class Finding:
         return text
 
     def to_dict(self) -> Dict[str, Any]:
-        """Campos do CHK-09 primeiro (``code, severity, object, column, message, fix, file, line``), depois o detalhe."""
+        """Os campos principais primeiro (``code, severity, object, column, message, fix, file, line``), depois o detalhe."""
         data = asdict(self)
         head = {key: data.pop(key) for key in ("code", "severity")}
         head["object"] = self.object

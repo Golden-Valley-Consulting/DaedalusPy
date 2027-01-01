@@ -113,7 +113,7 @@ class RetentionItem:
     status: str = PENDING
     fix: str = ""
     undeclared: List[str] = field(default_factory=list)  # colunas fora do contrato tratadas como *** (só o nome)
-    undated: int = 0  # linhas sem data (ou com data ilegível) na coluna after: o prazo não conta (AUD-41)
+    undated: int = 0  # linhas sem data (ou com data ilegível) na coluna after: o prazo não conta
     after: Optional[str] = None
     shown: str = ""  # o caminho para mostrar, calculado com a entidade (arquivo de origem sai como token)
 
@@ -441,7 +441,7 @@ def _textual(series: Any) -> bool:
 
 
 def anonymize_frame(df: Any, contract: Any, lib: LibGovernance, rows: Any = None) -> Any:
-    """Anonimização irreversível (retenção, art. 12): falha fechado, nunca HMAC (AUD-20, AUD-29, AUD-38)."""
+    """Anonimização irreversível (retenção, art. 12): falha fechado, nunca HMAC."""
     personal, undeclared = anonymize_positions(df, contract, lib)
     out = df.copy()
     selector = slice(None) if rows is None else rows
@@ -518,7 +518,7 @@ class RetentionJob:
         return report
 
     def _plan_or_unreadable(self, entity: Any, client: Any, partition: Partition, plan: EntityPlan) -> RetentionItem:
-        """Partição ilegível vira item "impossível" com o caminho e a correção; as outras seguem (AUD-40)."""
+        """Partição ilegível vira item "impossível" com o caminho e a correção; as outras seguem."""
         try:
             return self._plan_partition(entity, client, partition, plan)
         except (RetentionError, OSError, ConnectionError):

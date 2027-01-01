@@ -27,6 +27,16 @@ máquina.
 A organização dos testes, os emuladores de nuvem e o roteiro ponta a ponta estão em
 [Testes do projeto](docs/project_tests.md).
 
+## Segredos e dependências
+
+- O `pre-commit install` liga o gitleaks: um commit com segredo é barrado na sua máquina. O CI varre o
+  histórico de novo, e `tests/test_no_secrets.py` recusa qualquer texto com formato de credencial.
+- Valor fictício com formato de token real também gera alerta público. Monte-o em partes no teste:
+  `"dapi" + "0123456789abcdef" * 2`.
+- Se um segredo real chegou a um commit, **revogue-o primeiro**. Apagar o commit não basta.
+- O CI só instala o que está travado por hash em `.github/requirements` e `.github/azurite`. Mudou uma dependência
+  do `pyproject.toml`? Rode `python scripts/lock_requirements.py` (precisa do [uv](https://docs.astral.sh/uv/)).
+
 ## Documentação
 
 As páginas de `docs/` são testadas em `tests/test_docs.py`:

@@ -101,8 +101,8 @@ ARTIFACTS_GITIGNORE = "# Artefatos do DaedalusPy (manifest, run_results, freshne
 def ignore_artifacts(path: Path) -> None:
     """
     A pasta ``.daedaluspy/`` se tira do git sozinha, como a ``.pytest_cache/``: um ``.gitignore``
-    com ``*`` dentro dela, gravado uma vez (UX-29). Vale onde o CLI roda, que é a pasta do
-    projeto, sem mexer no ``.gitignore`` de ninguém (SEC-01). Pasta com outro nome (escolhida
+    com ``*`` dentro dela, gravado uma vez. Vale onde o CLI roda, que é a pasta do
+    projeto, sem mexer no ``.gitignore`` de ninguém. Pasta com outro nome (escolhida
     por ``$DAEDALUSPY_ARTIFACTS_DIR`` ou ``$DAEDALUSPY_RUN_RESULTS_DIR``) fica como está.
     """
     path = Path(path)
