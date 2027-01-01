@@ -1571,8 +1571,9 @@ class BaseEntity:
         try:
             found, fixed = accused(masked, names)
             sure = found if masked.equals(told) else accused(told, [name for name in names if name not in weak])[0]
-            if not found and not sure and len(weak) > 1:  # duas máscaras iguais escondem uma à outra: separa uma por vez
+            if weak and not found and not sure:  # a máscara esconde o nome diferente, ou nunca é igual à de outra coluna
                 sure = any(self.run_check(attr, options, self._told_apart(masked, [name])).failed_rows for name in weak)
+                sure = sure or self._crosses_masks(attr, options, existing, saved)
         except TypeError:  # a regra converte o valor, e o token não converte
             return None, _Doubt.VALUE
         if found != sure:
@@ -1581,11 +1582,45 @@ class BaseEntity:
             return self.run_check(attr, options, masked), None
         return None, _Doubt.VALUE if fixed else None
 
+    def _crosses_masks(self, attr: str, options: CheckOptions, existing: pl.DataFrame, saved: pl.DataFrame) -> bool:
+        """
+        A regra cruza duas colunas pessoais de máscaras diferentes? A mesma pessoa nunca tem o mesmo texto nas duas, e a regra
+        passaria calada. Para saber, a coluna fraca recebe os textos da outra coluna, do outro lado (gravado e novo), e a regra é
+        comparada com esses mesmos textos alterados: se acusa a mais, ela compara as duas.
+        """
+        masks = {name: personal.effective_mask for name, personal in personal_columns(self).items() if name in saved.columns}
+        few = concat_frames([existing.head(3), saved.head(3)])
+
+        def used(name: str) -> bool:
+            try:
+                self._violating(attr, options, few.drop(name, strict=False))
+            except TypeError:
+                return True
+            return False
+
+        def filled(frame: pl.DataFrame, other: pl.DataFrame, weak: str, name: str) -> pl.DataFrame:
+            texts = other[name].cast(pl.String).drop_nulls() if name in other.columns else pl.Series([], dtype=pl.String)
+            if texts.is_empty() or weak not in frame.columns:
+                return frame
+            values = texts.gather(pl.int_range(0, len(frame), eager=True) % len(texts)).alias(weak)
+            return frame.with_columns(pl.when(pl.col(weak).is_not_null()).then(values).otherwise(None).alias(weak))
+
+        names = [name for name in masks if used(name)]
+        for weak in (name for name in names if masks[name] is not Mask.HMAC):
+            for name in (other for other in names if masks[other] is not masks[weak]):
+                crossed = concat_frames([filled(existing, saved, weak, name), filled(saved, existing, weak, name)])
+                control = crossed.with_columns(pl.col(weak).cast(pl.String) + "~")
+                real, apart = (self._violating(attr, options, frame) for frame in (crossed, control))
+                rows = self._tally(real, apart, [column for column in crossed.columns if column != weak])
+                if len(real) > len(apart) if rows is None else not rows.filter(pl.col("__real") > pl.col("__apart")).is_empty():
+                    return True
+        return False
+
     def _warn_doubt(self, attr: str, doubt: _Doubt) -> None:
         """A linha entrou sem a regra ter como comparar pessoas: nunca em silêncio."""
         why = (
             f"depende de saber se duas linhas são da mesma pessoa, e a máscara de {', '.join(self._weak_columns())} não diz: PARTIAL "
-            "e REDACT podem dar o mesmo texto a pessoas diferentes. A linha foi aceita. Para comparar pessoas entre cargas, use "
+            "e REDACT podem dar o mesmo texto a pessoas diferentes, e nunca o de outra máscara. A linha foi aceita. Para comparar pessoas entre cargas, use "
             "Mask.HMAC na coluna." if doubt is _Doubt.MASK else
             "acusa o próprio valor mascarado, então não deu para conferir se uma pessoa se repete entre as linhas novas e as já "
             "gravadas. A linha foi aceita. Se a regra olha uma linha por vez, declare @check(each_row=True). Se também compara "
