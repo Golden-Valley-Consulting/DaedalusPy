@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.3.0 sha256:051eea70373a150f
+# daedaluspy-template: data/base/entity.py v2.3.0 sha256:ef104967850dc0a1
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -188,6 +188,13 @@ class DataLayerOptions(Enum):
     RAW = "raw"
     CLEAR = "clear"
     MODEL = "model"
+
+
+_MASKED_CHECK = (
+    "As linhas novas passam sozinhas: a regra falhou junto das já gravadas, que têm a coluna pessoal mascarada. Se ela olha uma "
+    "linha por vez (o formato de um valor, por exemplo), declare @check(each_row=True). Se compara pessoas, confira a máscara: "
+    "PARTIAL e REDACT podem dar o mesmo texto a pessoas diferentes"
+)
 
 
 class CheckNeedsOpenValue(TypeError):
@@ -1357,7 +1364,8 @@ class BaseEntity:
         ``each_row`` olha só as linhas novas: as outras passaram por ela quando foram gravadas. O ``@check`` do alvo inteiro
         roda duas vezes, e basta uma falhar: com as linhas novas abertas, para a regra que olha o valor, e com todas em token,
         para a que compara linhas (a mesma pessoa só é igual a ela mesma na mesma forma). Coluna pessoal que não é texto não
-        tem como vir aberta ao lado do token: ela fica fora da primeira, e a regra que a usa é recusada.
+        tem como vir aberta ao lado do token: ela fica fora da primeira, e a regra que a usa é recusada. Se nenhuma linha
+        gravada continua (o MERGE que refaz o dia), todas estão abertas e uma vez basta.
         """
         mixed = [str(c) for c in personal_columns(self) if str(c) in opened.columns
                  and opened[str(c)].dtype not in (pl.String, pl.Null)]
@@ -1367,7 +1375,7 @@ class BaseEntity:
         for attr, options in self._checks():
             if only is not None and attr not in only:
                 continue
-            if options.each_row:
+            if options.each_row or existing.is_empty():
                 results[attr] = self.run_check(attr, options, opened)
                 continue
             try:
@@ -1380,7 +1388,11 @@ class BaseEntity:
                     "mascarado. Se a regra olha uma linha por vez, declare @check(each_row=True): ela recebe as linhas novas "
                     "com o valor aberto. Nada foi gravado."
                 ) from None
-            results[attr] = found if found.failed_rows else self.run_check(attr, options, masked)
+            if not found.failed_rows:
+                found = self.run_check(attr, options, masked)
+            if found.failed_rows and not self.run_check(attr, options, opened).failed_rows:
+                found = replace(found, message=f"{found.message}. {_MASKED_CHECK}")
+            results[attr] = found
         return results
 
     def _arrow_schema(self, df: Any) -> Dict[str, Any]:

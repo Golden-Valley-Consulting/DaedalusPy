@@ -28,7 +28,7 @@ from daedaluspy.lib_template.data.base.warehouses import (
     SynapseHandler,
     _kind_of,
 )
-from daedaluspy.lib_template.governance import LGPD, Category, Personal, Purpose
+from daedaluspy.lib_template.governance import LGPD, Category, Personal, Purpose, Retention
 from daedaluspy.lib_template.tools.frames import to_polars
 from daedaluspy.pipeline_template.base import Target, WriteMode
 from daedaluspy.pipeline_template.base.config import own_error
@@ -357,6 +357,7 @@ def test_row_without_partition_value_is_not_a_partition():
 def test_subject_in_a_row_without_partition_value_is_never_not_found(tmp_path, kind):
     """Era: a linha solta ficava fora da busca, e a resposta ao titular saía "não encontrado"."""
     from daedaluspy.governance.cloud_audit import CloudAudit
+    from daedaluspy.governance.retention import IMPOSSIBLE, RetentionFailed, run_retention
     from daedaluspy.governance.subject import find_subject
     from daedaluspy.lib_template.data.base import AzureStorageProvider, LocalStorageProvider, SQLStorageProvider
     from tests.table_fixtures import FATURAMENTO, TableStore
@@ -395,8 +396,14 @@ def test_subject_in_a_row_without_partition_value_is_never_not_found(tmp_path, k
         report = find_subject(holder, [entity], lambda e: client, MASK, TEMPLATE_LIB)
     with pytest.warns(CatalogWarning, match="sem valor"):  # a auditoria também não leu a linha: nunca "conforme"
         audit = CloudAudit([("corp", entity(DIA.date()))], lambda e: client, DIA.date()).run()
+    entity.retention = Retention(years=5)
+    with pytest.warns(CatalogWarning, match="sem valor"):
+        late = run_retention([entity], client, DIA.date(), TEMPLATE_LIB, apply=False)
+    with pytest.warns(CatalogWarning, match="sem valor"), pytest.raises(RetentionFailed, match="sem valor em _date_reference"):
+        run_retention([entity], client, DIA.date(), TEMPLATE_LIB, apply=True)  # nunca "feito" sem ver a linha
     if kind == "sqlite":
         client.dispose()
+    assert [i.action for i in late.items if i.fix] == [IMPOSSIBLE]
     assert [v.status for v in audit.verdicts] == ["não verificado"] and "LAKE-14" in {f.code for f in audit.findings}
     assert not report.complete
     assert "sem valor na coluna de partição" in report.incomplete[0][1]
@@ -459,6 +466,22 @@ def test_sql_merge_converts_both_sides_of_a_text_key(dialect, expected):
     dialect.deprecate_large_types = True
     found = SQLHandler._same_value(SimpleNamespace(dialect=dialect), saved.c.id, arrived.c.id)
     assert str(found[1].compile(dialect=dialect)) == expected
+
+
+@pytest.mark.parametrize("engine", ["polars", "pandas"])
+def test_format_check_passes_when_the_day_is_written_again(lake, engine):
+    """Era: refazer o dia com MERGE acusava o dado, porque a regra de formato rodava também no token."""
+    def curto(self, df):
+        """Nome longo demais."""
+        return df[df["nome"].str.len() > 20] if engine == "pandas" else df.filter(pl.col("nome").str.len_chars() > 20)
+
+    write, read = _checked(lake, str, check(engine=engine)(curto))
+    rows = pl.DataFrame({"id": [1], "nome": ["Ana"], "obs": ["a"]})
+    write(rows)
+    write(rows, WriteMode.MERGE)
+    assert read().height == 1
+    with pytest.raises(ContractError, match=r"mascarada.*each_row=True"):  # aqui sobra linha em token: a mensagem diz o que fazer
+        write(pl.DataFrame({"id": [2], "nome": ["Bia"], "obs": ["b"]}), WriteMode.MERGE)
 
 
 def test_check_without_parentheses_says_so():
