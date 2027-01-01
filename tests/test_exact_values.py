@@ -240,6 +240,7 @@ def test_merge_does_not_reach_a_key_that_differs_only_in_case(tmp_path):
     today._write(pl.DataFrame({"id_cliente": ["001a"], "nota": ["nova"]}), today.path_by_date(), engine, None, "merge")
     with engine.connect() as session:
         found = session.exec_driver_sql('select id_cliente, nota from "vendas.ci"').fetchall()
+    engine.dispose()
     assert sorted(map(tuple, found)) == [("001A", "antiga"), ("001a", "nova")]
 
 
