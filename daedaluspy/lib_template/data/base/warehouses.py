@@ -919,7 +919,7 @@ class SynapseHandler(WarehouseHandler):
             raise StorageError("LoadArea: o COPY INTO carrega do ADLS Gen2 ou do OneLake (AzureStorageProvider ou "
                                "OneLakeStorageProvider).")
         container, host, path = found.groups()
-        if "fabric.microsoft.com" in host and not re.match(rf"{_GUID}/{_GUID}/", f"{container}/{path}"):
+        if host.endswith(".fabric.microsoft.com") and not re.match(rf"{_GUID}/{_GUID}/", f"{container}/{path}"):
             raise StorageError("LoadArea: no OneLake, o COPY INTO só aceita o id do workspace e do lakehouse, não o nome.")
         return f"https://{host}/{container}/{path}"
 

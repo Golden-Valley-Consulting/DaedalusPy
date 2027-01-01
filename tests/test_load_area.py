@@ -168,6 +168,7 @@ def test_attached_to_the_engine():
     engine = area.attach(sa.create_engine("sqlite://"))
     with engine.connect() as connection:
         assert LoadArea.of(connection.execution_options(isolation_level="AUTOCOMMIT")) is area
+    engine.dispose()
 
 
 def test_from_env_attaches_the_area(monkeypatch):
