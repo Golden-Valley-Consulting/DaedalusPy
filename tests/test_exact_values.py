@@ -14,6 +14,7 @@ from daedaluspy.lib_template.data.base import (
     ContractError,
     DataLayerOptions,
     Decimal,
+    EntityDeclarationError,
     HandlerFactory,
     LocalStorageProvider,
     SaveByDate,
@@ -458,3 +459,8 @@ def test_sql_merge_converts_both_sides_of_a_text_key(dialect, expected):
     dialect.deprecate_large_types = True
     found = SQLHandler._same_value(SimpleNamespace(dialect=dialect), saved.c.id, arrived.c.id)
     assert str(found[1].compile(dialect=dialect)) == expected
+
+
+def test_check_without_parentheses_says_so():
+    with pytest.raises(EntityDeclarationError, match=r"escreva @check\(\)"):
+        check(lambda self, df: df)

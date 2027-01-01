@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/columns.py v2.3.0 sha256:821f6b1d22708080
+# daedaluspy-template: data/base/columns.py v2.3.0 sha256:92a24488a323e7b7
 """Contrato da entidade: tipos e regras das colunas, validação, conversão e dados de exemplo."""
 from __future__ import annotations
 
@@ -402,6 +402,8 @@ def check(severity: str = "error", each_row: bool = False, engine: str = "polars
     ``each_row=True`` diz que a regra olha uma linha por vez (não soma nem compara linhas): no Spark ela roda no
     cluster. Sem isso o Spark traz o alvo ao driver para conferir. ``engine="pandas"`` entrega um DataFrame do pandas.
     """
+    if callable(severity):
+        raise EntityDeclarationError("@check precisa de parênteses: escreva @check() acima do método.")
     if severity not in ("error", "warn"):
         raise EntityDeclarationError("@check: severity deve ser 'error' ou 'warn'.")
     if engine not in ("polars", "pandas"):
