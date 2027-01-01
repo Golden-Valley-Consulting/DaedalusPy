@@ -123,6 +123,7 @@ class RetentionItem:
     undeclared: List[str] = field(default_factory=list)  # colunas fora do contrato tratadas como *** (só o nome)
     undated: int = 0  # linhas sem data (ou com data ilegível) na coluna after: o prazo não conta
     after: Optional[str] = None
+    loose: bool = False  # a linha de tabela sem valor de partição: falha, mas não impede a limpeza do histórico
     shown: str = ""  # o caminho para mostrar, calculado com a entidade (arquivo de origem sai como token)
 
     @property
@@ -532,9 +533,10 @@ class RetentionJob:
                 plan.items.append(self._plan_or_unreadable(entity, client, partition, plan))
             if loose:  # não está em parte nenhuma: o prazo dela não foi conferido, e o job não pode dizer que terminou
                 table = entity._table(client)[1]
+                item = self._item(entity, Partition(path=table.name, day=None))
+                item.loose = True
                 plan.items.append(self._impossible(
-                    self._item(entity, Partition(path=table.name, day=None)), plan,
-                    f"há linha sem valor em {table.partition}, gravada por fora da lib",
+                    item, plan, f"há linha sem valor em {table.partition}, gravada por fora da lib",
                     f"preencha {table.partition} ou apague a linha, e rode a retenção de novo"))
             report.plans.append(plan)
         return report
@@ -655,9 +657,10 @@ class RetentionJob:
                     raise RetentionFailed(report.error, report) from exc
                 item.status = DONE
                 touched += 1
-            if not any(i.status == FAILED for i in plan.items):
-                if is_table(entity) and not plan.legal_hold:
-                    self._purge(entity, client, report)
+            failed = [i for i in plan.items if i.status == FAILED]
+            if is_table(entity) and not plan.legal_hold and all(i.loose for i in failed):
+                self._purge(entity, client, report)  # a parte ilegível fica de fora: a versão antiga pode ser a cópia boa dela
+            if not failed:
                 if not plan.legal_hold:  # retido não é tratado: o corte gravado faria a auditoria esquecer o que venceu
                     self._record(entity, client, plan, touched)
         if blocked:
@@ -753,8 +756,8 @@ def _blocked_message(items: List[RetentionItem]) -> str:
     return (
         f"{len(items)} parte(s) sem como aplicar a retenção: {listed}{more}. "
         f"Onde: Retention das entidades ({', '.join(dict.fromkeys(i.entity for i in items))}). "
-        f"Como corrigir: {fixes}. Essas partições ficaram como estavam (nada foi anonimizado nelas) e o "
-        "registro da retenção dessas entidades não foi gravado; as outras partições foram processadas."
+        f"Como corrigir: {fixes}. Essas partes ficaram como estavam (nada foi anonimizado nelas) e o "
+        "registro da retenção dessas entidades não foi gravado; as outras partes foram processadas."
     )
 
 

@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.3.0 sha256:dca2ae2853663186
+# daedaluspy-template: data/base/entity.py v2.3.0 sha256:bc537b11492fbdf7
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -23,6 +23,7 @@ from typing import (
     Callable,
     Collection,
     Dict,
+    Iterable,
     List,
     Optional,
     Sequence,
@@ -1366,19 +1367,23 @@ class BaseEntity:
                      only: Optional[Sequence[str]] = None) -> Dict[str, RuleResult]:
         """
         ``each_row`` olha só as linhas novas: as outras passaram por ela quando foram gravadas. O ``@check`` do alvo inteiro
-        roda duas vezes, e basta uma falhar: com as linhas novas abertas, para a regra que olha o valor, e com todas em token
-        (``_across``), para a que compara linhas (a mesma pessoa só é igual a ela mesma na mesma forma). Coluna pessoal que não é texto não
-        tem como vir aberta ao lado do token: ela fica fora da primeira, e a regra que a usa é recusada. Se nenhuma linha
-        gravada continua (o MERGE que refaz o dia), todas estão abertas e uma vez basta.
+        roda com as linhas novas abertas, para a regra que olha o valor, e depois com todas em token (``_repeated_people``), para
+        a que compara linhas: a mesma pessoa só é igual a ela mesma na mesma forma. Basta uma falhar. Coluna pessoal que não é
+        texto não tem como vir aberta ao lado do token: ela fica fora da primeira, e a regra que a usa é recusada.
         """
         mixed = [str(c) for c in personal_columns(self) if str(c) in opened.columns
                  and opened[str(c)].dtype not in (pl.String, pl.Null)]
-        whole = concat_frames([self._told_apart(existing, "a").drop(mixed, strict=False), opened.drop(mixed)])
+        if existing.is_empty():  # o MERGE que refaz o dia: nenhuma linha em token continua
+            mixed, whole = [], opened
+        else:
+            old = self._told_apart(existing, self._weak_columns())
+            whole = concat_frames([old.drop(mixed, strict=False), opened.drop(mixed)])
+        masked = concat_frames([existing, saved])
         results = {}
         for attr, options in self._checks():
             if only is not None and attr not in only:
                 continue
-            if options.each_row or existing.is_empty():
+            if options.each_row:
                 results[attr] = self.run_check(attr, options, opened)
                 continue
             try:
@@ -1392,8 +1397,8 @@ class BaseEntity:
                     "com o valor aberto. Nada foi gravado."
                 ) from None
             if not found.failed_rows:
-                found = self._across(attr, options, existing, opened, saved) or found
-            if found.failed_rows and not self.run_check(attr, options, opened).failed_rows:
+                found = self._repeated_people(attr, options, masked) or found
+            elif not self.run_check(attr, options, opened).failed_rows:
                 found = replace(found, message=f"{found.message}. {_MASKED_CHECK}")
             results[attr] = found
         return results
@@ -1402,34 +1407,36 @@ class BaseEntity:
         """As colunas pessoais cuja máscara dá o mesmo texto a pessoas diferentes."""
         return [name for name, personal in personal_columns(self).items() if personal.effective_mask is not Mask.HMAC]
 
-    def _told_apart(self, frame: pl.DataFrame, side: str) -> pl.DataFrame:
-        """As linhas com um texto próprio em cada valor dessas colunas: duas máscaras iguais não provam a mesma pessoa."""
-        number = pl.int_range(pl.len()).cast(pl.String).str.zfill(12)
-        return frame.with_columns(pl.when(pl.col(name).is_not_null()).then(pl.lit(f"{REDACTED}{side}") + number).alias(name)
-                                  for name in self._weak_columns() if name in frame.columns)
+    @staticmethod
+    def _told_apart(frame: pl.DataFrame, names: Iterable[str]) -> pl.DataFrame:
+        """As linhas sem valor repetido em ``names``: da segunda vez em diante, o texto ganha um número e mantém o formato."""
+        return frame.with_columns(
+            pl.when(pl.col(name).is_not_null() & (pl.int_range(pl.len()).over(name) > 0))
+            .then(pl.col(name).cast(pl.String) + pl.int_range(pl.len()).over(name).cast(pl.String))
+            .otherwise(pl.col(name).cast(pl.String)).alias(name)
+            for name in names if name in frame.columns)
 
-    def _across(self, attr: str, options: CheckOptions, existing: pl.DataFrame, opened: pl.DataFrame,
-                saved: pl.DataFrame) -> Optional[RuleResult]:
+    def _repeated_people(self, attr: str, options: CheckOptions, masked: pl.DataFrame) -> Optional[RuleResult]:
         """
-        A falha que só aparece entre uma linha nova e uma já gravada, com todas em token. A regra que acusa o token das linhas
-        novas sozinhas, e não o valor aberto delas, olha o formato: no token ela não diz nada. ``PARTIAL`` e ``REDACT`` dão o
+        A falha que existe porque um token se repete: a regra acusa mais linhas do que com os mesmos tokens sem repetição. A
+        que olha o formato acusa o token do mesmo jeito nos dois, e isso não diz nada do dado. ``PARTIAL`` e ``REDACT`` dão o
         mesmo texto a pessoas diferentes: se só eles se repetem, não há prova, e sai um aviso no lugar da recusa.
         """
-        def failure(old: pl.DataFrame, new: pl.DataFrame) -> Optional[RuleResult]:
-            try:
-                alone = self.run_check(attr, options, new)
-            except TypeError:  # a regra converte o valor, e o token não converte
-                return None
-            if alone.failed_rows and not self.run_check(attr, options, opened).failed_rows:
-                return None
-            found = self.run_check(attr, options, concat_frames([old, new]))
-            return found if found.failed_rows else None
-
         weak = self._weak_columns()
-        if not weak:
-            return failure(existing, saved)
-        found = failure(self._told_apart(existing, "a"), self._told_apart(saved, "b"))
-        if found is None and failure(existing, saved) is not None:
+        proved = self._told_apart(masked, weak)
+        apart = self._told_apart(proved, [name for name in personal_columns(self) if name not in weak])
+
+        def failure(frame: pl.DataFrame) -> Optional[RuleResult]:
+            if frame.equals(apart):
+                return None
+            try:
+                found = self.run_check(attr, options, frame)
+                return found if found.failed_rows > self.run_check(attr, options, apart).failed_rows else None
+            except TypeError:  # a regra converte o valor, e o token não converte: ela não compara pessoas
+                return None
+
+        found = failure(proved)
+        if found is None and weak and failure(masked) is not None:
             warnings.warn(
                 f"{self.name}: o @check {attr} achou linhas iguais só na máscara de {', '.join(weak)}. PARTIAL e REDACT podem dar o "
                 "mesmo texto a pessoas diferentes, então não dá para saber se é a mesma, e a linha foi aceita. Para comparar "
