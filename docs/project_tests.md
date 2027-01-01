@@ -35,7 +35,7 @@ de verdade sempre que existe emulador:
 
 | Nuvem | Como o teste fala com ela | Precisa de |
 |---|---|---|
-| Azure Blob / ADLS Gen2 | Azurite, processo próprio, pela rede local | Node 22+ e `npm install azurite` |
+| Azure Blob / ADLS Gen2 | Azurite, processo próprio, pela rede local | Node 22+ e `npm install azurite@3.38.0` |
 | AWS S3 e Secrets Manager | moto, no mesmo processo (`mock_aws`), com credenciais falsas | o extra `cloud-tests` |
 | Google Cloud Storage | gcp-storage-emulator, no mesmo processo, numa porta livre. O `google-cloud-storage` real fala HTTP com ele por `STORAGE_EMULATOR_HOST`. | o extra `cloud-tests` |
 | Spark | Spark local | o extra `cloud-tests` e Java 17+ (`JAVA_HOME`) |
@@ -52,7 +52,7 @@ Instalação, uma vez:
 
 ```bash
 pip install -e ".[dev,cloud-tests]"
-npm install --prefix ~/ferramentas/azurite azurite
+npm install --prefix ~/ferramentas/azurite azurite@3.38.0
 export AZURITE_BLOB_BIN=~/ferramentas/azurite/node_modules/.bin/azurite-blob
 ```
 

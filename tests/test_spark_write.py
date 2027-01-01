@@ -362,6 +362,10 @@ def _de_teste_na_coluna(values):
     return values.str.contains("TESTE")
 
 
+def _igual(values):
+    return values.is_duplicated()
+
+
 def _curto_demais(values):
     return values.str.len_chars() < 3
 
@@ -410,6 +414,15 @@ def test_two_rules_with_the_same_name_both_count(lib, lake, bad):  # noqa: F811
     entity(DAY).write_data_by_date(pl.DataFrame({"conta": [1], "titular": [NOME]}), lake, MASK)
     with pytest.raises(ContractError, match="f falhou"):
         _write(lib, lake, pl.DataFrame({"conta": [2], "titular": [bad]}), entity, WriteMode.APPEND)
+
+
+def test_rule_on_the_token_counts_beside_another_of_the_same_name(lib, lake):  # noqa: F811
+    """Era: a regra que vale no token era pulada, porque outra de mesmo nome já tinha rodado no valor aberto."""
+    same = (Rule("f", "proprio", _de_teste_na_coluna), Rule("f", "proprio", _igual, applies_to_masked=True))
+    entity = _com_regra("token", None, str, same)
+    entity(DAY).write_data_by_date(pl.DataFrame({"conta": [1], "titular": [NOME]}), lake, MASK)
+    with pytest.raises(ContractError, match="f falhou"):
+        _write(lib, lake, pl.DataFrame({"conta": [2], "titular": [NOME]}), entity, WriteMode.APPEND)
 
 
 @pytest.mark.filterwarnings("ignore::daedaluspy.lib_template.data.base.DriverCheck")
