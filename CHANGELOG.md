@@ -5,7 +5,7 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
-## [2.3.0] - 2026-12-30
+## [2.3.0] - 2027-01-01
 
 O Unity Catalog foi testado num workspace real do Azure Databricks, em serverless, depois da 2.2.0. As outras plataformas com
 catálogo continuam testadas só em motores locais: veja os limites em `docs/tables.md`.
