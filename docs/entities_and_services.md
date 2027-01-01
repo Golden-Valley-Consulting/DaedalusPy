@@ -114,8 +114,9 @@ as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until
   `each_row=True`: sem isso, ela acusa a linha já mascarada. A que procura repetido entre cargas pede a máscara `HMAC`: com `PARTIAL` ou
   `REDACT`, pessoas diferentes podem ficar iguais, e sai só um aviso (o `rules.unique()` recusa).
   A falha só em linhas já gravadas, numa regra que usa essa coluna, fica no relatório como alerta, e a carga entra.
-  Não misture formato e repetido no mesmo `@check`. A regra que exige que a pessoa já exista em outra linha também é recusada, porque o
-  valor aberto não é igual ao mascarado. A que usa coluna pessoal de data ou número é recusada com
+  Não misture formato e repetido no mesmo `@check`. Para cruzar duas colunas pessoais, use `HMAC` nas duas. A regra que exige
+  que a pessoa já exista em outra linha, ou que o grupo tenha uma pessoa só, também é recusada, porque o valor aberto não é igual ao
+  mascarado. A que usa coluna pessoal de data ou número é recusada com
   erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token.
   Ao ler um arquivo que já está no raw também: ali, só as `rules` da coluna conferem o valor aberto, por exemplo `rules.regex(...)`.
   O resultado sai em `daedaluspy test --select <Entidade> --date AAAA-MM-DD`; o `run` não para por ela. Se a entidade existe em mais de

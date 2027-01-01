@@ -716,6 +716,31 @@ def test_check_may_answer_in_any_shape(lake, shape, mask, mode):
 
 @pytest.mark.parametrize("mode", [WriteMode.APPEND, WriteMode.MERGE])
 @pytest.mark.parametrize("mask", [Mask.REDACT, Mask.PARTIAL])
+def test_check_with_two_kinds_of_mask_never_stays_silent(lake, mask, mode):
+    """CPF em ``HMAC`` e nome em máscara fraca: a regra que usa os dois não tem como ver o nome trocado nem cruzar as colunas."""
+    def nomes(self, df):
+        """CPF com dois nomes."""
+        return df.group_by("cpf").agg(pl.col("nome").n_unique().alias("n")).filter(pl.col("n") > 1)
+
+    def cruzada(self, df):
+        """O nome é o CPF de outra linha."""
+        return df.filter(pl.col("cpf").is_in(df["nome"].to_list()))
+
+    personal = Personal(Category.IDENTIFIER, purposes=[Purpose("Emitir nota fiscal ao cliente", legal_basis=LGPD.CONTRATO)])
+    extra = {"CPF": Column("cpf", str, personal=personal)}
+    write, _ = _checked(lake, str, check()(nomes), mask=mask, extra=extra)
+    write(pl.DataFrame({"id": [1], "nome": ["Ana Lima"], "obs": ["a"], "cpf": ["111"]}))
+    with pytest.warns(MaskedComparison):
+        write(pl.DataFrame({"id": [2, 3], "nome": ["Ana Luz"] * 2, "obs": ["n"] * 2, "cpf": ["111"] * 2}), mode)
+
+    write, _ = _checked(lake, str, check()(cruzada), mask=mask, extra=extra)
+    write(pl.DataFrame({"id": [1], "nome": ["222"], "obs": ["a"], "cpf": ["111"]}))
+    with pytest.warns(MaskedComparison):
+        write(pl.DataFrame({"id": [2], "nome": ["333"], "obs": ["n"], "cpf": ["222"]}), mode)
+
+
+@pytest.mark.parametrize("mode", [WriteMode.APPEND, WriteMode.MERGE])
+@pytest.mark.parametrize("mask", [Mask.REDACT, Mask.PARTIAL])
 def test_check_that_neither_form_of_the_mask_can_answer_keeps_the_doubt(lake, monkeypatch, mask, mode):
     """Juntas, as quatro linhas são uma pessoa; separadas, são quatro. A regra acusa as mesmas nos dois, e o dado é válido."""
     def duas(self, df):
