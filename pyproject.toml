@@ -73,7 +73,7 @@ cloud-tests = [
     "deltalake>=1.7",
     "pyiceberg[pyarrow,sql-sqlite]>=0.12",
     "sqlalchemy>=2.0",
-    "psycopg[binary]>=3.1",
+    "psycopg[binary]>=3.3.11",
     "pyodbc>=5.1",
     # tabelas nas plataformas (tests/warehouse_fixtures.py): o fakesnow traz o duckdb e o sqlglot, usados também no BigQuery
     "databricks-sql-connector>=4.0",
