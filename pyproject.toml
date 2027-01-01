@@ -72,7 +72,7 @@ cloud-tests = [
     # tests/test_table_formats.py; SQL Server e Postgres de verdade por DAEDALUS_TEST_MSSQL_URL e DAEDALUS_TEST_POSTGRES_URL
     "deltalake>=1.7",
     "pyiceberg[pyarrow,sql-sqlite]>=0.12",
-    "sqlalchemy>=2.0",
+    "sqlalchemy>=2.0.59",
     "psycopg[binary]>=3.1",
     "pyodbc>=5.1",
     # tabelas nas plataformas (tests/warehouse_fixtures.py): o fakesnow traz o duckdb e o sqlglot, usados também no BigQuery
