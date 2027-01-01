@@ -41,7 +41,15 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import polars as pl
 
-from daedaluspy.governance.lake import Partition, control_path, entity_labels, is_table, list_partitions, stores_files
+from daedaluspy.governance.lake import (
+    Partition,
+    control_path,
+    entity_labels,
+    is_table,
+    list_partitions,
+    loose_rows,
+    stores_files,
+)
 from daedaluspy.governance.project import LibGovernance
 from daedaluspy.lib_template.data.base.columns import Column, _convert_series
 from daedaluspy.lib_template.data.base.handlers import ParquetParts
@@ -518,8 +526,16 @@ class RetentionJob:
                 rule=retention.describe(), legal_hold=hold_text,
             )
             client = self._client_for(entity)
-            for partition in list_partitions(entity, client):
+            with loose_rows() as loose:
+                partitions = list_partitions(entity, client)
+            for partition in partitions:
                 plan.items.append(self._plan_or_unreadable(entity, client, partition, plan))
+            if loose:  # não está em parte nenhuma: o prazo dela não foi conferido, e o job não pode dizer que terminou
+                table = entity._table(client)[1]
+                plan.items.append(self._impossible(
+                    self._item(entity, Partition(path=table.name, day=None)), plan,
+                    f"há linha sem valor em {table.partition}, gravada por fora da lib",
+                    f"preencha {table.partition} ou apague a linha, e rode a retenção de novo"))
             report.plans.append(plan)
         return report
 
@@ -735,7 +751,7 @@ def _blocked_message(items: List[RetentionItem]) -> str:
     more = f" e mais {len(items) - 5}" if len(items) > 5 else ""
     fixes = "; ".join(dict.fromkeys(f"{i.entity}: {i.fix}" for i in items if i.fix))
     return (
-        f"{len(items)} partição(ões) vencida(s) sem como aplicar a retenção: {listed}{more}. "
+        f"{len(items)} parte(s) sem como aplicar a retenção: {listed}{more}. "
         f"Onde: Retention das entidades ({', '.join(dict.fromkeys(i.entity for i in items))}). "
         f"Como corrigir: {fixes}. Essas partições ficaram como estavam (nada foi anonimizado nelas) e o "
         "registro da retenção dessas entidades não foi gravado; as outras partições foram processadas."

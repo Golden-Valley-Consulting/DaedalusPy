@@ -8,6 +8,7 @@ from __future__ import annotations
 import inspect
 import re
 import traceback
+import warnings
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timezone
 from decimal import InvalidOperation
@@ -187,6 +188,16 @@ class DataLayerOptions(Enum):
     RAW = "raw"
     CLEAR = "clear"
     MODEL = "model"
+
+
+_MASKED_CHECK = (
+    "As linhas novas passam sozinhas: a regra falhou junto das já gravadas, que têm a coluna pessoal mascarada. Se ela olha uma "
+    "linha por vez (o formato de um valor, por exemplo), declare @check(each_row=True)"
+)
+
+
+class MaskedComparison(UserWarning):
+    """O ``@check`` compara pessoas por uma coluna cuja máscara (``PARTIAL`` ou ``REDACT``) não as distingue."""
 
 
 class CheckNeedsOpenValue(TypeError):
@@ -1088,13 +1099,13 @@ class BaseEntity:
                 continue
             if not column.nullable:
                 results.append(self._run_rule(rules.not_null(), column, df))
-            for rule in column.rules:
+            for position, rule in enumerate(column.rules):
                 if rows_only and rule.kind not in ROW_RULES:
                     continue
                 if key in masked and not rule.applies_to_masked:
                     done = [r for r in precomputed if r["column"] == key and r["rule"] == rule.name]
-                    if done:
-                        item = done[0]
+                    if done:  # com nome repetido, cada regra fica com o resultado dela
+                        item = done[min(sum(r.name == rule.name for r in column.rules[:position]), len(done) - 1)]
                         results.append(RuleResult(
                             entity=self.name, rule=rule.name, severity=item["severity"], failed_rows=item["failed_rows"],
                             total_rows=item["total_rows"], column=key, sample=tuple(item["sample"]),
@@ -1354,19 +1365,19 @@ class BaseEntity:
                      only: Optional[Sequence[str]] = None) -> Dict[str, RuleResult]:
         """
         ``each_row`` olha só as linhas novas: as outras passaram por ela quando foram gravadas. O ``@check`` do alvo inteiro
-        roda duas vezes, e basta uma falhar: com as linhas novas abertas, para a regra que olha o valor, e com todas em token,
-        para a que compara linhas (a mesma pessoa só é igual a ela mesma na mesma forma). Coluna pessoal que não é texto não
-        tem como vir aberta ao lado do token: ela fica fora da primeira, e a regra que a usa é recusada.
+        roda duas vezes, e basta uma falhar: com as linhas novas abertas, para a regra que olha o valor, e com todas em token
+        (``_across``), para a que compara linhas (a mesma pessoa só é igual a ela mesma na mesma forma). Coluna pessoal que não é texto não
+        tem como vir aberta ao lado do token: ela fica fora da primeira, e a regra que a usa é recusada. Se nenhuma linha
+        gravada continua (o MERGE que refaz o dia), todas estão abertas e uma vez basta.
         """
         mixed = [str(c) for c in personal_columns(self) if str(c) in opened.columns
                  and opened[str(c)].dtype not in (pl.String, pl.Null)]
-        whole = concat_frames([existing.drop(mixed, strict=False), opened.drop(mixed)])
-        masked = concat_frames([existing, saved])
+        whole = concat_frames([self._told_apart(existing, "a").drop(mixed, strict=False), opened.drop(mixed)])
         results = {}
         for attr, options in self._checks():
             if only is not None and attr not in only:
                 continue
-            if options.each_row:
+            if options.each_row or existing.is_empty():
                 results[attr] = self.run_check(attr, options, opened)
                 continue
             try:
@@ -1379,8 +1390,50 @@ class BaseEntity:
                     "mascarado. Se a regra olha uma linha por vez, declare @check(each_row=True): ela recebe as linhas novas "
                     "com o valor aberto. Nada foi gravado."
                 ) from None
-            results[attr] = found if found.failed_rows else self.run_check(attr, options, masked)
+            if not found.failed_rows:
+                found = self._across(attr, options, existing, opened, saved) or found
+            if found.failed_rows and not self.run_check(attr, options, opened).failed_rows:
+                found = replace(found, message=f"{found.message}. {_MASKED_CHECK}")
+            results[attr] = found
         return results
+
+    def _weak_columns(self) -> List[str]:
+        """As colunas pessoais cuja máscara dá o mesmo texto a pessoas diferentes."""
+        return [name for name, personal in personal_columns(self).items() if personal.effective_mask is not Mask.HMAC]
+
+    def _told_apart(self, frame: pl.DataFrame, side: str) -> pl.DataFrame:
+        """As linhas com um texto próprio em cada valor dessas colunas: duas máscaras iguais não provam a mesma pessoa."""
+        number = pl.int_range(pl.len()).cast(pl.String).str.zfill(12)
+        return frame.with_columns(pl.when(pl.col(name).is_not_null()).then(pl.lit(f"{REDACTED}{side}") + number).alias(name)
+                                  for name in self._weak_columns() if name in frame.columns)
+
+    def _across(self, attr: str, options: CheckOptions, existing: pl.DataFrame, opened: pl.DataFrame,
+                saved: pl.DataFrame) -> Optional[RuleResult]:
+        """
+        A falha que só aparece entre uma linha nova e uma já gravada, com todas em token. A regra que acusa o token das linhas
+        novas sozinhas, e não o valor aberto delas, olha o formato: no token ela não diz nada. ``PARTIAL`` e ``REDACT`` dão o
+        mesmo texto a pessoas diferentes: se só eles se repetem, não há prova, e sai um aviso no lugar da recusa.
+        """
+        def failure(old: pl.DataFrame, new: pl.DataFrame) -> Optional[RuleResult]:
+            try:
+                alone = self.run_check(attr, options, new)
+            except TypeError:  # a regra converte o valor, e o token não converte
+                return None
+            if alone.failed_rows and not self.run_check(attr, options, opened).failed_rows:
+                return None
+            found = self.run_check(attr, options, concat_frames([old, new]))
+            return found if found.failed_rows else None
+
+        weak = self._weak_columns()
+        if not weak:
+            return failure(existing, saved)
+        found = failure(self._told_apart(existing, "a"), self._told_apart(saved, "b"))
+        if found is None and failure(existing, saved) is not None:
+            warnings.warn(
+                f"{self.name}: o @check {attr} achou linhas iguais só na máscara de {', '.join(weak)}. PARTIAL e REDACT podem dar o "
+                "mesmo texto a pessoas diferentes, então não dá para saber se é a mesma, e a linha foi aceita. Para comparar "
+                "pessoas entre cargas, use Mask.HMAC na coluna.", MaskedComparison, stacklevel=2)
+        return found
 
     def _arrow_schema(self, df: Any) -> Dict[str, Any]:
         """Tipos do Parquet: em clear e model toda coluna pessoal é texto mascarado; no raw, só a que já é token."""

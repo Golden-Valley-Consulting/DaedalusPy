@@ -36,6 +36,7 @@ from .columns import (
     ValidationReport,
     _convert_series,
     dtype_name,
+    numbered_rules,
     type_problem_text,
     unconvertible_rows,
 )
@@ -102,9 +103,9 @@ class ContractCheck:
 
     def add(self, other: "ContractCheck") -> None:
         """Soma o que outro pedaço achou."""
-        known = {(r.rule, r.column): n for n, r in enumerate(self.results)}
-        for result in other.results:
-            position = known.get((result.rule, result.column))
+        known = {key: n for n, (key, _) in enumerate(numbered_rules(self.results))}
+        for key, result in numbered_rules(other.results):
+            position = known.get(key)
             if position is None:
                 self.results.append(result)
                 continue
@@ -421,8 +422,8 @@ class SparkWriter:
         if wrong_type:  # como na gravação sem Spark: as outras regras esperam o tipo certo
             return ValidationReport(entity.name, found.rows, wrong_type), set()
         if before is not None:
-            done = {(r.rule, r.column): r for r in before}
-            results = [done.pop((r.rule, r.column), r) for r in results] + list(done.values())
+            done = {(r.rule, r.column) for r in before}
+            results = [*before, *(r for r in results if (r.rule, r.column) not in done)]
         results.extend(self._whole(entity, frame, found.rows, mask_key, before))
         return ValidationReport(entity.name, found.rows, tuple(results)), found.masked - found.opened
 
@@ -557,7 +558,8 @@ class SparkWriter:
         whole = self._driver_checks(entity)
         if whole:
             opened, tokens = entity.conform(spark_to_polars(frame)), spark_to_polars(saved)
-            before.extend(entity._open_checks(spark_to_polars(existing), opened, tokens, [attr for attr, _ in whole]).values())
+            current = entity._coerce(spark_to_polars(existing))  # o tipo da coluna pode ter mudado desde a gravação
+            before.extend(entity._open_checks(current, opened, tokens, [attr for attr, _ in whole]).values())
         return self._same_types(existing, saved), before
 
     def _current(self, entity: BaseEntity, frame: Any, path: str, client: Any, mode: str, mask_key: Any) -> Any:

@@ -89,10 +89,12 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   O `@check` que olha o alvo inteiro e usa uma coluna dessas pede `each_row=True`: nas linhas já gravadas só há o valor mascarado.
 - **`@check` e `unique` em coluna pessoal, no APPEND e no MERGE em arquivo**: a mesma pessoa em dois runs é reconhecida, também no Spark. Antes, a
   linha nova chegava aberta ao lado da antiga mascarada, e o repetido era gravado sem aviso.
+  Com máscara `PARTIAL` ou `REDACT`, que não distingue pessoas, sai o aviso `MaskedComparison` no lugar da recusa.
 - **Valor padrão de coluna** (`default`) entra no tipo do contrato, sem truncar.
 - **MERGE em banco que não diferencia maiúscula** (SQL Server, Synapse, Fabric e MySQL): `001A` não apaga mais `001a`. No MySQL, o MERGE inteiro
   fica numa transação só.
-- **Retenção com linha sem data de partição**, gravada por fora da lib: a linha é avisada, e a retenção não alcança mais o resto da tabela.
+- **Retenção com linha sem data de partição**, gravada por fora da lib: a retenção trata as outras e termina com falha, que aponta a linha. Não
+  alcança mais o resto da tabela.
   A busca de titular numa tabela assim sai como incompleta, nunca como "não encontrado", e o `audit cloud` sai como "não verificado".
 - **`governance quality`**: uma entidade só com `freshness` medida não é mais aprovada.
 - **Política da empresa que não carrega** agora é erro no `check`. Antes, as regras dela ficavam de fora sem aviso.

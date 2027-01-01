@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/columns.py v2.4.0 sha256:92a24488a323e7b7
+# daedaluspy-template: data/base/columns.py v2.4.0 sha256:449979eb18ae5349
 """Contrato da entidade: tipos e regras das colunas, validação, conversão e dados de exemplo."""
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from decimal import Decimal as _PyDecimal
 from decimal import InvalidOperation
 from functools import wraps
 from numbers import Integral
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import polars as pl
 
@@ -458,6 +458,17 @@ class RuleResult:
         for row in self.sample:
             lines.append("  " + " ".join(f"{k}={v}" for k, v in row.items()))
         return "\n".join(lines)
+
+
+def numbered_rules(results: Iterable[RuleResult]) -> List[Tuple[Tuple[str, Optional[str], int], RuleResult]]:
+    """Cada resultado com a regra, a coluna e a ordem: duas regras da coluna podem ter o mesmo nome, e nenhuma vale pela outra."""
+    seen: Dict[Tuple[str, Optional[str]], int] = {}
+    found = []
+    for result in results:
+        key = (result.rule, result.column)
+        seen[key] = seen.get(key, -1) + 1
+        found.append(((*key, seen[key]), result))
+    return found
 
 
 @dataclass(frozen=True)

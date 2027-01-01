@@ -358,6 +358,14 @@ def _repetido(self, df):
     return df.filter(pl.col("titular").is_duplicated())
 
 
+def _de_teste_na_coluna(values):
+    return values.str.contains("TESTE")
+
+
+def _curto_demais(values):
+    return values.str.len_chars() < 3
+
+
 def _nome_curto(values):
     return values.str.len_chars() < 5
 
@@ -392,6 +400,34 @@ def test_rule_on_a_personal_column_sees_old_and_new_rows(lib, lake, mode, rule, 
     _write(lib, lake, pl.DataFrame({"conta": [3], "titular": [good]}), entity, mode)
     got = entity(DAY).read_data_by_date(lake, MASK).sort("conta")
     assert got["conta"].to_list() == [1, 3] and all(token.startswith("h1:") for token in got["titular"])
+
+
+@pytest.mark.parametrize("bad", ["TESTE", "Io"])
+def test_two_rules_with_the_same_name_both_count(lib, lake, bad):  # noqa: F811
+    """Era: só a última regra de cada nome valia, e a linha que a primeira recusa era gravada sem aviso."""
+    same = (Rule("f", "proprio", _de_teste_na_coluna), Rule("f", "proprio", _curto_demais))
+    entity = _com_regra("mesmo_nome", None, str, same)
+    entity(DAY).write_data_by_date(pl.DataFrame({"conta": [1], "titular": [NOME]}), lake, MASK)
+    with pytest.raises(ContractError, match="f falhou"):
+        _write(lib, lake, pl.DataFrame({"conta": [2], "titular": [bad]}), entity, WriteMode.APPEND)
+
+
+@pytest.mark.filterwarnings("ignore::daedaluspy.lib_template.data.base.DriverCheck")
+def test_whole_check_reads_the_saved_rows_in_the_type_of_the_contract(lib, lake):  # noqa: F811
+    """Era: a coluna gravada como texto, e hoje inteira no contrato, chegava como texto à regra, que parava."""
+    def alto(self, df):
+        """Saldo alto demais."""
+        return df.filter(pl.col("saldo") > 5)
+
+    def entity(kind, rule):
+        found = _com_regra("regra", rule)
+        found.Columns.SALDO = Column("saldo", kind)
+        return found
+
+    entity(str, None)(DAY).write_data_by_date(pl.DataFrame({"conta": [1], "titular": [NOME], "saldo": ["1"]}), lake, MASK)
+    now = entity(int, check()(alto))
+    _write(lib, lake, pl.DataFrame({"conta": [2], "titular": [NOME_2], "saldo": [2]}), now, WriteMode.APPEND)
+    assert now(DAY).read_data_by_date(lake, MASK).sort("conta")["saldo"].to_list() == [1, 2]
 
 
 class SaldoComRegraQuebrada(Saldo):
