@@ -60,6 +60,7 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - **`optional` com `Window.latest()`**: a fonte ainda sem partição entra vazia, em vez de parar o run.
 - **`--exclude`** tira mesmo o pipeline. Se a entidade que ele grava continuava na seleção, `run`, `build` e `backfill` o executavam. O
   comando que o `backfill` sugere para reprocessar as datas que falharam também leva o `--exclude`.
+- **Lista e campo aninhado no Spark**: a coluna que a lib lê e entrega ao step do Spark continua lista ou estrutura. Antes, virava texto.
 - **Erro do Spark com valor do dado**: o Spark só faz a conta depois do step, e a mensagem do erro ia inteira para o `run_results.json` e para o
   controle. Agora sai só o tipo do erro, também no `run --until`.
 - **APPEND e MERGE** não mudam mais o que já estava gravado: inteiro grande, `Decimal`, texto de CSV e campo aninhado voltam iguais.

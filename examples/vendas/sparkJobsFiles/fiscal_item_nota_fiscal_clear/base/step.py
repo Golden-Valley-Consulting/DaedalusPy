@@ -1,4 +1,4 @@
-# daedaluspy-template: base/step.py v2.4.0 sha256:3f3a5283efbfbd1f
+# daedaluspy-template: base/step.py v2.4.0 sha256:b621a62f603b42d1
 """``ProcessStep``: o step faz uma coisa só; ``run()`` cronometra, mede e fecha o erro sem valor do dado."""
 
 from __future__ import annotations
@@ -413,7 +413,7 @@ def _describe_error(
     from_the_engine = has_values and not isinstance(exc, (PipelineError, StorageError))
     if raw_file is None and step is not None and issubclass(step, SqlStep) and from_the_engine:
         raw_file = "no SQL do step"  # o motor repete na mensagem o SQL já com os valores do Python
-    if raw_file is not None and not isinstance(exc, (DataCheckFailed, ContractError, StepReturnError)):
+    if raw_file is not None and not isinstance(exc, (DataCheckFailed, ContractError, StepReturnError, SqlTextError)):
         return _closed_error(exc, raw_file, step, identifiers)
     if isinstance(exc, DataCheckFailed):
         text = exc.message

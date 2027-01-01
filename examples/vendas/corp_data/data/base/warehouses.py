@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/warehouses.py v2.4.0 sha256:7d204a15564e80fd
+# daedaluspy-template: data/base/warehouses.py v2.4.0 sha256:d709fd443b91afef
 """
 Tabelas registradas no catálogo de cada plataforma: Databricks (Unity Catalog), Snowflake, BigQuery, Redshift,
 Glue (Iceberg), Synapse e Fabric. O dev declara o provedor na entidade; o resto é igual às outras tabelas.
@@ -920,7 +920,7 @@ class SynapseHandler(WarehouseHandler):
             raise StorageError("LoadArea: o COPY INTO carrega do ADLS Gen2 ou do OneLake (AzureStorageProvider ou "
                                "OneLakeStorageProvider).")
         container, host, path = found.groups()
-        if "fabric.microsoft.com" in host and not re.match(rf"{_GUID}/{_GUID}/", f"{container}/{path}"):
+        if host.endswith(".fabric.microsoft.com") and not re.match(rf"{_GUID}/{_GUID}/", f"{container}/{path}"):
             raise StorageError("LoadArea: no OneLake, o COPY INTO só aceita o id do workspace e do lakehouse, não o nome.")
         return f"https://{host}/{container}/{path}"
 

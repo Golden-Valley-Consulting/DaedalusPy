@@ -278,9 +278,22 @@ class SparkEngine:
             return T.DoubleType()
         if kind.is_decimal():
             return T.DecimalType(kind.precision or 38, kind.scale)
+        if isinstance(kind, (pl.List, pl.Array, pl.Struct)):  # como texto, a lista e os campos se perderiam
+            return SparkEngine._nested_type(kind)
         return {pl.Boolean: T.BooleanType(), pl.Date: T.DateType(), pl.Datetime: T.TimestampType()}.get(
             kind.base_type(), T.StringType()
         )
+
+    @classmethod
+    def _nested_type(cls, kind: Any) -> Any:
+        """O tipo de uma lista ou de um campo aninhado. A hora de dentro fica sem fuso: o relógio não muda."""
+        from pyspark.sql import types as T  # noqa: N812
+
+        if isinstance(kind, (pl.List, pl.Array)):
+            return T.ArrayType(cls._nested_type(kind.inner))
+        if isinstance(kind, pl.Struct):
+            return T.StructType([T.StructField(f.name, cls._nested_type(f.dtype)) for f in kind.fields])
+        return T.TimestampNTZType() if kind.base_type() is pl.Datetime else cls._spark_type(kind)
 
     def to_polars(self, obj: Any) -> pl.DataFrame:
         """Spark → Polars, no driver; as colunas mascaradas seguem marcadas."""
