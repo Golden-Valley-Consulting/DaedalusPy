@@ -1,4 +1,4 @@
-# daedaluspy-template: base/each_file.py v2.3.0 sha256:1aea23325cd05ab4
+# daedaluspy-template: base/each_file.py v2.3.0 sha256:ca51d1389c07e066
 """Arquivo a arquivo (``Source.each_file``): uma saída por arquivo de origem e o controle em ``_control/``."""
 
 from __future__ import annotations
@@ -505,7 +505,8 @@ class EachFileRun:
     def _settle_missing(self, source: Source, ledger: FileLedger, current: Set[str]) -> None:
         """
         O que sobrou de um arquivo que já saiu da origem, e por isso não volta na janela: a saída antiga que não foi
-        apagada e a nova de um run que caiu antes de confirmá-la (a anterior continua valendo).
+        apagada e a nova de um run que caiu antes de o controle apontar para ela (a anterior continua valendo, se ainda
+        está no alvo). A última saída do arquivo nunca é apagada.
         """
         target = self.flow.config.target
         window, today = source.window or Window.day(), self.flow._require_date()
@@ -517,12 +518,18 @@ class EachFileRun:
             day = date.fromisoformat(record.date_reference)
             if day not in days and not (window.kind == "latest" and day <= today):
                 continue
-            entity, paths = target.entity_for(day), list(record.leftover)
-            if unconfirmed and isinstance(entity.save_by, SaveByFile):
-                paths.append(entity.path_by_file(record.output_name))
-            _, kept = self._remove(entity, self.flow._client(target), [p for p in paths if p != record.output_path])
-            status = "failed" if unconfirmed else record.status  # se o arquivo voltar à origem, é processado de novo
-            ledger.record(replace(record, leftover=tuple(kept), status=status))
+            entity, paths, client = target.entity_for(day), list(record.leftover), self.flow._client(target)
+            valid, status = record.output_path, record.status
+            if unconfirmed:
+                status = "failed"  # se o arquivo voltar à origem, é processado de novo
+                if isinstance(entity.save_by, SaveByFile):
+                    new = entity.path_by_file(record.output_name)
+                    if valid != new and not entity.path_exists(str(valid), client) and entity.path_exists(new, client):
+                        valid = new  # controle de uma versão que apagava a antiga antes de apontar a nova
+                    paths.append(new)
+                    status = "success" if valid == new else status
+            _, kept = self._remove(entity, client, [p for p in paths if p != valid])
+            ledger.record(replace(record, leftover=tuple(kept), status=status, output_path=valid))
             if kept:
                 self.flow._files.append(
                     {
@@ -628,6 +635,10 @@ class EachFileRun:
             saved = True
             leftover = [*([old] if old else []), *leftover]  # antes de apagar: se o storage falhar, o controle sabe
             record.update(status="success", rows=self.flow._rows_written, output_path=self.flow._saved_path)
+            if leftover:  # o controle aponta a nova antes de a antiga sair: uma queda aqui não deixa o alvo sem saída
+                self._write_ahead(
+                    ledger, item, entry, prior, output_name, record["written_at"], leftover, self.flow._saved_path
+                )
             removed, leftover = self._remove_outputs(item, leftover)
             legacy = self._old_name_output(item)
             if legacy is not None:
@@ -706,8 +717,12 @@ class EachFileRun:
         output_name: str,
         written_at: str,
         leftover: Sequence[str] = (),
+        saved: Optional[str] = None,
     ) -> None:
-        """Registra no controle o nome da saída antes de gravar, com status ``pending``."""
+        """
+        Registra no controle o nome da saída antes de gravar, com status ``pending``. ``saved`` é o caminho da saída
+        nova, depois de gravada e antes de a antiga ser apagada.
+        """
         if not isinstance(self._naming_entity(item).save_by, SaveByFile):
             return  # MERGE: a partição é regravada inteira, e o próximo run casa de novo pela chave primária
         ledger.record(
@@ -718,7 +733,7 @@ class EachFileRun:
                 output_name=output_name,
                 written_at=written_at,
                 status=FILE_PENDING,
-                output_path=self._kept_output(item, prior),
+                output_path=saved or self._kept_output(item, prior),
                 invocation_id=self.flow.invocation_id,
                 leftover=tuple(path for path in leftover if self._recordable(path)),
             ),

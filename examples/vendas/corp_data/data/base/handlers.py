@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/handlers.py v2.3.0 sha256:e681a913c045007b
+# daedaluspy-template: data/base/handlers.py v2.3.0 sha256:49cd4f2082efeb42
 """
 Handlers de arquivo: bytes <-> DataFrame (CSV, JSON, Parquet, Excel, ZIP, XML, PDF). A ``HandlerFactory`` fica
 em ``entity.py``.
@@ -182,7 +182,9 @@ class ParquetHandler(FileExtensionHandler):
     def read_data(self, buffer: BytesIO, dtypes: Optional[Dict[str, Any]] = None) -> pl.DataFrame:
         import pyarrow.parquet as pq
 
-        table = pq.read_table(buffer)
+        # ParquetFile e não read_table: com ele, um processo curto às vezes cai ou fica preso ao encerrar
+        with pq.ParquetFile(buffer) as source:
+            table = source.read()
         return with_attrs(pl.from_arrow(table), attrs_from_parquet(table.schema.metadata))  # type: ignore[no-any-return]
 
     def write_data(self, data: Any, buffer: BytesIO, schema: Any = None) -> None:

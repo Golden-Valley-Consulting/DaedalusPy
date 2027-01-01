@@ -807,7 +807,7 @@ verifica "FILE-02 o nome no controle é o do arquivo gravado no clear" -- \
     saida_igual "$(ls "$CLEAR_XML_DIR" | LC_ALL=C sort)" -- sucessos
 verifica "FILE-01 o controle não guarda o nome de origem (chave HMAC do caminho, etag, saída, instante, status)" -- \
     "$PYTHON" -c 'import sys, pyarrow.parquet as pq
-table = pq.read_table(sys.argv[1])
+table = pq.ParquetFile(sys.argv[1]).read()
 text = str(table.to_pylist())
 sys.exit("nome de origem no controle" if "nfe_00" in text else 0 if "output_name" in table.column_names else "sem output_name")' \
     "$FILES_CONTROL"
@@ -948,7 +948,7 @@ verifica "AUD-44 stdout, stderr e run_results sem o nome" -- sem_canario "$LAST.
 caso 0 "AUD-44 governance export com o erro de tipo no gov_quality" -- \
     "$DAEDALUSPY" governance export --date "$DATE" --to "$WORK/gov_aud44"
 verifica "AUD-44 gov_quality traz a regra de tipo de ItemNota.item" -- "$PYTHON" -c 'import sys, pyarrow.parquet as pq
-rows = pq.read_table(sys.argv[1]).to_pylist()
+rows = pq.ParquetFile(sys.argv[1]).read().to_pylist()
 sys.exit(0 if any(r["rule"] == "tipo" and "não converte para int" in (r["message"] or "") for r in rows) else "sem a regra")' \
     "$WORK/gov_aud44/gov_quality/snapshot_date=$DATE/gov_quality.parquet"
 # o controle e os run_results do estado com o arquivo falhado (o próximo run os regrava): a varredura do E2E-26
@@ -1077,7 +1077,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 path, name, email = sys.argv[1:]
-table = pq.read_table(path)
+table = pq.ParquetFile(path).read()
 pq.write_table(table.append_column("documento", pa.array([f"{name} <{email}>"] * table.num_rows, pa.string())), path)
 PY
 MOSTRA=$'fora do contrato, ocultas: telefone, observacao\nCliente.Columns' \
@@ -1106,7 +1106,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 good, forged, cpf = sys.argv[1:]
-table = pq.read_table(good)
+table = pq.ParquetFile(good).read()
 opened = table.set_column(table.schema.get_field_index("cpf"), "cpf", pa.array([cpf] * table.num_rows, pa.string()))
 pq.write_table(opened.replace_schema_metadata(table.schema.metadata), forged)  # daedalus.masked, mask_key e h1 de antes
 PY
@@ -1347,7 +1347,7 @@ verifica "FILE-07 no venv: uma saída por XML e o controle confirma cada uma (su
     "$PYTHON" -c 'import re, sys, pathlib, pyarrow.parquet as pq
 lake = pathlib.Path(sys.argv[1])
 names = sorted(p.name for p in (lake / "clear/item_nota/2026/12/2026.12.18").iterdir())
-rows = pq.read_table(lake / "_control" / sys.argv[2] / "arquivos.parquet").to_pylist()
+rows = pq.ParquetFile(lake / "_control" / sys.argv[2] / "arquivos.parquet").read().to_pylist()
 ok = (len(names) == 2 and all(re.fullmatch(r"item_nota_[0-9]{8}T[0-9]{12}Z[.]parquet", n) for n in names)
       and sorted(r["output_name"] for r in rows) == names and {r["status"] for r in rows} == {"success"}
       and "nfe_0" not in str(rows))

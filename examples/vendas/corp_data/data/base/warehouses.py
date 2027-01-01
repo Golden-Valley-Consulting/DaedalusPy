@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/warehouses.py v2.3.0 sha256:f0cbd43fe6d95f44
+# daedaluspy-template: data/base/warehouses.py v2.3.0 sha256:569164a8cf7213cc
 """
 Tabelas registradas no catálogo de cada plataforma: Databricks (Unity Catalog), Snowflake, BigQuery, Redshift,
 Glue (Iceberg), Synapse e Fabric. O dev declara o provedor na entidade; o resto é igual às outras tabelas.
@@ -228,7 +228,7 @@ class WarehouseHandler(TableHandler):
         column = self._quote(t.partition)
         found = self._run(session, f"SELECT {column}, COUNT(*), {written} FROM {self._name(t)} "  # noqa: S608
                                    f"GROUP BY {column} ORDER BY {column}")
-        return self._known_parts(t, [TablePart(value, int(rows), self._when(moment)) for value, rows, moment in found])
+        return [TablePart(value, int(rows), self._when(moment)) for value, rows, moment in found]
 
     def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
         with self._staged(session, t, data) as source:
@@ -854,7 +854,7 @@ class BigQueryHandler(TableHandler):
             return [TablePart(None, int(rows), _moment(moment))]
         found = self._query(session, t, f"SELECT `{t.partition}` AS p, COUNT(*) AS n, {written} AS w "  # noqa: S608
                                         f"FROM `{self._id(t)}` GROUP BY p ORDER BY p")
-        return self._known_parts(t, [TablePart(value, int(rows), _moment(moment)) for value, rows, moment in found])
+        return [TablePart(value, int(rows), _moment(moment)) for value, rows, moment in found]
 
     def _write(self, session: Any, t: TableRef, data: Any, part: Any, mode: str, keys: Tuple[str, ...]) -> None:
         """Carrega numa tabela de vida curta e troca a parte com um MERGE, que o BigQuery aplica inteiro ou não aplica."""

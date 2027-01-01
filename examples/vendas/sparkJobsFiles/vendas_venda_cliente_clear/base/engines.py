@@ -1,4 +1,4 @@
-# daedaluspy-template: base/engines.py v2.3.0 sha256:34b8ac6c42ce34c9
+# daedaluspy-template: base/engines.py v2.3.0 sha256:d39e2e3a6d04979f
 """Motores de DataFrame: Polars (padrão), pandas e Spark (Synapse, Databricks, Fabric)."""
 
 from __future__ import annotations
@@ -259,9 +259,10 @@ class SparkEngine:
             return T.DecimalType(kind.precision or 38, kind.scale)
         if isinstance(kind, (pl.List, pl.Array, pl.Struct)):  # como texto, a lista e os campos se perderiam
             return SparkEngine._nested_type(kind)
-        return {pl.Boolean: T.BooleanType(), pl.Date: T.DateType(), pl.Datetime: T.TimestampType()}.get(
-            kind.base_type(), T.StringType()
-        )
+        return {
+            pl.Boolean: T.BooleanType(), pl.Date: T.DateType(), pl.Datetime: T.TimestampType(),
+            pl.Binary: T.BinaryType(),
+        }.get(kind.base_type(), T.StringType())
 
     @classmethod
     def _nested_type(cls, kind: Any) -> Any:

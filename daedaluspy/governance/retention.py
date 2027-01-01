@@ -248,7 +248,8 @@ def _read_frame(entity: Any, raw: bytes) -> Any:
     if handler.extension == "parquet":
         import pyarrow.parquet as pq
 
-        table = pq.read_table(BytesIO(raw))
+        with pq.ParquetFile(BytesIO(raw)) as source:
+            table = source.read()
         # pelo Polars: o to_pandas do Arrow leva inteiro com nulo para float, e um id acima de 2^53 mudaria
         frame = to_pandas(pl.from_arrow(table))
         frame.attrs = attrs_from_parquet(table.schema.metadata)
