@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/__init__.py v2.3.0 sha256:e3ffbd7843c453da
+# daedaluspy-template: data/base/__init__.py v2.3.0 sha256:413ab917991a94dd
 """
 Base das entidades da biblioteca, um arquivo por tema.
 
@@ -54,6 +54,7 @@ from .entity import (
     FreshnessStatus,
     HandlerFactory,
     LayoutError,
+    MaskedComparison,
     OutputNameRequired,
     Partition,
     UnmaskedReadRefused,
@@ -149,6 +150,7 @@ __all__ = [
     "LayoutError",
     "LocalContainer",
     "LocalStorageProvider",
+    "MaskedComparison",
     "Mask",
     "ObjectInfo",
     "OneLakeStorageProvider",

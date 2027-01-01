@@ -17,6 +17,8 @@ from daedaluspy.lib_template.data.base import (
     EntityDeclarationError,
     HandlerFactory,
     LocalStorageProvider,
+    MaskedComparison,
+    Rule,
     SaveByDate,
     check,
     rules,
@@ -28,7 +30,7 @@ from daedaluspy.lib_template.data.base.warehouses import (
     SynapseHandler,
     _kind_of,
 )
-from daedaluspy.lib_template.governance import LGPD, Category, Personal, Purpose, Retention
+from daedaluspy.lib_template.governance import LGPD, Category, Mask, Personal, Purpose, Retention
 from daedaluspy.lib_template.tools.frames import to_polars
 from daedaluspy.pipeline_template.base import Target, WriteMode
 from daedaluspy.pipeline_template.base.config import own_error
@@ -221,14 +223,14 @@ def test_personal_column_of_any_type_joins_the_masked_file(lake, mode, typed, va
             write(steps, pl.DataFrame({"id": [3], "valor": ["123"]}), mode)
 
 
-def _checked(lake, typed, rule):
+def _checked(lake, typed, rule, mask=None, column_rules=()):
     class Cliente(BaseEntity):
         """Cliente."""
 
         class Columns:
             ID = Column("id", int)
             NOME = Column("nome", typed, personal=Personal(Category.IDENTIFIER, purposes=[
-                Purpose("Emitir nota fiscal ao cliente", legal_basis=LGPD.CONTRATO)]))
+                Purpose("Emitir nota fiscal ao cliente", legal_basis=LGPD.CONTRATO)], mask=mask), rules=column_rules)
             OBS = Column("obs", str)
 
         def __init__(self, date_reference):
@@ -482,6 +484,45 @@ def test_format_check_passes_when_the_day_is_written_again(lake, engine):
     assert read().height == 1
     with pytest.raises(ContractError, match=r"mascarada.*each_row=True"):  # aqui sobra linha em token: a mensagem diz o que fazer
         write(pl.DataFrame({"id": [2], "nome": ["Bia"], "obs": ["b"]}), WriteMode.MERGE)
+
+
+@pytest.mark.parametrize("old", [None, "Ana"], ids=["antiga nula", "antiga fora do filtro"])
+def test_format_check_does_not_judge_the_token_of_a_new_row(lake, old):
+    def longo(self, df):
+        """Nome longo demais."""
+        return df.filter((pl.col("obs") == "nova") & (pl.col("nome").str.len_chars() > 20))
+
+    write, read = _checked(lake, str, check()(longo))
+    write(pl.DataFrame({"id": [1], "nome": [old], "obs": ["antiga"]}, schema_overrides={"nome": pl.String}))
+    write(pl.DataFrame({"id": [2], "nome": ["Bia"], "obs": ["nova"]}), WriteMode.APPEND)
+    assert read()["id"].to_list() == [1, 2]
+
+
+@pytest.mark.parametrize("mask", [Mask.PARTIAL, Mask.REDACT])
+def test_people_with_the_same_weak_mask_are_not_taken_for_one(lake, mask):
+    """``***`` é igual para todos: a lib avisa que não sabe, e não recusa outra pessoa nem trava a carga seguinte."""
+    def sem_repetir(self, df):
+        """Pessoa repetida."""
+        return df.filter(pl.col("nome").is_duplicated())
+
+    write, read = _checked(lake, str, check()(sem_repetir), mask)
+    write(pl.DataFrame({"id": [1], "nome": ["Ana"], "obs": ["a"]}))
+    for number, name in ((2, "Ari"), (3, "Ada")):
+        with pytest.warns(MaskedComparison, match="Mask.HMAC"):
+            write(pl.DataFrame({"id": [number], "nome": [name], "obs": ["b"]}), WriteMode.APPEND)
+    assert read()["id"].to_list() == [1, 2, 3]
+    with pytest.raises(ContractError, match="Pessoa repetida"):  # no mesmo lote, o valor está aberto
+        write(pl.DataFrame({"id": [4, 5], "nome": ["Bia", "Bia"], "obs": ["c", "c"]}), WriteMode.APPEND)
+
+
+@pytest.mark.parametrize("bad", ["TESTE", "Io"])
+def test_two_rules_with_the_same_name_both_count(lake, bad):
+    same = (Rule("f", "proprio", lambda s: s.str.contains("TESTE")), Rule("f", "proprio", lambda s: s.str.len_chars() < 3))
+    write, _ = _checked(lake, str, None, column_rules=same)
+    write(pl.DataFrame({"id": [1], "nome": ["Ana"], "obs": ["a"]}))
+    for mode in (WriteMode.OVERWRITE_PARTITION, WriteMode.APPEND):
+        with pytest.raises(ContractError, match="f falhou"):
+            write(pl.DataFrame({"id": [2], "nome": [bad], "obs": ["b"]}), mode)
 
 
 def test_check_without_parentheses_says_so():

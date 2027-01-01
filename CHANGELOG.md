@@ -78,6 +78,7 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   O `@check` que olha o alvo inteiro e usa uma coluna dessas pede `each_row=True`: nas linhas já gravadas só há o valor mascarado.
 - **`@check` e `unique` em coluna pessoal, no APPEND e no MERGE em arquivo**: a mesma pessoa em dois runs é reconhecida, também no Spark. Antes, a
   linha nova chegava aberta ao lado da antiga mascarada, e o repetido era gravado sem aviso.
+  Com máscara `PARTIAL` ou `REDACT`, que não distingue pessoas, sai o aviso `MaskedComparison` no lugar da recusa.
 - **Valor padrão de coluna** (`default`) entra no tipo do contrato, sem truncar.
 - **MERGE em banco que não diferencia maiúscula** (SQL Server, Synapse, Fabric e MySQL): `001A` não apaga mais `001a`. No MySQL, o MERGE inteiro
   fica numa transação só.

@@ -8,7 +8,7 @@ from decimal import Decimal as _PyDecimal
 from decimal import InvalidOperation
 from functools import wraps
 from numbers import Integral
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import polars as pl
 
@@ -457,6 +457,17 @@ class RuleResult:
         for row in self.sample:
             lines.append("  " + " ".join(f"{k}={v}" for k, v in row.items()))
         return "\n".join(lines)
+
+
+def numbered_rules(results: Iterable[RuleResult]) -> List[Tuple[Tuple[str, Optional[str], int], RuleResult]]:
+    """Cada resultado com a regra, a coluna e a ordem: duas regras da coluna podem ter o mesmo nome, e nenhuma vale pela outra."""
+    seen: Dict[Tuple[str, Optional[str]], int] = {}
+    found = []
+    for result in results:
+        key = (result.rule, result.column)
+        seen[key] = seen.get(key, -1) + 1
+        found.append(((*key, seen[key]), result))
+    return found
 
 
 @dataclass(frozen=True)
