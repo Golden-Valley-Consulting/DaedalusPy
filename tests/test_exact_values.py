@@ -411,6 +411,40 @@ def test_subject_in_a_row_without_partition_value_is_never_not_found(tmp_path, k
     assert "sem valor na coluna de partição" in report.incomplete[0][1]
 
 
+def test_loose_row_does_not_keep_expired_data_in_the_table_history(tmp_path):
+    """A retenção falha por causa da linha sem partição, mas o que ela apagou não fica nos arquivos antigos da tabela."""
+    import pyarrow.parquet as pq
+
+    from daedaluspy.governance.retention import RetentionFailed, run_retention
+    from daedaluspy.lib_template.data.base import AzureStorageProvider, LocalStorageProvider
+    from tests.table_fixtures import FATURAMENTO, TableStore
+    from tests.test_table_formats import TEMPLATE_LIB
+
+    deltalake = pytest.importorskip("deltalake")
+
+    class Clientes:
+        ID = Column("id_cliente", int, nullable=False)
+        NOME = Column("nome", str, personal=Personal(Category.IDENTIFIER, purposes=[FATURAMENTO]))
+
+    client = LocalStorageProvider(str(tmp_path / "lake"), "datalake").client()
+    store = TableStore("delta", "delta", lambda: AzureStorageProvider(container="datalake"), client, lambda: b"")
+    entity = store.entity("date", columns=Clientes, filename="v", tier=DataLayerOptions.RAW)
+    entity.retention = Retention(years=5)
+    for day, name in ((date(2015, 1, 1), "Vencida"), (DIA.date(), "Atual")):
+        entity(day).write_data_by_date(pl.DataFrame({"id_cliente": [day.year], "nome": [name]}), client, MASK)
+    table = deltalake.DeltaTable(str(next((tmp_path / "lake").rglob("_delta_log")).parent))
+    row = {"id_cliente": [3], "nome": ["Solta"]}
+    deltalake.write_deltalake(table, pa.table({
+        f.name: pa.array(row.get(f.name, [None]), f.type) for f in pa.schema(table.schema().to_arrow())}), mode="append")
+    with pytest.warns(CatalogWarning, match="sem valor"), pytest.raises(RetentionFailed, match="sem valor em _date_reference"):
+        run_retention([entity], client, DIA.date(), TEMPLATE_LIB, apply=True)
+    saved = set()
+    for path in (tmp_path / "lake").rglob("*.parquet"):
+        with pq.ParquetFile(path) as source:
+            saved |= set(source.read().to_pydict().get("nome", []))
+    assert saved == {"Atual", "Solta"}
+
+
 def test_mysql_merge_drops_the_staging_table_without_committing():
     sa = pytest.importorskip("sqlalchemy")
     from sqlalchemy.dialects.mysql.pymysql import MySQLDialect_pymysql
@@ -496,6 +530,33 @@ def test_format_check_does_not_judge_the_token_of_a_new_row(lake, old):
     write(pl.DataFrame({"id": [1], "nome": [old], "obs": ["antiga"]}, schema_overrides={"nome": pl.String}))
     write(pl.DataFrame({"id": [2], "nome": ["Bia"], "obs": ["nova"]}), WriteMode.APPEND)
     assert read()["id"].to_list() == [1, 2]
+
+
+@pytest.mark.parametrize("mode", REWRITES)
+@pytest.mark.parametrize("engine", ["polars", "pandas"])
+@pytest.mark.parametrize("names", [["Ana", "Ana ", "Bia"], ["Ana", "Ana "], ["Carla", "Bia "]], ids=["com antiga", "no lote", "uma"])
+def test_one_person_written_in_two_ways_does_not_hide_a_repeated_one(lake, mode, engine, names):
+    """O token iguala ``Ana`` e ``Ana ``: o par novo não pode desligar a comparação com as linhas já gravadas."""
+    def sem_repetir(self, df):
+        """Pessoa repetida."""
+        return df[df["nome"].duplicated(keep=False)] if engine == "pandas" else df.filter(pl.col("nome").is_duplicated())
+
+    write, read = _checked(lake, str, check(engine=engine)(sem_repetir))
+    write(pl.DataFrame({"id": [1], "nome": ["Bia"], "obs": ["a"]}))
+    with pytest.raises(ContractError, match="Pessoa repetida"):
+        write(pl.DataFrame({"id": range(2, 2 + len(names)), "nome": names, "obs": ["b"] * len(names)}), mode)
+    assert read()["id"].to_list() == [1]
+
+
+def test_format_check_accepts_a_person_with_many_rows(lake):
+    def com_letras(self, df):
+        """Nome com número."""
+        return df.filter((pl.col("obs") == "nova") & pl.col("nome").str.contains("[0-9]"))
+
+    write, read = _checked(lake, str, check()(com_letras))
+    write(pl.DataFrame({"id": [1, 2], "nome": ["Ana", "Ana"], "obs": ["antiga"] * 2}))
+    write(pl.DataFrame({"id": [3, 4], "nome": ["Ana", "Ana"], "obs": ["nova"] * 2}), WriteMode.APPEND)
+    assert read()["id"].to_list() == [1, 2, 3, 4]
 
 
 @pytest.mark.parametrize("mask", [Mask.PARTIAL, Mask.REDACT])
