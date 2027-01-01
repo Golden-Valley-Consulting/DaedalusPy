@@ -92,6 +92,7 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   No `@check`, com máscara `PARTIAL` ou `REDACT`, que não distingue pessoas, sai o aviso `MaskedComparison` no lugar da recusa. Ele sai também
   quando a regra acusa o próprio valor mascarado e por isso não dá para conferir a repetição.
   O `unique` recusa o texto repetido em qualquer máscara: nessas colunas, use `HMAC`.
+- **Coluna pessoal decimal no Polars 1.30**, a versão mínima: a máscara parava com "not yet implemented".
 - **Valor padrão de coluna** (`default`) entra no tipo do contrato, sem truncar.
 - **MERGE em banco que não diferencia maiúscula** (SQL Server, Synapse, Fabric e MySQL): `001A` não apaga mais `001a`. No MySQL, o MERGE inteiro
   fica numa transação só.

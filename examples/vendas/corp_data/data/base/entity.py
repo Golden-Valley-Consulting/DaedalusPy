@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.4.0 sha256:a1da81607acb98d9
+# daedaluspy-template: data/base/entity.py v2.4.0 sha256:ec32927d200714d6
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -1425,13 +1425,16 @@ class BaseEntity:
                  told: Tuple[pl.DataFrame, pl.DataFrame], opened: pl.DataFrame) -> bool:
         """
         A falha vem só da máscara que iguala pessoas nas linhas já gravadas? Cada par é (alvo inteiro, só o gravado), com a
-        máscara como está e com um texto por linha. É da máscara se aparece em um só, ou se acusa só o que já estava gravado.
+        máscara como está e com um texto por linha. É da máscara se aparece em um só, ou se acusa só o que já estava gravado e
+        muda de linha com ela. A regra que não depende da máscara acusa as mesmas linhas nos dois, e vale como está.
         """
-        failed = [bool(self.run_check(attr, options, frames[0]).failed_rows) for frames in (plain, told)]
-        if failed[0] != failed[1]:
+        accused = [self._violating(attr, options, frames[0]) for frames in (plain, told)]
+        if accused[0].is_empty() != accused[1].is_empty():
             return True
-        return failed[0] and not self.run_check(attr, options, opened).failed_rows and not all(
-            self._newly_accused(attr, options, frames, {})[0] for frames in (plain, told))
+        rows = self._tally(accused[0], accused[1], [n for n in plain[0].columns if n not in self._weak_columns()])
+        same = len(accused[0]) == len(accused[1]) and (rows is None or rows.filter(pl.col("__real") != pl.col("__apart")).is_empty())
+        return not same and not self.run_check(attr, options, opened).failed_rows and not all(
+            self._newly_accused(attr, options, frames)[0] for frames in (plain, told))
 
     def _weak_columns(self) -> List[str]:
         """As colunas pessoais cuja máscara dá o mesmo texto a pessoas diferentes."""
@@ -1453,58 +1456,68 @@ class BaseEntity:
         return frame.with_columns(pool["text"].slice(n * len(frame), len(frame)).alias(name) for n, name in enumerate(present))
 
     @staticmethod
-    def _linked(existing: pl.DataFrame, opened: pl.DataFrame, saved: pl.DataFrame, names: Iterable[str]) -> Dict[Tuple[str, str], str]:
+    def _plain(values: pl.Series) -> pl.Series:
+        """A coluna como texto, só para comparar: lista, estrutura e bytes não convertem no Polars."""
+        simple = not (values.dtype.is_nested() or values.dtype in (pl.Binary, pl.Object))
+        return values.cast(pl.String) if simple else text(values)
+
+    def _linked(self, existing: pl.DataFrame, opened: pl.DataFrame, saved: pl.DataFrame, names: Sequence[str]) -> pl.DataFrame:
         """
         Os textos das linhas novas que só a máscara iguala: o que já está gravado e o que chegou aberto em mais de uma forma.
-        Cada forma ``(texto mascarado, texto aberto)`` ganha outro texto do mesmo tamanho, o mesmo em todas as colunas.
+        Cada forma, ``text`` (mascarado) e ``open`` (aberto), ganha outro texto em ``mark``, o mesmo em todas as colunas: o texto
+        de trás para frente, que guarda o tamanho, e um número se ele já existe ou a partir da segunda forma.
         """
         def texts(frame: pl.DataFrame) -> pl.Series:
-            found = [frame[name].cast(pl.String) for name in names if name in frame.columns]
-            return pl.concat(found) if found else pl.Series([], dtype=pl.String)
+            found = [self._plain(frame[name]).alias("text") for name in names if name in frame.columns]
+            return pl.concat(found) if found else pl.Series("text", [], dtype=pl.String)
 
-        stored = set(texts(existing).drop_nulls().unique().to_list())
+        stored = texts(existing).drop_nulls().unique().to_frame()
         pairs = pl.DataFrame({"text": texts(saved), "open": texts(opened)}).drop_nulls("text").unique().sort("text", "open")
-        pairs = pairs.filter(pl.col("text").is_in(stored) | (pl.len().over("text") > 1))
-        used, marks = stored | set(pairs["text"].to_list()), {}
-        for token, value in pairs.iter_rows():
-            mark = token[::-1]
-            while mark in used:
-                mark += "~"
-            used.add(mark)
-            marks[token, value] = mark
-        return marks
+        pairs = pairs.join(stored.with_columns(pl.lit(True).alias("stored")), on="text", how="left", maintain_order="left")
+        pairs = pairs.with_columns(pl.int_range(pl.len()).over("text").alias("form"), pl.len().over("text").alias("forms"),
+                                   pl.col("text").str.reverse().alias("mark"))
+        pairs = pairs.filter(pl.col("stored").is_not_null() | (pl.col("forms") > 1))
+        used = pl.concat([stored["text"], pairs["text"]]).unique().to_frame("mark").with_columns(pl.lit(True).alias("used"))
+        pairs = pairs.join(used, on="mark", how="left", maintain_order="left")
+        fresh = pl.col("used").is_null() & (pl.col("form") == 0)
+        mark = pl.when(fresh).then(pl.col("mark")).otherwise(pl.col("mark") + "~" + pl.col("form").cast(pl.String))
+        return pairs.select("text", "open", mark.alias("mark"))
 
-    @staticmethod
-    def _unlinked(opened: pl.DataFrame, saved: pl.DataFrame, names: Iterable[str], marks: Dict[Tuple[str, str], str]) -> pl.DataFrame:
+    def _unlinked(self, opened: pl.DataFrame, saved: pl.DataFrame, names: Iterable[str], marks: pl.DataFrame) -> pl.DataFrame:
         """As linhas novas com os textos de ``_linked`` trocados: iguais entre si só onde o valor aberto é igual."""
-        table = pl.DataFrame([(*pair, mark) for pair, mark in marks.items()], orient="row",
-                             schema={"text": pl.String, "open": pl.String, "mark": pl.String})
         columns = []
         for name in names:
             if name in saved.columns:
-                pairs = pl.DataFrame({"text": saved[name].cast(pl.String), "open": opened[name].cast(pl.String)})
-                found = pairs.join(table, on=["text", "open"], how="left", nulls_equal=True, maintain_order="left")
+                pairs = pl.DataFrame({"text": self._plain(saved[name]), "open": self._plain(opened[name])})
+                found = pairs.join(marks, on=["text", "open"], how="left", nulls_equal=True, maintain_order="left")
                 columns.append(found.select(pl.coalesce("mark", "text").alias(name)).to_series())
         return saved.with_columns(columns)
 
+    @staticmethod
+    def _tally(real: pl.DataFrame, apart: pl.DataFrame, columns: Sequence[str]) -> Optional[pl.DataFrame]:
+        """Quantas vezes cada linha, por ``columns``, sai em ``real`` e em ``apart``; ``None`` se nenhuma coluna serve para comparar."""
+        names = [name for name in columns if name in real.columns and name in apart.columns
+                 and not real[name].dtype.is_nested() and real[name].dtype != pl.Object]
+        if not names:
+            return None
+        rows = pl.concat([real.select(*names, pl.lit(1).alias("__real"), pl.lit(0).alias("__apart")),
+                          apart.select(*names, pl.lit(0).alias("__real"), pl.lit(1).alias("__apart"))], how="vertical_relaxed")
+        return rows.group_by(names).agg(pl.col("__real").sum(), pl.col("__apart").sum())
+
     def _newly_accused(self, attr: str, options: CheckOptions, frames: Tuple[pl.DataFrame, pl.DataFrame],
-                       marks: Dict[Tuple[str, str], str]) -> Tuple[bool, bool]:
+                       marks: Optional[pl.DataFrame] = None) -> Tuple[bool, bool]:
         """
         Compara as linhas que a regra acusa nos dados como estão e sem a igualdade que só a máscara mostra. Devolve se alguma só é
         acusada por causa dessa igualdade, e se alguma que tem um desses valores é acusada de qualquer jeito.
         """
         real, apart = (self._violating(attr, options, frame) for frame in frames)
-        names = [name for name in real.columns if name in frames[0].columns and name in apart.columns
-                 and not real[name].dtype.is_nested() and real[name].dtype != pl.Object]
-        if not names:  # a regra devolve um resumo: só dá para contar
-            return len(real) > len(apart), bool(len(real) and len(apart))
-        back = {mark: token for (token, _), mark in marks.items()}
-        personal = [name for name in personal_columns(self) if name in names]
+        back = {} if marks is None else dict(zip(marks["mark"].to_list(), marks["text"].to_list(), strict=True))
+        personal = [name for name in personal_columns(self) if name in real.columns and name in apart.columns]
         apart = apart.with_columns(pl.col(name).cast(pl.String).replace(back) for name in personal)
         real = real.with_columns(pl.col(name).cast(pl.String) for name in personal)
-        rows = pl.concat([real.select(*names, pl.lit(1).alias("__real"), pl.lit(0).alias("__apart")),
-                          apart.select(*names, pl.lit(0).alias("__real"), pl.lit(1).alias("__apart"))], how="vertical_relaxed")
-        rows = rows.group_by(names).agg(pl.col("__real").sum(), pl.col("__apart").sum())
+        rows = self._tally(real, apart, frames[0].columns)
+        if rows is None:  # a regra devolve um resumo: só dá para contar
+            return len(real) > len(apart), bool(len(real) and len(apart))
         both = rows.filter((pl.col("__real") > 0) & (pl.col("__apart") > 0))
         if personal:
             both = both.filter(pl.any_horizontal(pl.col(name).is_in(list(back.values())) for name in personal))
@@ -1526,7 +1539,7 @@ class BaseEntity:
         def accused(frame: pl.DataFrame, columns: Sequence[str]) -> Tuple[bool, bool]:
             old, new = frame.head(len(existing)), frame.tail(len(saved))
             marks = self._linked(old, opened, new, columns)
-            if not marks:
+            if marks.is_empty():
                 return False, False
             return self._newly_accused(attr, options, (frame, concat_frames([old, self._unlinked(opened, new, columns, marks)])), marks)
 
@@ -1534,7 +1547,7 @@ class BaseEntity:
             found, fixed = accused(masked, names)
             sure = found if masked.equals(told) else accused(told, [name for name in names if name not in weak])[0]
             if not found and not sure and len(weak) > 1:  # duas máscaras iguais escondem uma à outra: separa uma por vez
-                sure = any(accused(self._told_apart(masked, [name]), names)[0] for name in weak)
+                sure = any(self.run_check(attr, options, self._told_apart(masked, [name])).failed_rows for name in weak)
         except TypeError:  # a regra converte o valor, e o token não converte
             return None, _Doubt.VALUE
         if found != sure:

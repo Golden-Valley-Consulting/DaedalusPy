@@ -68,6 +68,8 @@ def each_value(values: pl.Series, func: Callable[[Any], Any], dtype: Any) -> pl.
     if known.is_empty():
         return pl.Series(values.name, [None] * len(values), dtype=dtype)
     found = pl.Series(values.name, [func(value) for value in known.to_list()], dtype=dtype)
+    if values.dtype.is_decimal():  # o Polars 1.30 não cruza decimal com decimal
+        values, known = values.cast(pl.String), known.cast(pl.String)
     return values.replace_strict(known, found, default=None, return_dtype=dtype)
 
 

@@ -1,4 +1,4 @@
-# daedaluspy-template: tools/frames.py v2.4.0 sha256:30e8f1bfb80672a1
+# daedaluspy-template: tools/frames.py v2.4.0 sha256:e5418bb2202f6e3e
 """
 DataFrames da lib: por dentro tudo é Polars. Aqui ficam a conversão de e para o pandas e o marcador ``attrs``.
 
@@ -69,6 +69,8 @@ def each_value(values: pl.Series, func: Callable[[Any], Any], dtype: Any) -> pl.
     if known.is_empty():
         return pl.Series(values.name, [None] * len(values), dtype=dtype)
     found = pl.Series(values.name, [func(value) for value in known.to_list()], dtype=dtype)
+    if values.dtype.is_decimal():  # o Polars 1.30 não cruza decimal com decimal
+        values, known = values.cast(pl.String), known.cast(pl.String)
     return values.replace_strict(known, found, default=None, return_dtype=dtype)
 
 
