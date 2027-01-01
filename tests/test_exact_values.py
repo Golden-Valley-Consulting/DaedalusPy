@@ -1,5 +1,6 @@
 """O valor gravado é o que chegou: APPEND, MERGE, Excel, CSV e bancos que comparam texto sem ver a maiúscula."""
 import time
+import warnings
 from datetime import date, datetime
 from decimal import Decimal as PyDecimal
 from types import SimpleNamespace
@@ -673,6 +674,64 @@ def test_check_by_group_accepts_valid_rows_after_masked_groups(lake):
     assert len(read()) == 5
     with pytest.raises(ContractError, match="titular"):
         write(pl.DataFrame({"id": [6, 7], "nome": ["Eva", "Eva"], "obs": ["T", "T"]}), WriteMode.APPEND)
+
+
+_GROUP = pl.col("nome")
+_SHAPES = {
+    "linhas": lambda df: df.filter(_GROUP.is_duplicated()),
+    "lista": lambda df: df.group_by("obs").agg(_GROUP).filter(pl.col("nome").list.n_unique() < pl.col("nome").list.len()),
+    "lista_por_pessoa": lambda df: df.group_by("nome").agg("id").filter(pl.col("id").list.len() > 1),
+    "estrutura": lambda df: df.filter(_GROUP.is_duplicated()).select(pl.struct("id", "nome").alias("nome")),
+    "objeto": lambda df: df.filter(_GROUP.is_duplicated()).select(pl.Series("nome", [object()] * int(df["nome"].is_duplicated().sum()),
+                                                                          dtype=pl.Object)),
+    "resumo": lambda df: df.group_by("nome").len("n").filter(pl.col("n") > 1).select("n"),
+    "renomeada": lambda df: df.filter(_GROUP.is_duplicated()).select(pl.col("nome").alias("obs")),
+    "numero_no_nome": lambda df: df.group_by("nome").len("n").filter(pl.col("n") > 1).select(pl.col("n").alias("nome")),
+    "expressao": lambda df: _GROUP.is_duplicated(),
+}
+
+
+@pytest.mark.parametrize("mode", [WriteMode.APPEND, WriteMode.MERGE])
+@pytest.mark.parametrize("mask", [None, Mask.REDACT])
+@pytest.mark.parametrize("shape", list(_SHAPES))
+def test_check_may_answer_in_any_shape(lake, shape, mask, mode):
+    """Linhas, lista, estrutura, objeto ou resumo: a pessoa repetida entre cargas é recusada, e a outra pessoa entra."""
+    def regra(self, df):
+        """Pessoa repetida."""
+        return _SHAPES[shape](df)
+
+    write, read = _checked(lake, str, check()(regra), mask=mask)
+    write(pl.DataFrame({"id": [1], "nome": ["Ana"], "obs": ["a"]}))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MaskedComparison)
+        write(pl.DataFrame({"id": [2], "nome": ["Bia"], "obs": ["a"]}), mode)
+        again = pl.DataFrame({"id": [3], "nome": ["Ana"], "obs": ["a"]})
+        if mask is None:
+            with pytest.raises(ContractError, match="Pessoa repetida"):
+                write(again, mode)
+        else:
+            write(again, mode)
+    assert len(read()) == (2 if mask is None else 3)
+
+
+@pytest.mark.parametrize("mode", [WriteMode.APPEND, WriteMode.MERGE])
+@pytest.mark.parametrize("mask", [Mask.REDACT, Mask.PARTIAL])
+def test_check_that_neither_form_of_the_mask_can_answer_keeps_the_doubt(lake, monkeypatch, mask, mode):
+    """Juntas, as quatro linhas são uma pessoa; separadas, são quatro. A regra acusa as mesmas nos dois, e o dado é válido."""
+    def duas(self, df):
+        """Cada pessoa tem duas linhas."""
+        return df.filter(pl.len().over("nome") != 2)
+
+    write, read = _checked(lake, str, check()(duas), mask=mask)
+    write(pl.DataFrame({"id": [1, 2, 3, 4], "nome": ["Ana", "Ana", "Bia", "Bia"], "obs": ["a"] * 4}))
+    checked, original = [], BaseEntity._open_checks
+    monkeypatch.setattr(BaseEntity, "_open_checks", lambda self, *args: checked.append(original(self, *args)) or checked[-1])
+    with pytest.warns(MaskedComparison):
+        write(pl.DataFrame({"id": [5, 6], "nome": ["Eva", "Eva"], "obs": ["n", "n"]}), mode)
+    assert len(read()) == 6
+    assert (checked[-1]["regra"].failed_rows, checked[-1]["regra"].severity) == (4, "warn")
+    with pytest.raises(ContractError, match="duas linhas"):
+        write(pl.DataFrame({"id": [7], "nome": ["Davi"], "obs": ["n"]}), mode)
 
 
 @pytest.mark.parametrize("mask", [Mask.REDACT, Mask.PARTIAL])
