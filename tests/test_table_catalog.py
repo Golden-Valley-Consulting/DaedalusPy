@@ -111,7 +111,8 @@ def test_catalog_failure_never_loses_the_data(backend, tmp_path, request, monkey
     monkeypatch.setattr(type(venda._table(store.client)[0]), "_publish_notes", denied)
     with pytest.warns(CatalogWarning, match="o dado foi gravado") as caught:
         venda.write_data_by_date(frame(), store.client, MASK)
-    assert "529" not in str(caught[0].message)
+    shown = str(caught[0].message)
+    assert "529.982" not in shown and "247-25" not in shown and "negado" not in shown  # só "529" pode sair no nome sorteado do esquema
     assert len(venda.read_data_by_date(store.client, MASK)) == 2
 
 
