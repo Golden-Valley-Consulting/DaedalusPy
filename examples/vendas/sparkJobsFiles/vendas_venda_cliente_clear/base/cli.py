@@ -1,4 +1,4 @@
-# daedaluspy-template: base/cli.py v2.4.0 sha256:5672d47909bcdfdb
+# daedaluspy-template: base/cli.py v2.4.0 sha256:55f38d3133ebac63
 """A linha de comando do main: argparse em português e saída que não quebra fora de UTF-8."""
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ class _InputFile:
 
 
 def _external(source: Source) -> bool:
-    """A fonte traz dado de fora do lake mascarado: entidade do raw ou serviço (AUD-53)."""
+    """A fonte traz dado de fora do lake mascarado: entidade do raw ou serviço."""
     if source.kind == "service":
         return True
     return bool(source.entity is not None and source.entity.sample().tier == "raw")

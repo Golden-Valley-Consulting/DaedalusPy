@@ -45,9 +45,9 @@ jobs:
           python-version: "3.13"
       - name: pip-audit
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev,cloud-tests]" -r .github/requirements/security.txt
-          pip-audit --skip-editable
+          pip install --require-hashes -r .github/requirements/security.txt
+          pip-audit --disable-pip -r .github/requirements/ci-cloud.txt
+          pip-audit --disable-pip -r .github/requirements/release.txt
 
   workflows:
     name: Workflows
@@ -64,7 +64,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          pip install -r .github/requirements/security.txt
+          pip install --require-hashes -r .github/requirements/security.txt
           actionlint
           zizmor --min-severity medium .github
 

@@ -22,13 +22,13 @@ EXIT_CONTRACT = 3
 EXIT_FRESHNESS = 4
 EXIT_INTERRUPTED = 130
 
-# UX-06: com mais de um problema, vale o mais forte, 130 > 2 > 1 > 3 > 4 > 0. Falha de
+# com mais de um problema, vale o mais forte, 130 > 2 > 1 > 3 > 4 > 0. Falha de
 # infraestrutura vem antes de contrato porque o alerta vai para quem opera.
 EXIT_PRECEDENCE = (EXIT_INTERRUPTED, EXIT_USAGE, EXIT_FAILURE, EXIT_CONTRACT, EXIT_FRESHNESS, EXIT_OK)
 
 
 def combine_exit_codes(codes: Iterable[int]) -> int:
-    """Código final quando vários nós ou problemas terminam com códigos diferentes (UX-06, RUN-07, BLD-04)."""
+    """Código final quando vários nós ou problemas terminam com códigos diferentes."""
     found = set(codes)
     for code in EXIT_PRECEDENCE:
         if code in found:

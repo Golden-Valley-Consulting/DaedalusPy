@@ -24,10 +24,10 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install
-        # ruff e mypy nas versões exatas de constraints-lint.txt (release novo não quebra o lint)
+        # ruff e mypy nas versões exatas de constraints-lint.txt, travadas por hash no ci.txt (scripts/lock_requirements.py)
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]" -c constraints-lint.txt
+          pip install --require-hashes -r .github/requirements/ci.txt
+          pip install --no-deps -e .
           python -m ruff --version
           python -m mypy --version
       - name: Ruff
@@ -63,8 +63,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install --require-hashes -r .github/requirements/ci.txt
+          pip install --no-deps -e .
 
       - name: Run pytest
         # inclui tests/test_docs.py, que executa o Quick start dos READMEs e o guia docs/getting_started.md.
@@ -100,9 +100,10 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev,cloud-tests]"
-          npm install --no-save --prefix "$RUNNER_TEMP/azurite" azurite@3.38.0
+          pip install --require-hashes -r .github/requirements/ci-cloud.txt
+          pip install --no-deps -e .
+          cp -r .github/azurite "$RUNNER_TEMP/azurite"
+          npm ci --prefix "$RUNNER_TEMP/azurite"
           echo "AZURITE_BLOB_BIN=$RUNNER_TEMP/azurite/node_modules/.bin/azurite-blob" >> "$GITHUB_ENV"
 
       - name: Run pytest (com emuladores)

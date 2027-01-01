@@ -23,9 +23,9 @@ as colunas da lib (partição e instante da gravação). Nunca lê linha do cont
 | LAKE-15 | erro/aviso | partes do Spark: ``_partes.json`` cita parte que não existe (erro) ou sobrou parte fora da lista (aviso) |
 
 Caminho com dado pessoal no nome do arquivo (o raw guarda o nome de origem) sai em todo achado
-com o trecho trocado por ``***``, no texto e no ``audit_lake.json`` (AUD-30). Arquivo de origem
+com o trecho trocado por ``***``, no texto e no ``audit_lake.json``. Arquivo de origem
 (entidade ``SaveByFile`` do raw), órfão, objeto de LAKE-12 e de LAKE-13 saem com o nome inteiro
-trocado por ``***.<extensão>``: nome de pessoa não tem padrão (AUD-36). Fora do raw, a saída de
+trocado por ``***.<extensão>``: nome de pessoa não tem padrão. Fora do raw, a saída de
 uma entidade ``SaveByFile`` (``<filename>_<timestamp>.<ext>``) sai como está.
 
 LAKE-13 é erro, não aviso: o nome fora do padrão pode ser o nome de origem (com nome ou CPF do
@@ -107,7 +107,7 @@ class LakeFinding:
     fix: Optional[str] = None
 
     def __post_init__(self) -> None:
-        self.path = shown_path(self.path)  # nome de arquivo de origem com CPF sai *** (AUD-30)
+        self.path = shown_path(self.path)  # nome de arquivo de origem com CPF sai ***
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -405,7 +405,7 @@ _RANDOM_IN_NAME = re.compile(
 def _hidden(path: str) -> str:
     """
     O caminho com o nome do arquivo trocado por ``***.<extensão>`` (órfão, LAKE-12 e LAKE-13): ninguém
-    declara o nome, então ele pode ser o de origem, com nome de pessoa (AUD-36), que não tem padrão.
+    declara o nome, então ele pode ser o de origem, com nome de pessoa, que não tem padrão.
     """
     name = path.rpartition("/")[2]
     extension = split_extension(name)[1].lstrip(".").lower()

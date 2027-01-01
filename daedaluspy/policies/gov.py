@@ -11,7 +11,7 @@ Políticas nativas de governança (GOV-01 a GOV-06), rodadas pelo ``daedaluspy c
 | GOV-06 | Entidade com nome ou colunas muito parecidas com outra | aviso |
 
 GOV-01 e GOV-02 (entidade sem dono) são aviso no ``check`` em qualquer ambiente, para o
-primeiro check de um pipeline novo sair verde (CRT-05). Quem grava cobra: o ``build``, o
+primeiro check de um pipeline novo sair verde. Quem grava cobra: o ``build``, o
 ``run`` e o ``backfill`` do CLI saem com 3 antes de executar, e o ``FlowBuilder.run`` da lib
 gerada também, sobre as mesmas entidades (``owner_scope``: o alvo e as fontes de entidade) e
 com a mesma regra (``ownership_gaps``), as duas da base: o mesmo código aqui e na lib. As

@@ -3,10 +3,10 @@ Parte de nuvem do ``daedaluspy doctor``: SDK instalado, identidade ou cofre conf
 e, com ``--connection``, alcance ao container/bucket/volume/stage de cada entidade.
 
 Só nomes de variáveis e "definida"/"ausente" aparecem; valor de segredo nunca. Sem
-``--connection`` nada usa rede (DOC-02). Cada item sai como
-``{name, status: ok|warn|fail|skipped, detail, fix}`` (DOC-05).
+``--connection`` nada usa rede. Cada item sai como
+``{name, status: ok|warn|fail|skipped, detail, fix}``.
 
-Chave da máscara (DOC-01, DOC-03): montada como o ``run`` monta (``Runtime.mask_key``: o
+Chave da máscara: montada como o ``run`` monta (``Runtime.mask_key``: o
 ``MaskKey`` da própria lib, do cofre ou de ``DATA_MASK_KEY`` em dev). Com coluna ``personal``
 no projeto, chave que não carrega é FALHA; sem dado pessoal, é aviso. Cofre sem
 ``--connection``: só a configuração é conferida.
@@ -221,7 +221,7 @@ def _identity_check(cloud: str, needs: CloudNeeds) -> Check:
 
 
 def secrets_checks() -> List[Check]:
-    """Origem dos segredos (SEC-07): cofre em produção, variável de ambiente só em dev."""
+    """Origem dos segredos: cofre em produção, variável de ambiente só em dev."""
     choice = os.environ.get(SECRETS_PROVIDER_ENV, "").strip().lower()
     name = "segredos"
     if not choice:
@@ -410,7 +410,7 @@ def _mask_check_for(lib: Any, entities: List[str], connect: bool, name: str) -> 
 
 def mask_key_checks(manifest: Any, connect: bool = False) -> List[Check]:
     """
-    A chave da máscara (DOC-01, DOC-03): com dado pessoal no projeto, chave que não carrega é FALHA.
+    A chave da máscara: com dado pessoal no projeto, chave que não carrega é FALHA.
 
     Sem rede (padrão e ``--offline``) só confere a configuração do cofre; com ``--connection``
     lê a chave pelo cofre. Variável de ambiente só vale em dev. O valor nunca aparece.

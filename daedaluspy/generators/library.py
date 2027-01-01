@@ -109,7 +109,7 @@ class LibraryGenerator:
         return plan_files(files, base=self.base_dir, preserve=self._preserved(files), preserve_reason=PRESERVED)
 
     def refuses(self) -> bool:
-        """Sem ``--force``, pasta existente e não vazia é recusada (CRT-02)."""
+        """Sem ``--force``, pasta existente e não vazia é recusada."""
         return self.lib_dir.exists() and any(self.lib_dir.iterdir()) and not self.force
 
     def generate(self) -> List[Path]:

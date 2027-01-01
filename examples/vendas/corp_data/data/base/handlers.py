@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/handlers.py v2.4.0 sha256:faed96145bf23a53
+# daedaluspy-template: data/base/handlers.py v2.4.0 sha256:e681a913c045007b
 """
 Handlers de arquivo: bytes <-> DataFrame (CSV, JSON, Parquet, Excel, ZIP, XML, PDF). A ``HandlerFactory`` fica
 em ``entity.py``.
@@ -218,7 +218,7 @@ def _to_arrow(data: pl.DataFrame, schema: Any) -> Any:
 
 
 def _arrow_failure(values: pl.Series, expected: str, exc: BaseException) -> ValueError:
-    """Erro do pyarrow ao montar o Parquet, sem o valor (AUD-44)."""
+    """Erro do pyarrow ao montar o Parquet, sem o valor."""
     verbose_log.debug("%s ao gravar Parquet: %s", type(exc).__name__, verbose_text(str(exc)))
     kinds = sorted({type(value).__name__ for value in values.to_list() if not is_null(value)})
     where = f" ('{values.name}' tem {', '.join(kinds) or '?'})"

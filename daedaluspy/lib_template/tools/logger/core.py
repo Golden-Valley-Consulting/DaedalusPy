@@ -1,7 +1,7 @@
 """
 Logger da biblioteca: envia cada ``Result`` para os destinos configurados.
 
-Regras de segurança (SEC-05 e SEC-06):
+Regras de segurança:
 
 - Erro de função decorada com ``@log`` é registrado só com o tipo da exceção e o
   ``correlation_id``; nunca ``traceback.format_exc()`` nem ``str(exc)``. A exceção

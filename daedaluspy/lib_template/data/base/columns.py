@@ -732,7 +732,7 @@ def type_problem_message(entity: str, column: str, expected: str, values: pl.Ser
 
 def type_problem_text(entity: str, column: str, expected: str, count: int, total: int, found: str,
                       positions: Sequence[int] = ()) -> str:
-    """Mensagem de tipo errado: quantas linhas, quais posições e o tipo achado, nunca o valor (AUD-44)."""
+    """Mensagem de tipo errado: quantas linhas, quais posições e o tipo achado, nunca o valor."""
     if not count:  # a série inteira não converteu e nenhum valor falha sozinho (estouro, tipo misturado)
         return (f"{entity}.{column}: a coluna não converte para {expected} ({plural(total, 'linha')}; "
                 "o valor não é mostrado)")

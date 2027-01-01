@@ -1,5 +1,5 @@
 """
-Limpeza de segredo e dado pessoal antes de qualquer log sair do processo (SEC-06).
+Limpeza de segredo e dado pessoal antes de qualquer log sair do processo.
 
 ``scrub(valor)`` percorre texto, dicionário e lista e troca por ``***``:
 
@@ -16,7 +16,7 @@ Limpeza de segredo e dado pessoal antes de qualquer log sair do processo (SEC-06
 - identificador que a empresa declara (``rules.identifier``: SSN, NIF...): quem chama passa os formatos em
   ``identifiers``. Vale só o formato, com ou sem dígito verificador certo, como no CPF.
 
-Nome de arquivo (AUD-30, AUD-36): ``FILE_NAME_PATTERNS`` são os padrões pessoais que a lib procura
+Nome de arquivo: ``FILE_NAME_PATTERNS`` são os padrões pessoais que a lib procura
 no nome de um arquivo (CPF, e-mail e telefone), sempre no nome normalizado (``normalized_name``:
 ``%XX`` decodificado e Unicode NFKC). O CPF casa com os blocos 3-3-3-2 colados ou separados por
 ``.``, ``-``, ``_``, espaço ou ``/``; o telefone aceita o ``0`` + operadora na frente.
@@ -44,7 +44,7 @@ REDACTED = "***"
 VERBOSE_LOGGER = "daedalus.verbose"
 MAX_VERBOSE_TEXT = 300
 # Texto de exceção que pode ter valor do raw (erro de step, de leitura e de tipo): só no stderr de quem
-# pediu --verbose, nunca gravado (AUD-37). Não propaga para o root (AUD-46): com o log do orquestrador
+# pediu --verbose, nunca gravado. Não propaga para o root: com o log do orquestrador
 # em DEBUG, o texto iria para o arquivo de log do job. O NullHandler segura o "last resort" do logging;
 # quem quer ver põe o próprio handler (o --verbose do CLI e do main gerado, em ``verbose_to_stderr``).
 verbose_log = logging.getLogger(VERBOSE_LOGGER)
@@ -136,7 +136,7 @@ _Replacement = Union[str, Callable[[Match[str]], str]]
 # Dado pessoal no nome de um arquivo (o trecho antes da extensão), sempre no nome normalizado. Borda
 # de dígito, não de palavra: em "nfe_<CPF>" o "_" e a letra são caracteres de palavra, e o \b do texto
 # livre não casa. Entre os blocos do CPF vale até três separadores que um sistema põe ao limpar um nome
-# de arquivo (".", "-", "_", "/", vírgula e travessões), com espaço em volta (AUD-36, AUD-48: "--",
+# de arquivo (".", "-", "_", "/", vírgula e travessões), com espaço em volta ("--",
 # "," e "–"; o espaço de largura zero sai antes, no ``normalized_name``).
 _NAME_SEPARATOR = r"(?:\s*[._/,\-\u2010-\u2015\u2212]{0,3}\s*)"
 _NAME_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]*@[A-Za-z0-9.\-]*")  # qualquer trecho com @ (até sem o domínio)
@@ -323,6 +323,12 @@ def verbose_to_stderr(enabled: bool) -> Iterator[None]:
         verbose_log.setLevel(level)
 
 
+# O id da execução é sorteado, não vem do dado. Sem isto, um UUID com muitos dígitos parecia telefone ou cartão e
+# saía cortado, e o log não casava mais com a execução.
+_RUN_ID_NAMES = frozenset({"invocation_id", "correlation_id"})
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
 def scrub(value: Any, _depth: int = 0) -> Any:
     """Cópia de ``value`` (texto, dicionário, lista) limpa de segredo e dado pessoal."""
     if _depth > 20:
@@ -333,7 +339,10 @@ def scrub(value: Any, _depth: int = 0) -> Any:
         out = {}
         for key, item in value.items():
             name = str(key)
-            out[name] = REDACTED if is_secret_name(name) else scrub(item, _depth + 1)
+            if name in _RUN_ID_NAMES and isinstance(item, str) and _UUID.fullmatch(item):
+                out[name] = item
+            else:
+                out[name] = REDACTED if is_secret_name(name) else scrub(item, _depth + 1)
         return out
     if isinstance(value, (list, tuple, set)):
         return [scrub(item, _depth + 1) for item in value]

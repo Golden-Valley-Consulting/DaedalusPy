@@ -86,7 +86,7 @@ class FileRecord:
     etag: str
     output_name: str
     written_at: str
-    status: str  # success | failed | pending (a saída vai ser gravada e ainda não foi confirmada, FILE-07)
+    status: str  # success | failed | pending (a saída vai ser gravada e ainda não foi confirmada)
     rows: int = 0
     error: Optional[str] = None
     output_path: Optional[str] = None
@@ -228,7 +228,7 @@ class FileLedger:
     def predecessor(
         self, date_reference: str, etag: str, current: Set[str], taken: Sequence[FileRecord] = ()
     ) -> Optional[FileRecord]:
-        """O registro do mesmo arquivo de origem com outra chave (AUD-39): renomeado, ou com outra chave de máscara."""
+        """O registro do mesmo arquivo de origem com outra chave: renomeado, ou com outra chave de máscara."""
         candidates = [
             r
             for r in [*self.records().values(), *self._dropped]
@@ -392,7 +392,7 @@ class EachFileRun:
         def stat(item: _InputFile) -> Any:
             try:
                 return item.entity.stat_by_file(item.name, client)
-            except Exception as exc:  # o arquivo sumiu entre a listagem e o stat: sem o nome de origem (AUD-45)
+            except Exception as exc:  # o arquivo sumiu entre a listagem e o stat: sem o nome de origem
                 raise_read_failure(exc, item.entity, item.path)
 
         taken: List[FileRecord] = []
@@ -706,7 +706,7 @@ class EachFileRun:
         written_at: str,
         leftover: Sequence[str] = (),
     ) -> None:
-        """Registra no controle o nome da saída antes de gravar, com status ``pending`` (FILE-07)."""
+        """Registra no controle o nome da saída antes de gravar, com status ``pending``."""
         if not isinstance(self._naming_entity(item).save_by, SaveByFile):
             return  # MERGE: a partição é regravada inteira, e o próximo run casa de novo pela chave primária
         ledger.record(
@@ -760,7 +760,7 @@ class EachFileRun:
         started = _time.perf_counter()
         try:
             frame = item.entity.read_data_by_file(item.name, self.flow._client(source), self.flow.config.mask_key)
-        except Exception as exc:  # sumiu entre a listagem e a leitura, permissão, Parquet truncado (AUD-45)
+        except Exception as exc:  # sumiu entre a listagem e a leitura, permissão, Parquet truncado
             raise_read_failure(exc, item.entity, item.path, output_name)
         if isinstance(frame, pl.DataFrame):
             frame = self.flow._engine.from_polars(source._select(frame), item.entity)
@@ -785,7 +785,7 @@ class EachFileRun:
             identifiers=self.flow.identifiers,
         )
         self.flow.data.source_entities = self.flow._source_entities()
-        self.flow.data.raw_file = f"no arquivo {output_name}"  # os steps leem o arquivo de origem aberto (AUD-37)
+        self.flow.data.raw_file = f"no arquivo {output_name}"  # os steps leem o arquivo de origem aberto
 
 
 class _SourceNames:

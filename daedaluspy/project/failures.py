@@ -64,7 +64,7 @@ class FailureAdvisor:
     @staticmethod
     def _unwrap(exc: BaseException) -> BaseException:
         """
-        ``PipelineFailed`` guarda o erro de origem em ``cause`` (fora da cadeia de exceções desde o AUD-52;
+        ``PipelineFailed`` guarda o erro de origem em ``cause`` (fora da cadeia de exceções;
         lib anterior: em ``__cause__``).
         """
         if "PipelineFailed" in class_names(exc):

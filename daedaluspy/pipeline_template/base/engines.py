@@ -198,7 +198,7 @@ class SparkEngine:
         self._session = session
         _quiet_query_errors()
         # caminho de cada arquivo de origem (entidade SaveByFile) lido pela URI → caminho sem o nome, para a
-        # mensagem de erro preguiçoso do Spark (Parquet truncado, nome com "[") trocar o nome (AUD-45)
+        # mensagem de erro preguiçoso do Spark (Parquet truncado, nome com "[") trocar o nome
         self.source_paths: Dict[str, str] = {}
 
     # --- sessão ------------------------------------------------------------------
@@ -377,7 +377,7 @@ class SparkEngine:
         if isinstance(layout, SaveByFile):
             # Registra os caminhos antes de voltar ao storage: um erro que repete o caminho (nome com
             # ``\\`` ou caractere de controle, recusado pelo exists ou pelo spark_uri) já sai com o nome
-            # escondido (AUD-59).
+            # escondido.
             self.source_paths.update({path: shown_entity_path(entity, path) for entity, path in candidates})
         present = [e.path_exists(p, client) for e, p in candidates]
         found = [item for item, ok in zip(candidates, present, strict=True) if ok]
@@ -483,7 +483,7 @@ class SparkEngine:
                    "encoding": "UTF-8" if handler.encoding == "utf-8" else "ISO-8859-1"}
 
         def header(path: str) -> Any:
-            # AUD-55: o multiLine infere o cabeçalho pelo binaryFiles, que lê o caminho já resolvido de novo como glob
+            # o multiLine infere o cabeçalho pelo binaryFiles, que lê o caminho já resolvido de novo como glob
             # ("[ ]" e "{ }" no nome dão PATH_NOT_FOUND). O cabeçalho vem da leitura por linha, que não refaz o glob.
             return self.session.read.options(**options).option("multiLine", False).csv(path).schema
 
@@ -508,7 +508,7 @@ class SparkEngine:
         """A coluna ``_arquivo``."""
         from pyspark.sql import functions as F  # noqa: N812
 
-        # AUD-51: o nome fora do raw é decidido no driver (file_label, o mesmo dos outros motores) e
+        # o nome fora do raw é decidido no driver (file_label, o mesmo dos outros motores) e
         # casado pela pasta da data e pelo nome que o Spark mostra no _metadata (o nome da URI do Java,
         # com %XX, em NFC ou NFD) ou cru; nome que não está no mapa sai *** e nunca aberto.
         keys: Dict[str, str] = {}
@@ -572,7 +572,7 @@ class SparkEngine:
 
     @staticmethod
     def _refuse_unreadable(entity: BaseEntity, frame: Any, columns: Sequence[str], csv: bool) -> None:
-        """Valor que não converte ou linha quebrada é erro, com a contagem e nunca o valor (AUD-44)."""
+        """Valor que não converte ou linha quebrada é erro, com a contagem e nunca o valor."""
         names = [f"`{c}`" for c in (frame.columns if csv else columns)]
         check = ReadBatches(entity, columns, None, csv, check=True)
         parts = [json.loads(row[0]) for row in frame.select(*names).mapInArrow(check, check.SCHEMA).collect()]

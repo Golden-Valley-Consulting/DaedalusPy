@@ -1,4 +1,4 @@
-# daedaluspy-template: base/step.py v2.4.0 sha256:b621a62f603b42d1
+# daedaluspy-template: base/step.py v2.4.0 sha256:88df2014b73e588e
 """``ProcessStep``: o step faz uma coisa só; ``run()`` cronometra, mede e fecha o erro sem valor do dado."""
 
 from __future__ import annotations
@@ -428,5 +428,5 @@ def _describe_error(
             text += "\n  amostra: " + " ".join(f"{k}={v if k in shown else REDACTED}" for k, v in row.items())
         return scrub_text(text, identifiers)
     # A mensagem da exceção vai para o run_results.json, o terminal e o controle no lake:
-    # segredo, CPF, e-mail, telefone, identificador declarado e nome de arquivo de origem saem como *** (SEC-06)
+    # segredo, CPF, e-mail, telefone, identificador declarado e nome de arquivo de origem saem como ***
     return guarded_text(exc, source_paths, identifiers)

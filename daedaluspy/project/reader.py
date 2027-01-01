@@ -28,8 +28,8 @@ def layout_of(entity: Any) -> str:
 def partition_path(entity: Any, file: Optional[str] = None) -> str:
     """
     Caminho que a leitura procura (a pasta da data, no arquivo a arquivo sem nome de arquivo), para
-    mostrar: trecho pessoal do nome do arquivo sai ``***`` (AUD-30); o arquivo de origem do raw sai
-    ``***.<extensão>`` (AUD-36: nome de pessoa não tem padrão) e, fora do raw, o nome da saída
+    mostrar: trecho pessoal do nome do arquivo sai ``***``; o arquivo de origem do raw sai
+    ``***.<extensão>`` (nome de pessoa não tem padrão) e, fora do raw, o nome da saída
     (``<filename>_<timestamp>.<ext>``) sai como está.
     """
     kind = layout_of(entity)
@@ -106,7 +106,7 @@ def read_error(exc: BaseException, entity: Any, file: Optional[str] = None) -> D
     path = partition_path(entity, file)
     missing = isinstance(exc, FileNotFoundError) or any(marker in name for marker in _MISSING)
     detail = describe_exception(exc)
-    if file is not None and layout_of(entity) == "file":  # o texto do SDK traz o nome de origem (AUD-45)
+    if file is not None and layout_of(entity) == "file":  # o texto do SDK traz o nome de origem
         hidden = hide_source_names(detail, {str(entity.path_by_file(file)): path})
         if hidden is None:
             verbose_log.debug("%s ao ler %s: %s", name, path, verbose_text(detail))

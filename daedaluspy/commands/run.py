@@ -231,7 +231,7 @@ class RunCommand(Command):
             return CommandResult(message="\n".join(lines), exit_code=code, warnings=warnings,
                                  data={"until": until, "results": [r.to_dict() for r in flow.results]},
                                  errors=node_errors(session))
-        from daedaluspy.project.reader import masked_preview  # pessoal e fora do contrato saem *** (AUD-20)
+        from daedaluspy.project.reader import masked_preview  # pessoal e fora do contrato saem ***
 
         shown = masked_preview(target, info.config.target.entity, limit)
         preview = shown.frame

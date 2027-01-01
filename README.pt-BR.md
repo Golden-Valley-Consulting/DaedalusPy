@@ -269,6 +269,7 @@ Comece pelo [índice da documentação](docs/README.md):
 - [Dado pessoal](docs/personal_data.md), [leis de privacidade](docs/privacy_laws.md) e [governança](docs/governance.md)
 - [Nuvens](docs/clouds.md), [wheel da lib](docs/wheel_distribution.md) e [atualização](docs/upgrade.md)
 - [Referência do CLI](docs/cli.md)
+- [Guia para agentes de IA](docs/ai_agents.md): regras, fluxo e o texto para o `AGENTS.md` do projeto
 
 ## Contribuição
 

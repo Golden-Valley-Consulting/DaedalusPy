@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.4.0 sha256:12326979a037dad7
+# daedaluspy-template: data/base/entity.py v2.4.0 sha256:eb14cc229471d837
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -940,7 +940,7 @@ class BaseEntity:
         return with_attrs(df.with_columns(converted), frame_attrs(df))  # type: ignore[no-any-return]
 
     def _type_problem(self, column: Column, df: pl.DataFrame) -> RuleResult:
-        """Valor que não converte para o tipo do contrato (AUD-44)."""
+        """Valor que não converte para o tipo do contrato."""
         series = df[str(column)]
         failing = unconvertible_rows(series, column)
         return RuleResult(

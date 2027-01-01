@@ -47,14 +47,14 @@ class PipelineData:
         self._target = self._engine.empty() if target is None else self._adopt(target)
         self.date_reference = date_reference
         # de onde vem o dado aberto que os steps leem, quando ele vem de fora do lake mascarado: no arquivo
-        # a arquivo, "no arquivo <nome da saída>" (AUD-37); com fonte do raw ou de serviço lida inteira,
-        # "com dado do raw (<fontes>)" (AUD-53). Com ele, a mensagem de erro do step guardada fora do
+        # a arquivo, "no arquivo <nome da saída>"; com fonte do raw ou de serviço lida inteira,
+        # "com dado do raw (<fontes>)". Com ele, a mensagem de erro do step guardada fora do
         # processo não leva o texto da exceção.
         self.raw_file: Optional[str] = None
         # entidades das fontes do pipeline: os nomes de coluna que uma mensagem de erro pode mostrar
         self.source_entities: Tuple[Any, ...] = ()
         # caminho de cada arquivo de origem lido pelo Spark → caminho sem o nome: o erro preguiçoso de leitura
-        # (Parquet truncado) aparece no step, e a mensagem troca o nome por *** (AUD-45)
+        # (Parquet truncado) aparece no step, e a mensagem troca o nome por ***
         self.source_paths: Mapping[str, str] = {}
         self.identifiers = tuple(identifiers)  # formatos de rules.identifier: saem *** na mensagem de erro
         self._keys: Dict[Source, str] = {}

@@ -100,7 +100,7 @@ def lib_version(lib: Any) -> Optional[str]:
 
 
 def header(manifest: Any) -> Dict[str, Any]:
-    """Cabeçalho comum dos artefatos: ``metadata`` (UX-27), horário, versões e commit."""
+    """Cabeçalho comum dos artefatos: ``metadata``, horário, versões e commit."""
     return {
         "metadata": current_invocation().metadata(),
         "generated_at": now_utc(),

@@ -1,4 +1,4 @@
-# daedaluspy-template: tools/logger/result.py v2.4.0 sha256:e4c3af5a33f07aa0
+# daedaluspy-template: tools/logger/result.py v2.4.0 sha256:7748020d91f20169
 """Resultado registrado pelo Logger: status, mensagem, contexto e o correlation_id."""
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ class Result:
     @classmethod
     def from_exception(cls, exc: BaseException, message: str, context: Optional[Dict[str, Any]] = None,
                        correlation_id: Optional[str] = None) -> "Result":
-        """Erro registrado só com o tipo da exceção (SEC-06): sem traceback e sem ``str(exc)``."""
+        """Erro registrado só com o tipo da exceção: sem traceback e sem ``str(exc)``."""
         ctx = dict(context or {})
         ctx["error_type"] = type(exc).__name__
         return cls._make(ResultStatus.ERROR, ctx, None, message, correlation_id)

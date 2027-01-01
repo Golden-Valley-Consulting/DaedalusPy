@@ -13,6 +13,7 @@ Comece pelo que você quer fazer.
 | Rodar meu primeiro pipeline, do zero | [Primeiros passos](getting_started.md) |
 | Entender as peças e os nomes | [Conceitos](concepts.md) |
 | Entender um erro | [Solução de problemas](troubleshooting.md) |
+| Usar um agente de IA no projeto | [Guia para agentes de IA](ai_agents.md) |
 
 ## Estou construindo
 

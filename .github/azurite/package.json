@@ -1,0 +1,13 @@
+{
+  "name": "azurite-ci",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Azurite do job de integração, travado por hash (npm ci)",
+  "dependencies": {
+    "azurite": "3.38.0"
+  },
+  "overrides": {
+    "uuid": "^11.1.1",
+    "@opentelemetry/instrumentation-http": "^0.222.0"
+  }
+}

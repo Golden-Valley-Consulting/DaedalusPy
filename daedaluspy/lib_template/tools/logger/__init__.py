@@ -1,5 +1,5 @@
 """
-Logger da biblioteca: registros sem segredo e sem dado pessoal (SEC-06).
+Logger da biblioteca: registros sem segredo e sem dado pessoal.
 
 Exemplo (no notebook ou no job, que monta o lake e o cofre e passa ao config do pipeline):
 
