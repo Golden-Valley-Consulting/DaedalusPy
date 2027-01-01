@@ -1,7 +1,7 @@
 # Guia para agentes de IA
 
 Instruções para um agente de IA (Claude Code, Codex, Copilot, Cursor ou outro) que cria ou mantém um projeto com o DaedalusPy.
-Vale para a versão 2.3. Quem usa um agente pode copiar o [texto para o `AGENTS.md`](#texto-para-o-agentsmd-do-projeto).
+Vale para a versão 2.4. Quem usa um agente pode copiar o [texto para o `AGENTS.md`](#texto-para-o-agentsmd-do-projeto).
 
 ## Regras que não têm exceção
 
@@ -138,6 +138,8 @@ O `--until` mostra uma amostra mascarada e não grava nada. O `test --unit` test
 - Use o motor do `config.py`. O padrão é Polars: não devolva um DataFrame do pandas.
 - Refira-se à coluna por `Entidade.Columns.<NOME>` quando a entidade está importada.
 - Leia só as fontes recebidas no `__init__`. Para outra fonte, use `create-step ... --reads <fonte>`.
+- O step também pode ser um `SELECT` num arquivo da pasta `sql/`, com a classe `SqlStep`. Veja
+  [Step em SQL](pipeline_system.md#step-em-sql). Valor do Python entra como parâmetro: nunca monte o texto do SQL com ele.
 - Dado pessoal chega mascarado. O token serve para `join` e contagem, e não para ler o valor.
 - Conta com dinheiro usa `Decimal("0.9")`, e não `0.9`.
 - Para barrar dado ruim, levante `DataCheckFailed`. Não descarte a linha em silêncio.
