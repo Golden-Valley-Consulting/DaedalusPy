@@ -118,9 +118,9 @@ as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until
   como alerta, e a carga entra. Se nenhuma máscara se repete entre as gravadas, a mesma falha recusa a carga. O
   `daedaluspy test` lê só o valor mascarado e mostra essa falha com a severidade da regra.
   Não misture formato e repetido no mesmo `@check`. Para cruzar duas colunas pessoais, use `HMAC` nas duas: sem isso, a
-  repetição pode passar sem ser vista, e o aviso nem sempre sai. A regra que exige que a pessoa já exista em outra linha, ou que o grupo tenha uma pessoa só, também é recusada, porque o valor aberto não é igual ao
-  mascarado. A que usa coluna pessoal de data ou número é recusada com
-  erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token.
+  repetição pode passar sem ser vista, e o aviso nem sempre sai. A regra que exige que a pessoa já exista em outra
+  linha, ou que o grupo tenha uma pessoa só, também é recusada, porque o valor aberto não é igual ao mascarado. A que usa coluna
+  pessoal de data ou número é recusada com erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token.
   Ao ler um arquivo que já está no raw também: ali, só as `rules` da coluna conferem o valor aberto, por exemplo `rules.regex(...)`.
   O resultado sai em `daedaluspy test --select <Entidade> --date AAAA-MM-DD`; o `run` não para por ela. Se a entidade existe em mais de
   uma camada, use o nome que o `daedaluspy ls` mostra, como `corp_data.raw.Cliente`.
