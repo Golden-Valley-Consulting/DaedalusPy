@@ -198,7 +198,14 @@ _MASKED_CHECK = (
 
 
 class MaskedComparison(UserWarning):
-    """O ``@check`` compara pessoas por uma coluna cuja máscara (``PARTIAL`` ou ``REDACT``) não as distingue: a linha foi aceita."""
+    """O ``@check`` não teve como comparar pessoas entre cargas, pela máscara ou por olhar o formato: a linha foi aceita."""
+
+
+class _Doubt(Enum):
+    """Por que o ``@check`` não soube dizer se uma pessoa se repete."""
+
+    MASK = "mask"  # a máscara não distingue pessoas
+    VALUE = "value"  # a regra acusa (ou não lê) o próprio token
 
 
 class CheckNeedsOpenValue(TypeError):
@@ -1399,10 +1406,12 @@ class BaseEntity:
             if unsure:
                 found = replace(found, failed_rows=0, message="", sample=())
             if not found.failed_rows:
-                repeated, unknown = self._repeated_people(attr, options, masked)
+                repeated, doubt = self._repeated_people(attr, options, masked)
                 found = repeated or found
-                if (unsure or unknown) and not repeated:
-                    self._warn_weak_mask(attr)
+                if unsure or doubt is _Doubt.MASK:
+                    doubt = _Doubt.MASK
+                if doubt and not repeated and not (doubt is _Doubt.VALUE and existing.is_empty()):
+                    self._warn_doubt(attr, doubt)
             elif not self.run_check(attr, options, opened).failed_rows:
                 found = replace(found, message=f"{found.message}. {_MASKED_CHECK}")
             results[attr] = found
@@ -1414,43 +1423,54 @@ class BaseEntity:
 
     @staticmethod
     def _told_apart(frame: pl.DataFrame, names: Iterable[str]) -> pl.DataFrame:
-        """As linhas sem valor repetido em ``names``: da segunda vez em diante, o texto ganha um número e mantém o formato."""
-        return frame.with_columns(
-            pl.when(pl.col(name).is_not_null() & (pl.int_range(pl.len()).over(name) > 0))
-            .then(pl.col(name).cast(pl.String) + pl.int_range(pl.len()).over(name).cast(pl.String))
-            .otherwise(pl.col(name).cast(pl.String)).alias(name)
-            for name in names if name in frame.columns)
+        """
+        As linhas sem valor repetido em ``names``: da segunda vez em diante, o texto ganha um número e mantém o formato. Conta
+        nas colunas juntas, porque uma regra pode cruzar duas (o comprador que também é vendedor).
+        """
+        present = [name for name in names if name in frame.columns]
+        if not present or frame.is_empty():
+            return frame
+        pool = pl.DataFrame({"text": pl.concat([frame[name].cast(pl.String) for name in present])})
+        times = pl.int_range(pl.len()).over("text")
+        pool = pool.with_columns(pl.when(pl.col("text").is_not_null() & (times > 0))
+                                 .then(pl.col("text") + times.cast(pl.String)).otherwise(pl.col("text")).alias("text"))
+        return frame.with_columns(pool["text"].slice(n * len(frame), len(frame)).alias(name) for n, name in enumerate(present))
 
-    def _repeated_people(self, attr: str, options: CheckOptions, masked: pl.DataFrame) -> Tuple[Optional[RuleResult], bool]:
+    def _repeated_people(self, attr: str, options: CheckOptions, masked: pl.DataFrame) -> Tuple[Optional[RuleResult], Optional[_Doubt]]:
         """
         A falha que existe porque um token se repete: a regra acusa mais linhas do que com os mesmos tokens sem repetição. A
         que olha o formato acusa o token do mesmo jeito nos dois, e isso não diz nada do dado. ``PARTIAL`` e ``REDACT`` dão o
         mesmo texto a pessoas diferentes, e o texto igual não prova nem que é a mesma, nem que é outra: só recusa a falha que
-        aparece com a máscara como está e também com um texto por linha. Se aparece em uma só, devolve ``True``: não dá para saber.
+        aparece com a máscara como está e também com um texto por linha. Devolve também por que não deu para saber, se não deu.
         """
         told = self._told_apart(masked, self._weak_columns())
         apart = self._told_apart(told, personal_columns(self))
 
-        def failure(frame: pl.DataFrame) -> Optional[RuleResult]:
-            if frame.equals(apart):
-                return None
-            try:
-                found = self.run_check(attr, options, frame)
-                return found if found.failed_rows > self.run_check(attr, options, apart).failed_rows else None
-            except TypeError:  # a regra converte o valor, e o token não converte: ela não compara pessoas
-                return None
+        if masked.equals(apart):  # nenhum token se repete
+            return None, None
+        try:
+            base = self.run_check(attr, options, apart).failed_rows
+            found = self.run_check(attr, options, masked)
+            sure = found if masked.equals(told) else self.run_check(attr, options, told)
+        except TypeError:  # a regra converte o valor, e o token não converte
+            return None, _Doubt.VALUE
+        if (found.failed_rows > base) != (sure.failed_rows > base):
+            return None, _Doubt.MASK
+        if found.failed_rows > base:
+            return found, None
+        return None, _Doubt.VALUE if base else None
 
-        found = failure(masked)
-        if masked.equals(told):
-            return found, False
-        sure = failure(told) is not None
-        return (found if sure else None), (found is not None) != sure
-
-    def _warn_weak_mask(self, attr: str) -> None:
-        warnings.warn(
-            f"{self.name}: o @check {attr} depende de saber se duas linhas são da mesma pessoa, e a máscara de "
-            f"{', '.join(self._weak_columns())} não diz: PARTIAL e REDACT podem dar o mesmo texto a pessoas diferentes. A linha foi "
-            "aceita. Para comparar pessoas entre cargas, use Mask.HMAC na coluna.", MaskedComparison, stacklevel=2)
+    def _warn_doubt(self, attr: str, doubt: _Doubt) -> None:
+        """A linha entrou sem a regra ter como comparar pessoas: nunca em silêncio."""
+        why = (
+            f"depende de saber se duas linhas são da mesma pessoa, e a máscara de {', '.join(self._weak_columns())} não diz: PARTIAL "
+            "e REDACT podem dar o mesmo texto a pessoas diferentes. A linha foi aceita. Para comparar pessoas entre cargas, use "
+            "Mask.HMAC na coluna." if doubt is _Doubt.MASK else
+            "acusa o próprio valor mascarado, então não deu para conferir se uma pessoa se repete entre as linhas novas e as já "
+            "gravadas. A linha foi aceita. Se a regra olha uma linha por vez, declare @check(each_row=True). Se também compara "
+            "linhas, separe em dois @check."
+        )
+        warnings.warn(f"{self.name}: o @check {attr} {why}", MaskedComparison, stacklevel=2)
 
     def _arrow_schema(self, df: Any) -> Dict[str, Any]:
         """Tipos do Parquet: em clear e model toda coluna pessoal é texto mascarado; no raw, só a que já é token."""

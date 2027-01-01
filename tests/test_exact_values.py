@@ -551,6 +551,30 @@ def test_one_person_written_in_two_ways_does_not_hide_a_repeated_one(lake, mode,
     assert read()["id"].to_list() == [1]
 
 
+@pytest.mark.parametrize("mode", REWRITES)
+@pytest.mark.parametrize("engine", ["polars", "pandas"])
+@pytest.mark.parametrize("old, new", [(("Ana", "Bia"), ("Davi", "Ana")), (("Davi", "Ana"), ("Ana", "Bia"))], ids=["vende", "compra"])
+def test_check_that_crosses_two_personal_columns_sees_both_runs(lake, mode, engine, old, new):
+    def dois_papeis(self, df):
+        """Comprador que também é vendedor."""
+        if engine == "pandas":
+            return df[df["nome"].isin(df["vendedor"])]
+        return df.filter(pl.col("nome").is_in(df["vendedor"].to_list()))
+
+    purposes = [Purpose("Emitir nota fiscal ao cliente", legal_basis=LGPD.CONTRATO)]
+    write, read = _checked(lake, str, check(engine=engine)(dois_papeis), extra={
+        "VENDEDOR": Column("vendedor", str, personal=Personal(Category.IDENTIFIER, purposes=purposes))})
+
+    def row(number, pair):
+        return pl.DataFrame({"id": [number], "nome": [pair[0]], "obs": ["a"], "vendedor": [pair[1]]})
+
+    write(row(1, old))
+    with pytest.raises(ContractError, match="também é vendedor"):
+        write(row(2, new), mode)
+    write(row(3, ("Ester", "Bia" if old[1] == "Bia" else "Ana")), mode)
+    assert read()["id"].to_list() == [1, 3]
+
+
 @pytest.mark.parametrize("mask", [Mask.PARTIAL, Mask.REDACT])
 def test_rule_that_looks_for_different_names_accepts_the_same_weak_mask(lake, mask):
     """Nem igual nem diferente: o texto da máscara fraca não pode virar "outra pessoa" na regra que procura conflito."""
@@ -607,6 +631,17 @@ def test_two_rules_with_the_same_name_both_count(lake, bad):
     for mode in (WriteMode.OVERWRITE_PARTITION, WriteMode.APPEND):
         with pytest.raises(ContractError, match="f falhou"):
             write(pl.DataFrame({"id": [2], "nome": [bad], "obs": ["b"]}), mode)
+
+
+def test_check_that_mixes_format_and_repetition_never_stays_silent(lake):
+    def mistura(self, df):
+        """Repetido ou longo."""
+        return df.filter((pl.col("obs") == "nova") & (pl.col("nome").is_duplicated() | (pl.col("nome").str.len_chars() > 40)))
+
+    write, _ = _checked(lake, str, check()(mistura))
+    write(pl.DataFrame({"id": [1], "nome": ["Ana"], "obs": ["antiga"]}))
+    with pytest.warns(MaskedComparison, match="separe em dois @check"):
+        write(pl.DataFrame({"id": [2], "nome": ["Ana"], "obs": ["nova"]}), WriteMode.APPEND)
 
 
 def test_check_without_parentheses_says_so():
