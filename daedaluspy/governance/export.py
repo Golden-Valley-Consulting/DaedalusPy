@@ -473,7 +473,8 @@ def previous_first_seen(folder: Path, snapshot: str) -> Dict[str, str]:
     for part in sorted(base.glob("snapshot_date=*/gov_policy_finding.parquet")):
         if part.parent.name.split("=", 1)[1] >= snapshot:
             continue
-        table = pq.read_table(part, columns=["finding_key", "first_seen"])
+        with pq.ParquetFile(part) as source:
+            table = source.read(columns=["finding_key", "first_seen"])
         for key, first in zip(table.column("finding_key").to_pylist(), table.column("first_seen").to_pylist(), strict=True):
             if key and first and (key not in seen or first < seen[key]):
                 seen[key] = first
