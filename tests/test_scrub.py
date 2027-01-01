@@ -84,6 +84,22 @@ def test_mask_key_is_registered_when_built():
     assert "uma-chave-que-vai-para-o-registro" not in R.scrub_text("x uma-chave-que-vai-para-o-registro y")
 
 
+def test_run_id_that_looks_like_a_phone_or_card_survives():
+    """1 em cada 60 UUIDs tem dígitos com forma de telefone ou cartão: cortado, o log não casa com a execução."""
+    run_id = "09823553-9385-4123-8123-992e5e179550"
+    assert R.scrub_text(run_id) != run_id  # em texto livre continua sendo limpo
+    assert R.scrub({"invocation_id": run_id, "files": [{"correlation_id": run_id}]}) == {
+        "invocation_id": run_id, "files": [{"correlation_id": run_id}]}
+
+
+def test_run_id_field_does_not_open_a_way_out():
+    """Só a forma exata de UUID passa, e só nesses dois campos."""
+    run_id = "09823553-9385-4123-8123-992e5e179550"
+    for value in (CPF, "(11) 98765-4321", "ana@example.com", f"{run_id} {CPF}", f"{run_id}\n"):
+        assert R.scrub({"invocation_id": value})["invocation_id"] != value
+    assert R.scrub({"outro_id": run_id})["outro_id"] != run_id
+
+
 def test_dict_keys_with_secret_words_but_not_secrets():
     cleaned = R.scrub({"password": "x", "mask_key_id": "k1:abc", "secrets_provider": "keyvault", "api_key": "y"})
     assert cleaned == {"password": "***", "mask_key_id": "k1:abc", "secrets_provider": "keyvault", "api_key": "***"}

@@ -190,7 +190,7 @@ class SubjectCommand(Command):
         parser.add_argument("--to", dest="date_to", help="Última partição (AAAA-MM-DD)")
         parser.add_argument("--no-data", dest="no_data", action="store_true",
                             help="Só pelo código: onde o titular pode aparecer, sem ler dado nem stdin")
-        # O identificador nunca entra por argumento: o que vier aqui é recusado sem eco (SUB-01).
+        # O identificador nunca entra por argumento: o que vier aqui é recusado sem eco.
         parser.add_argument("--cpf", "--email", "--identifier", "--id", "--value", dest="forbidden",
                             help=argparse.SUPPRESS)
         parser.add_argument("leftover", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
@@ -242,7 +242,7 @@ class SubjectCommand(Command):
                start: Optional[date], end: Optional[date]) -> List[Tuple[str, Any, Any]]:
         """
         (lib, busca, plano) de cada lib, decididos só pelo código. Identificador que não vale para
-        nenhum tipo de subject_key do escopo sai com 2 aqui, antes de ler a chave ou dado (SUB-02).
+        nenhum tipo de subject_key do escopo sai com 2 aqui, antes de ler a chave ou dado.
         """
         found: List[Tuple[str, Any, Any]] = []
         for lib, members in sorted(_by_lib(infos).items()):
@@ -506,7 +506,7 @@ class RetentionCommand(Command):
     def execute(self, args: Any) -> CommandResult:
         reference = parse_date(arg(args, "date"), "--date")
         dry_run = bool(arg(args, "dry_run", False))
-        # --dry-run vale mais que --apply (UX-21): o plano do que o --apply faria, sem tocar em nada
+        # --dry-run vale mais que --apply: o plano do que o --apply faria, sem tocar em nada
         apply_asked = bool(arg(args, "apply", False))
         apply = apply_asked and not dry_run
         project = load_project(args, libs_required=True)

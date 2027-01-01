@@ -133,6 +133,12 @@ celerybeat.pid
 .env.*
 !.env.example
 *.pem
+*.pfx
+*.p12
+*.jks
+id_rsa*
+id_ed25519*
+credentials.json
 *.key
 .venv
 env/

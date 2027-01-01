@@ -269,6 +269,7 @@ The guides are in Portuguese. Start at the [documentation index](https://github.
 - [Personal data](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/personal_data.md), [privacy laws](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/privacy_laws.md) and [governance](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/governance.md)
 - [Clouds](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/clouds.md), [wheels](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/wheel_distribution.md) and [upgrading](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/upgrade.md)
 - [CLI reference](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/cli.md)
+- [Guide for AI agents](https://github.com/Golden-Valley-Consulting/DaedalusPy/blob/main/docs/ai_agents.md): rules, workflow and the text for your project's `AGENTS.md`
 
 ## Contributing
 

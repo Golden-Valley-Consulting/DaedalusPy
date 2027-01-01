@@ -108,7 +108,7 @@ class SecretProvider(ABC):
             ) from exc
         if value is None or value == "":
             raise SecretMissing(f"Segredo '{name}' não existe ou está vazio em {self.label}.")
-        register_secret(value)  # some de log e mensagem de erro em qualquer formato (SEC-06)
+        register_secret(value)  # some de log e mensagem de erro em qualquer formato
         return value
 
     def get(self, name: str) -> str:
@@ -158,9 +158,10 @@ class EnvSecretProvider(SecretProvider):
     def _fetch(self, name: str) -> Optional[str]:
         if not is_dev_environment(self.environ) and not self._warned:
             self._warned = True
+            # texto fixo de propósito: nada do ambiente nem do segredo entra no log
             message = (
-                f"Segredo lido de variável de ambiente fora de desenvolvimento ({ENVIRONMENT_ENV} não é dev/ci/test). "
-                f"Em produção use o cofre: {SECRETS_PROVIDER_ENV}=keyvault|synapse|fabric|aws|gcp|databricks."
+                "Segredo lido de variável de ambiente fora de desenvolvimento (DAEDALUS_ENV não é dev/ci/test). "
+                "Em produção use o cofre: SECRETS_PROVIDER=keyvault|synapse|fabric|aws|gcp|databricks."
             )
             warnings.warn(message, EnvSecretWarning, stacklevel=4)
             logger.warning(message)

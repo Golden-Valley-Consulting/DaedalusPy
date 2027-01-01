@@ -1,4 +1,4 @@
-# daedaluspy-template: governance/masks.py v2.3.0 sha256:3b5f19ee0c6e5704
+# daedaluspy-template: governance/masks.py v2.3.0 sha256:e138692aab21577b
 """
 Máscara de dado pessoal aplicada em toda leitura pela lib.
 
@@ -21,8 +21,8 @@ com escrita no lake forja o metadata. Por isso ``apply_masks`` confere o valor:
 - ``***`` vale como mascarado em qualquer máscara (não revela nada).
 
 O metadata guarda ainda o identificador da chave (``daedalus.mask_key``, nunca a
-chave). O token do raw é o mesmo que chega ao clear (MSK-04), e ler de novo um
-token válido devolve o mesmo token (MSK-05).
+chave). O token do raw é o mesmo que chega ao clear, e ler de novo um
+token válido devolve o mesmo token.
 
 Coluna fora do contrato também falha fechado: a lib só sabe o que é pessoal pelo
 contrato, então coluna que o contrato não declara (coluna nova no raw de origem,
@@ -38,7 +38,7 @@ configs: ``MaskConfig(env_source=EnvSource.SPARK, spark_session=spark).mask_key(
 (DOTENV em dev e testes, SPARK ou VAULT em produção). Sem a chave, a leitura de
 coluna HMAC falha (``MaskKeyMissing``).
 
-Nome de arquivo também é dado (AUD-30, AUD-36): sistema de origem que nomeia o arquivo pelo
+Nome de arquivo também é dado: sistema de origem que nomeia o arquivo pelo
 titular (``nfe_<CPF>.xml``, ``Curriculo <nome>.pdf``) põe o dado pessoal no nome, e nome de pessoa
 não tem padrão que a lib reconheça. Por isso o nome de origem nunca sai do raw: fora dele, todo
 arquivo de origem é conhecido pelo nome que o pipeline lhe dá (``SaveByFile.output_name``:
@@ -329,7 +329,7 @@ def _words(text: str) -> Set[str]:
 
 
 def hide_source_names(text: str, paths: Mapping[str, str]) -> Optional[str]:
-    """Mensagem de erro de leitura com o nome de cada arquivo de origem trocado pelo nome para mostrar (AUD-45)."""
+    """Mensagem de erro de leitura com o nome de cada arquivo de origem trocado pelo nome para mostrar."""
     out = str(text)
     leftover: Set[str] = set()
     for original, safe in paths.items():

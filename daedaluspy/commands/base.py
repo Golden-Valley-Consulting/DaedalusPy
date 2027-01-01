@@ -216,7 +216,7 @@ class CommandGroup:
 
 
 def examples_epilog(examples: Iterable[str]) -> Optional[str]:
-    """Bloco ``Exemplos:`` do ``--help`` (UX-17)."""
+    """Bloco ``Exemplos:`` do ``--help``."""
     lines = list(examples)
     if not lines:
         return None

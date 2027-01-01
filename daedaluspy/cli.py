@@ -88,9 +88,8 @@ def _debug(args: Optional[argparse.Namespace]) -> bool:
 def _verbose_log(enabled: bool) -> Any:
     """
     ``--verbose``: durante o comando, o log ``daedalus.verbose`` da lib vai para o stderr de agora.
-    É onde sai, limpo e truncado, o texto da exceção de um step que leu o arquivo de origem aberto
-    (AUD-37), de leitura do arquivo de origem (AUD-45) e de tipo (AUD-44); nunca é gravado. O log
-    não propaga para o root (AUD-46), e no fim do comando o handler sai.
+    É onde sai, limpo e truncado, o texto da exceção de um step que leu o arquivo de origem aberto,
+    de leitura do arquivo de origem e de tipo; nunca é gravado. O log não propaga para o root, e no fim do comando o handler sai.
     """
     from daedaluspy.lib_template.tools.logger.redact import verbose_to_stderr
 
@@ -117,7 +116,7 @@ def run(argv: Optional[List[str]] = None) -> CommandResult:
         if getattr(args, "dry_run", False):
             sys.dont_write_bytecode = True  # dry-run não toca em nada: nem o __pycache__ da lib e dos pipelines
         with _verbose_log(_debug(args)), undeclared_warnings(hidden):  # coluna fora do contrato: AVISO no
-            result: CommandResult = args.command.execute(args)  # stderr e no --json, nunca o aviso cru (AUD-20)
+            result: CommandResult = args.command.execute(args)  # stderr e no --json, nunca o aviso cru
     except DaedalusError as exc:
         if args is None:
             new_invocation(argv[0] if argv and not argv[0].startswith("-") else "")
@@ -163,7 +162,7 @@ def _write_failed(exc: Exception, result: CommandResult) -> int:
 def main(argv: Optional[List[str]] = None) -> int:
     """Roda um comando. Sai com o código do resultado quando ele não é 0."""
     argv = list(sys.argv[1:] if argv is None else argv)
-    make_safe(sys.stdout, sys.stderr)  # cp1252 ou ascii: símbolo que falta cai para ASCII (UX-12)
+    make_safe(sys.stdout, sys.stderr)  # cp1252 ou ascii: símbolo que falta cai para ASCII
     result = run(argv)
     as_json = _wants_json(argv)
     code = result.exit_code

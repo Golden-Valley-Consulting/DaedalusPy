@@ -1,4 +1,4 @@
-# Script PowerShell para executar testes no Windows
+﻿# Script PowerShell para executar testes no Windows
 
 param(
     [string]$Command = "help"
@@ -41,7 +41,9 @@ function Run-FastTests {
 function Run-Lint {
     Write-Host "Executando linting..."
     ruff check .
+    $ruff = $LASTEXITCODE
     mypy daedaluspy
+    if ($ruff -ne 0) { exit $ruff }
 }
 
 function Format-Code {
@@ -59,7 +61,7 @@ function Clean-Files {
     if (Test-Path "htmlcov") { Remove-Item -Recurse -Force "htmlcov" }
     
     # Remove __pycache__ directories
-    Get-ChildItem -Recurse -Directory -Name "__pycache__" | Remove-Item -Recurse -Force
+    Get-ChildItem -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
     Get-ChildItem -Recurse -Filter "*.pyc" | Remove-Item -Force
 }
 
@@ -162,3 +164,6 @@ switch ($Command.ToLower()) {
         Show-Help 
     }
 }
+
+# O CI e quem chama o script precisam ver a falha
+exit $LASTEXITCODE

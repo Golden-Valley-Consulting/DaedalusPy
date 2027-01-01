@@ -1,5 +1,5 @@
 """
-Saída do CLI segura em qualquer codificação (UX-12).
+Saída do CLI segura em qualquer codificação.
 
 Com o stdout ou o stderr fora de UTF-8 (cp1252 no Windows com pipe, ``ascii`` num
 container), o caractere que a codificação não tem cai para ASCII em vez de estourar
