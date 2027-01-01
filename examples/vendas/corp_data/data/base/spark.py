@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/spark.py v2.3.0 sha256:5f2a5108d768f463
+# daedaluspy-template: data/base/spark.py v2.3.0 sha256:507367c3f4ab9abd
 """
 Gravação direta pelo Spark: cada nó confere, mascara e grava a sua parte (Parquet, Delta e Unity Catalog).
 
@@ -56,7 +56,7 @@ class DriverCheck(UserWarning):
 
 
 def spark_path(uri: str) -> str:
-    """O caminho para o ``spark.read`` com os caracteres de glob escapados (AUD-55)."""
+    """O caminho para o ``spark.read`` com os caracteres de glob escapados."""
     return _GLOB_CHARS.sub(r"\\\1", str(uri))
 
 

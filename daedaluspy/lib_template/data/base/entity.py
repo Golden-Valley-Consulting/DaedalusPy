@@ -931,7 +931,7 @@ class BaseEntity:
         return with_attrs(df.with_columns(converted), frame_attrs(df))  # type: ignore[no-any-return]
 
     def _type_problem(self, column: Column, df: pl.DataFrame) -> RuleResult:
-        """Valor que não converte para o tipo do contrato (AUD-44)."""
+        """Valor que não converte para o tipo do contrato."""
         series = df[str(column)]
         failing = unconvertible_rows(series, column)
         return RuleResult(

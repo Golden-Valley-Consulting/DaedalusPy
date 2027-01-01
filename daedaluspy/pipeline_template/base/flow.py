@@ -83,8 +83,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# texto da exceção que pode ter valor ou nome do raw (erro de step no arquivo a arquivo, AUD-37; de
-# leitura do arquivo de origem, AUD-45): só no log daedalus.verbose (``verbose_log``), em DEBUG, limpo e
+# texto da exceção que pode ter valor ou nome do raw (erro de step no arquivo a arquivo; de
+# leitura do arquivo de origem): só no log daedalus.verbose (``verbose_log``), em DEBUG, limpo e
 # truncado; nunca no run_results.json nem no controle. O CLI e o main gerado ligam com --verbose.
 
 GITIGNORED_RUN_RESULTS_DIR = ".daedaluspy"  # pasta que, quando é a escolhida, ganha um .gitignore
@@ -430,7 +430,7 @@ class FlowBuilder:
                 continue
             started = _time.perf_counter()
             entity = source.entity.sample() if source.entity is not None else None
-            # AUD-54: a conexão abre fora do try; erro de configuração (cofre, variável) sai com a correção dele
+            # a conexão abre fora do try; erro de configuração (cofre, variável) sai com a correção dele
             client = self._client(source)
             names = self._source_names() if is_source_file(entity) else None
             if names is not None:
@@ -465,7 +465,7 @@ class FlowBuilder:
         self.data.source_paths = self._source_paths()
         self.data.source_entities = self._source_entities()
         external = [name for name, source in self.config.sources.items() if name not in skip and _external(source)]
-        if external:  # AUD-53: o step lê dado do raw (ou de serviço) aberto; o erro dele não leva o texto
+        if external:  # o step lê dado do raw (ou de serviço) aberto; o erro dele não leva o texto
             self.data.raw_file = f"com dado do raw ({', '.join(external)})"
         return self
 
@@ -481,7 +481,7 @@ class FlowBuilder:
         return tuple(dict.fromkeys(item for entity in entities for item in declared_identifiers(entity.columns())))
 
     def _source_paths(self) -> Dict[str, str]:
-        """Arquivos de origem que o motor leu pela URI (Spark), com o caminho sem o nome de cada um (AUD-45)."""
+        """Arquivos de origem que o motor leu pela URI (Spark), com o caminho sem o nome de cada um."""
         return dict(getattr(self._engine, "source_paths", None) or {})
 
     @staticmethod
@@ -652,7 +652,7 @@ class FlowBuilder:
             result = replace(result, lineage_error=lineage.finish(result, exc))
             result = self._write_run_results(self._log_run(result, exc), failing=True)
             self._last_run = result
-            # AUD-52: sem a cadeia (from None); a exceção original fica em PipelineFailed.cause
+            # sem a cadeia (from None); a exceção original fica em PipelineFailed.cause
             message = result.error or scrub_text(str(exc), self.identifiers)
             raise PipelineFailed(message, result, exit_code=code, cause=exc) from None
         result = self._result("success", started_at, clock, None, self._files)
@@ -693,7 +693,7 @@ class FlowBuilder:
             "status": result.status,
             "exit_code": result.exit_code,
         }
-        if exc is not None:  # só o tipo (SEC-06): a mensagem já está limpa em data.error
+        if exc is not None:  # só o tipo: a mensagem já está limpa em data.error
             context["error_type"] = type(exc.cause if isinstance(exc, StepFailed) else exc).__name__
         data = result.to_dict()
         if result.status == "success":
@@ -850,7 +850,7 @@ class FlowBuilder:
             print("Interrompido (Ctrl-C). O run_results.json registra até onde foi.", file=sys.stderr)
             return EXIT_INTERRUPTED
         except PipelineFailed as exc:
-            if exc.cause is not None:  # AUD-52: a exceção original só no stderr de quem pediu --verbose
+            if exc.cause is not None:  # a exceção original só no stderr de quem pediu --verbose
                 shown = verbose_text(str(exc.cause), self.identifiers)
                 verbose_log.debug("causa: %s: %s", type(exc.cause).__name__, shown)
             print(exc.run_result.format(), file=sys.stderr)

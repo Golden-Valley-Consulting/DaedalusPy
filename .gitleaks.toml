@@ -6,7 +6,7 @@ title = "DaedalusPy"
 useDefault = true
 
 [[allowlists]]
-description = "Valores fictícios dos testes, um a um. Não acrescente pasta nem regra: um segredo real em tests/ tem de aparecer."
+description = "Valores fictícios dos testes, um a um. Não acrescente pasta nem regra: um segredo real em tests/ tem de aparecer. Escreva a regex sem o valor por extenso: a busca do GitHub lê este arquivo."
 regexTarget = "secret"
 regexes = [
     '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJjYW5hcmlvNzMxOCJ9\.c2lnbmF0dXJhLWNhbmFyaW8tNzMxOA$''',
@@ -21,8 +21,8 @@ regexes = [
     '''^abcdEFGH1234segredo$''',
     '''^AbCd0123456789xyZ=$''',
     '''^s3cr3tT0kenCanario99$''',
-    '''^dapi0123456789abcdef0123456789abcdef$''',
-    '''^AKIAABCDEFGHIJKLMNOP$''',
+    '''^dapi(?:0123456789abcdef){2}$''',
+    '''^AKIA(?:ABCDEFGHIJKLMNOP)$''',
     # chave pública do emulador Azurite, documentada pela Microsoft
     '''^Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==$''',
 ]

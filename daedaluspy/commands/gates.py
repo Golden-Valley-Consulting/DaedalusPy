@@ -2,8 +2,8 @@
 Portões que rodam antes de executar pipelines: o ``check`` do ``build`` e o dono das
 entidades (GOV-01, GOV-02) no ``build``, no ``run`` e no ``backfill``.
 
-GOV-01 e GOV-02 são aviso no ``check``: o primeiro check de um pipeline novo sai verde
-(CRT-05). Quem grava cobra: o alvo ou uma entidade que o pipeline lê sem domínio, dono e
+GOV-01 e GOV-02 são aviso no ``check``: o primeiro check de um pipeline novo sai verde.
+Quem grava cobra: o alvo ou uma entidade que o pipeline lê sem domínio, dono e
 steward (e, na model, sem ``certified_by``) para o comando com saída 3 antes de rodar
 qualquer coisa, em qualquer ambiente.
 

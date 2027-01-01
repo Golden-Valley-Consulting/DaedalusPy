@@ -264,8 +264,8 @@ _PY4J_PREFIX = re.compile(r"^An error occurred while calling o\d+\.\w+\.\s*:\s*"
 _MAX_READ_TEXT = 500
 
 
-# Exceções que não são de leitura: o contrato (sem valor desde o AUD-44), a chave da máscara, a configuração
-# da conexão (AUD-54: o texto diz a variável e a correção, nunca o arquivo) e o erro já fechado seguem como vieram.
+# Exceções que não são de leitura: o contrato (sem valor), a chave da máscara, a configuração
+# da conexão (o texto diz a variável e a correção, nunca o arquivo) e o erro já fechado seguem como vieram.
 _NOT_READ_ERRORS = (ContractError, MaskError, ConfigError, PipelineError)
 
 
@@ -278,7 +278,7 @@ def _is_io_error(exc: BaseException) -> bool:
 def read_failure_message(
     exc: BaseException, what: str, paths: Mapping[str, str], identifiers: Sequence[Identifier] = ()
 ) -> str:
-    """Mensagem do erro de leitura de um arquivo de origem, sem o nome dele (AUD-45)."""
+    """Mensagem do erro de leitura de um arquivo de origem, sem o nome dele."""
     kind = type(exc).__name__
     text = _PY4J_PREFIX.sub("", " ".join(str(exc).split()))
     hidden = hide_source_names(text, paths) if _is_io_error(exc) else None
@@ -589,7 +589,7 @@ class Source(_EntityAtDate):
     def _read_or_missing(
         self, attempts: List[Tuple[str, Callable[[], Any]]], sample: BaseEntity, client: Any
     ) -> List[pl.DataFrame]:
-        """Cada tentativa é (caminho para mostrar, leitura): o arquivo de origem do raw vem sem o nome (AUD-45)."""
+        """Cada tentativa é (caminho para mostrar, leitura): o arquivo de origem do raw vem sem o nome."""
         frames, missing = [], []
         for shown, reader in attempts:
             try:

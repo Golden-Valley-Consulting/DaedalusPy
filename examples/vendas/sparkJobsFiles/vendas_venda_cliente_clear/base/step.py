@@ -1,4 +1,4 @@
-# daedaluspy-template: base/step.py v2.3.0 sha256:bd1adf8db88fb091
+# daedaluspy-template: base/step.py v2.3.0 sha256:eebd3960c6932e20
 """``ProcessStep``: o step faz uma coisa só; ``run()`` cronometra, mede e fecha o erro sem valor do dado."""
 
 from __future__ import annotations
@@ -333,7 +333,7 @@ def _step_hint(exc: BaseException, step: ProcessStep, data: PipelineData) -> str
 def _closed_error(
     exc: BaseException, origin: str, step: Optional[type], identifiers: Sequence[Identifier] = ()
 ) -> str:
-    """Erro de um step que leu dado aberto de fora do lake mascarado (AUD-37."""
+    """Erro de um step que leu dado aberto de fora do lake mascarado."""
     where = ", ".join(part for part in (_code_location(exc, step), _position(exc)) if part)
     shown = verbose_text(str(exc), identifiers)
     verbose_log.debug("%s %s (%s): %s", type(exc).__name__, origin, where or "-", shown)
@@ -368,5 +368,5 @@ def _describe_error(
             text += "\n  amostra: " + " ".join(f"{k}={v if k in shown else REDACTED}" for k, v in row.items())
         return scrub_text(text, identifiers)
     # A mensagem da exceção vai para o run_results.json, o terminal e o controle no lake:
-    # segredo, CPF, e-mail, telefone, identificador declarado e nome de arquivo de origem saem como *** (SEC-06)
+    # segredo, CPF, e-mail, telefone, identificador declarado e nome de arquivo de origem saem como ***
     return guarded_text(exc, source_paths, identifiers)

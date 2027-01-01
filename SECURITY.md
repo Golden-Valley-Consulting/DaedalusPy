@@ -6,8 +6,8 @@ Correções de segurança são feitas apenas na versão mais recente publicada n
 
 | Versão | Suporte |
 | ------ | ------- |
-| 2.1.x  | Sim     |
-| < 2.1  | Não     |
+| 2.3.x  | Sim     |
+| < 2.3  | Não     |
 
 ## Como reportar uma vulnerabilidade
 

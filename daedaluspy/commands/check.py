@@ -143,7 +143,7 @@ class CheckCommand(Command):
 def _import_errors(manifest: Manifest) -> List[ErrorInfo]:
     """
     Código que nem importa (``SyntaxError``, ``ImportError``) é falha de carga, não achado de
-    contrato: o check sai com 1 e aponta ``arquivo:linha`` (CHK-03). O achado DPY002/DPY006
+    contrato: o check sai com 1 e aponta ``arquivo:linha``. O achado DPY002/DPY006
     continua na tabela.
     """
     grouped: Dict[Tuple[str, str], List[str]] = {}

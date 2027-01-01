@@ -57,22 +57,19 @@ build: clean
 # Teste de integração completo
 integration-test:
 	@echo "Executando teste de integração completo..."
-	mkdir -p temp_integration_test
-	cd temp_integration_test && \
+	rm -rf temp_integration_test && mkdir temp_integration_test
+	trap 'cd "$(CURDIR)" && rm -rf temp_integration_test' EXIT; cd temp_integration_test && \
 		python -m daedaluspy.cli create-lib integration_lib && \
 		python -m daedaluspy.cli create-data TestEntity --tier raw --cloud azure && \
 		python -m daedaluspy.cli create-service TestService --type api && \
 		python -m daedaluspy.cli create-pipeline test TestEntity --tier raw --output . && \
-		echo "✓ Teste de integração passou!" || echo "✗ Teste de integração falhou!"
-	rm -rf temp_integration_test
+		python -m daedaluspy.cli check && cd ..
 
 # Demonstração de wheel
 demo-wheel:
 	@echo "Demonstrando funcionalidade de wheel..."
-	mkdir -p temp_wheel_demo
-	cd temp_wheel_demo && \
+	rm -rf temp_wheel_demo && mkdir temp_wheel_demo
+	trap 'cd "$(CURDIR)" && rm -rf temp_wheel_demo' EXIT; cd temp_wheel_demo && \
 		python -m daedaluspy.cli create-lib demo_wheel_lib && \
 		python -m daedaluspy.cli build-wheel demo_wheel_lib && \
-		python -m daedaluspy.cli install-library demo_wheel_lib --editable --test-import && \
-		echo "✓ Demonstração de wheel concluída!"
-	rm -rf temp_wheel_demo
+		python -m daedaluspy.cli install-library demo_wheel_lib --editable --test-import && cd ..

@@ -72,7 +72,7 @@ def test_ci_constraints_pin_exact_version_inside_dev_range(tool):
 def test_ci_lint_job_installs_with_constraints():
     workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
     lint = workflow.split("  lint:", 1)[1].split("\n  test:", 1)[0]
-    assert '-c constraints-lint.txt' in lint
+    assert "--require-hashes -r .github/requirements/ci.txt" in lint
     assert "python -m mypy daedaluspy" in lint
     assert "python -m ruff check ." in lint
 
@@ -85,3 +85,18 @@ def test_mypy_clean_on_pipeline_base():
         "--config-file", str(ROOT / "pyproject.toml"), "--no-incremental", "--follow-imports", "silent", str(target),
     ])
     assert status == 0, stdout + stderr
+
+
+def test_ci_lock_has_the_same_lint_versions():
+    lock = (ROOT / ".github" / "requirements" / "ci.txt").read_text(encoding="utf-8")
+    for tool, version in _constraints().items():
+        assert re.search(rf"^{tool}=={re.escape(version)} ", lock, re.MULTILINE), f"{tool}: rode scripts/lock_requirements.py"
+
+
+def test_workflows_install_only_what_is_locked_by_hash():
+    """O que o CI instala de fora vem de lista com hash; o próprio pacote entra com ``--no-deps``."""
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if re.search(r"\bpip install\b", line) and not line.strip().startswith("#"):
+                assert "--require-hashes" in line or "--no-deps -e ." in line, f"{path.name}: {line.strip()}"
+            assert not re.search(r"\bnpm (install|i)\b", line), f"{path.name}: use npm ci"

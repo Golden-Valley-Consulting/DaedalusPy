@@ -89,7 +89,7 @@ class PathCommand(Command):
         outputs: List[ResolvedOutput] = []
         file = arg(args, "file")
         if kind == "file" and entity.tier == "raw":
-            # no raw o nome é o de origem (pode ter dado pessoal, AUD-36): sai ***.<ext>; as saídas, do controle
+            # no raw o nome é o de origem (pode ter dado pessoal): sai ***.<ext>; as saídas, do controle
             path = shown_entity_path(entity, str(entity.path_by_file(file or SAMPLE_FILE)))
             if file:
                 outputs = self._outputs(args, info, when, file)

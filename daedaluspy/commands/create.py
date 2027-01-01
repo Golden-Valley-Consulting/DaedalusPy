@@ -26,7 +26,7 @@ def _relative(path: Path) -> str:
 
 
 def add_write_flags(parser: argparse.ArgumentParser, force_help: str = FORCE_HELP) -> None:
-    """``--dry-run`` e ``--force``: as duas flags de todo comando que grava arquivo (UX-20, UX-21)."""
+    """``--dry-run`` e ``--force``: as duas flags de todo comando que grava arquivo."""
     parser.add_argument("--dry-run", dest="dry_run", action="store_true", help=DRY_RUN_HELP)
     parser.add_argument("--force", action="store_true", help=force_help)
 

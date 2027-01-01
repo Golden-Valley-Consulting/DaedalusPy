@@ -642,7 +642,7 @@
     },
     "finding": {
       "type": "object",
-      "description": "Achado do check (CHK-09): code, severity, object, column, message, fix, file, line; depois lib, entity, pipeline e step.",
+      "description": "Achado do check: code, severity, object, column, message, fix, file, line; depois lib, entity, pipeline e step.",
       "required": [
         "code",
         "severity",

@@ -55,7 +55,7 @@ class DriverCheck(UserWarning):
 
 
 def spark_path(uri: str) -> str:
-    """O caminho para o ``spark.read`` com os caracteres de glob escapados (AUD-55)."""
+    """O caminho para o ``spark.read`` com os caracteres de glob escapados."""
     return _GLOB_CHARS.sub(r"\\\1", str(uri))
 
 
