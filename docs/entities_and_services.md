@@ -112,7 +112,9 @@ as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until
   `each_row=True` a regra recebe só as linhas novas, abertas. Sem isso ela recebe o alvo inteiro e roda duas vezes: com as linhas novas
   abertas e com todas mascaradas, para achar a mesma pessoa em duas linhas. A regra de formato (o CPF tem 11 dígitos) pede
   `each_row=True`: sem isso, ela acusa a linha já mascarada. A que procura repetido entre cargas pede a máscara `HMAC`: com `PARTIAL` ou
-  `REDACT`, pessoas diferentes podem ficar iguais, e sai só um aviso (o `rules.unique()` recusa). A que usa coluna pessoal de data ou número é recusada com
+  `REDACT`, pessoas diferentes podem ficar iguais, e sai só um aviso (o `rules.unique()` recusa).
+  Não misture formato e repetido no mesmo `@check`. A regra que exige que a pessoa já exista em outra linha também é recusada, porque o
+  valor aberto não é igual ao mascarado. A que usa coluna pessoal de data ou número é recusada com
   erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token.
   Ao ler um arquivo que já está no raw também: ali, só as `rules` da coluna conferem o valor aberto, por exemplo `rules.regex(...)`.
   O resultado sai em `daedaluspy test --select <lib>.raw.<Entidade>`; o `run` não para por ela.
