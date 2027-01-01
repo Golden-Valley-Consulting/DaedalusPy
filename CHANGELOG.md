@@ -66,6 +66,7 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - **`--exclude`** tira mesmo o pipeline. Se a entidade que ele grava continuava na seleção, `run`, `build` e `backfill` o executavam. O
   comando que o `backfill` sugere para reprocessar as datas que falharam também leva o `--exclude`.
 - **Lista e campo aninhado no Spark**: a coluna que a lib lê e entrega ao step do Spark continua lista ou estrutura. Antes, virava texto.
+  A coluna binária também chega como binária.
 - **Erro do Spark com valor do dado**: o Spark só faz a conta depois do step, e a mensagem do erro ia inteira para o `run_results.json` e para o
   controle. Agora sai só o tipo do erro, também no `run --until`.
 - **APPEND e MERGE** não mudam mais o que já estava gravado: inteiro grande, `Decimal`, texto de CSV e campo aninhado voltam iguais.
@@ -75,11 +76,13 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   esquerda, e a pessoa não era mais achada no pedido seguinte.
 - **APPEND e MERGE com coluna pessoal** de data ou número funcionam em clear e model. Antes, paravam no contrato.
   O `@check` que olha o alvo inteiro e usa uma coluna dessas pede `each_row=True`: nas linhas já gravadas só há o valor mascarado.
+- **`@check` e `unique` em coluna pessoal, no APPEND e no MERGE em arquivo**: a mesma pessoa em dois runs é reconhecida, também no Spark. Antes, a
+  linha nova chegava aberta ao lado da antiga mascarada, e o repetido era gravado sem aviso.
 - **Valor padrão de coluna** (`default`) entra no tipo do contrato, sem truncar.
 - **MERGE em banco que não diferencia maiúscula** (SQL Server, Synapse, Fabric e MySQL): `001A` não apaga mais `001a`. No MySQL, o MERGE inteiro
   fica numa transação só.
 - **Retenção com linha sem data de partição**, gravada por fora da lib: a linha é avisada, e a retenção não alcança mais o resto da tabela.
-  A busca de titular numa tabela assim sai como incompleta, nunca como "não encontrado".
+  A busca de titular numa tabela assim sai como incompleta, nunca como "não encontrado", e o `audit cloud` sai como "não verificado".
 - **`governance quality`**: uma entidade só com `freshness` medida não é mais aprovada.
 - **Política da empresa que não carrega** agora é erro no `check`. Antes, as regras dela ficavam de fora sem aviso.
   Uma `@policy` com o código de outra também é erro.

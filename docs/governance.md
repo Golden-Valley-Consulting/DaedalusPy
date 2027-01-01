@@ -227,7 +227,7 @@ daedaluspy audit lake --prefix clear/venda_cliente
 | `LAKE-11` | erro | Coluna marcada como mascarada, sem estatística para conferir |
 | `LAKE-12` | erro | CPF, e-mail ou telefone no nome de um arquivo fora do raw |
 | `LAKE-13` | erro | Saída arquivo a arquivo com nome fora do padrão |
-| `LAKE-14` | erro | Arquivo ou tabela que não dá para ler; a auditoria segue nos outros |
+| `LAKE-14` | erro | Arquivo ou tabela que não dá para ler, ou linha de tabela sem valor na coluna de partição; a auditoria segue nos outros |
 | `LAKE-15` | erro ou aviso | Parte do Spark que a lista `_partes.json` cita e não existe (erro), ou que sobrou fora dela (aviso) |
 
 - Sai com 3 quando há erro, e grava `.daedaluspy/audit_lake.json`.
