@@ -104,14 +104,15 @@ as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until
   Tipos: `str`, `int`, `float`, `bool`, `date`, `datetime`, `Decimal(precisao, escala)`.
 - `rules`: `not_null`, `unique`, `ge`, `le`, `between`, `accepted`, `regex`,
   `email`, `cpf` e `identifier` (documento de outro país). Cada regra aceita `severity="error"` ou `"warn"`.
-- `@check` em um método da entidade cria uma regra de tabela
+- `@check()` em um método da entidade cria uma regra de tabela
   (ex.: valor líquido não passa do bruto). O método recebe o DataFrame do Polars e devolve as linhas que falham:
   `return df.filter(pl.col("valor_liquido") > pl.col("valor_bruto"))`. Se a regra olha uma linha por vez, declare
   `@check(each_row=True)`: o Spark a confere em cada nó. Regra escrita em pandas pede `@check(engine="pandas")`.
   A regra roda antes da máscara. No `APPEND` e no `MERGE` em arquivo, as linhas que já estavam lá só têm o valor mascarado: com
   `each_row=True` a regra recebe só as linhas novas, abertas. Sem isso ela recebe o alvo inteiro e roda duas vezes: com as linhas novas
   abertas e com todas mascaradas, para achar a mesma pessoa em duas linhas. A que usa coluna pessoal de data ou número é recusada com
-  erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token.
+  erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token:
+  para conferir o valor aberto, ponha o `@check()` na entidade de origem.
 - `primary_key`, `version`, `domain`, `freshness` e `classification` completam o contrato.
 - Data em texto é lida como `AAAA-MM-DD` (com ou sem hora). Outro formato pede `date_format` na coluna, por exemplo
   `Column("nascimento", date, date_format="%d/%m/%Y")`; sem ele, a leitura para com erro e não adivinha.
