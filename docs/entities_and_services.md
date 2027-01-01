@@ -113,8 +113,8 @@ as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until
   abertas e com todas mascaradas, para achar a mesma pessoa em duas linhas. A regra de formato (o CPF tem 11 dígitos) pede
   `each_row=True`: sem isso, ela acusa a linha já mascarada. A que procura repetido entre cargas pede a máscara `HMAC`: com `PARTIAL` ou
   `REDACT`, pessoas diferentes podem ficar iguais, e sai só um aviso. A que usa coluna pessoal de data ou número é recusada com
-  erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token:
-  para conferir o valor aberto, ponha o `@check()` na entidade de origem.
+  erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token.
+  Ao ler um arquivo que já está no raw também: ali, só as `rules` da coluna conferem o valor aberto, por exemplo `rules.regex(...)`.
 - `primary_key`, `version`, `domain`, `freshness` e `classification` completam o contrato.
 - Data em texto é lida como `AAAA-MM-DD` (com ou sem hora). Outro formato pede `date_format` na coluna, por exemplo
   `Column("nascimento", date, date_format="%d/%m/%Y")`; sem ele, a leitura para com erro e não adivinha.
