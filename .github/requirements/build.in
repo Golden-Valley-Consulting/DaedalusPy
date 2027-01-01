@@ -1,0 +1,2 @@
+# O que monta o pacote ([build-system] do pyproject.toml). Sem isto na trava, o pip baixa a versão do dia, sem hash.
+setuptools>=84.1

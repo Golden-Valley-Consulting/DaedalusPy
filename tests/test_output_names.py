@@ -941,6 +941,58 @@ def test_crash_after_the_write_and_file_gone_leaves_one_output(lake, tmp_path, m
         with pytest.raises(KeyboardInterrupt):
             _notas(lake)().run(DIA)
     _raw_file(tmp_path, RECIBOS["a"]).unlink()
-    assert _notas(lake)().run(DIA).ok and _values(lake) == [1.0]
-    _one_changed_file(lake, 2.0)  # voltou: não está processado
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]  # a corrigida já está no controle
+    _one_changed_file(lake, 3.0)  # voltou, com outro conteúdo
+    assert _notas(lake, reprocess_changed_files=True)().run(DIA).ok and _values(lake) == [3.0]
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt(), ConnectionError("x")], ids=["queda", "rede"])
+@pytest.mark.parametrize("old_control", [False, True], ids=["controle de agora", "controle de antes"])
+def test_crash_after_the_old_output_is_gone_keeps_the_last_one(lake, tmp_path, monkeypatch, failure, old_control):
+    """Era: a saída antiga já tinha sido apagada, e o run seguinte apagava também a nova. O alvo ficava vazio, com exit 0."""
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    _one_changed_file(lake, 2.0)
+    real_record, real_ahead = FileLedger.record, EachFileRun._write_ahead
+
+    def crash(self, record, *args, **kwargs):
+        if record.status == "success":
+            raise failure
+        return real_record(self, record, *args, **kwargs)
+
+    def once(self, *args):
+        return None if len(args) == 8 else real_ahead(self, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FileLedger, "record", crash)
+        if old_control:
+            patch.setattr(EachFileRun, "_write_ahead", once)
+        with pytest.raises((KeyboardInterrupt, PipelineFailed)):
+            _notas(lake, reprocess_changed_files=True)().run(DIA)
+    assert _values(lake) == [2.0]
+    _raw_file(tmp_path, RECIBOS["a"]).unlink()
     assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]
+    [row] = _control(tmp_path)
+    assert row["status"] == "success" and row["output_path"].endswith("/" + _clear_names(tmp_path)[0])
+
+
+def test_retry_that_fails_after_a_crash_keeps_the_last_output(lake, tmp_path, monkeypatch, broken):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    _one_changed_file(lake, 2.0)
+    real_record = FileLedger.record
+
+    def crash(self, record, *args, **kwargs):
+        if record.status == "success":
+            raise KeyboardInterrupt
+        return real_record(self, record, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FileLedger, "record", crash)
+        with pytest.raises(KeyboardInterrupt):
+            _notas(lake, reprocess_changed_files=True)().run(DIA)
+    broken(True)
+    with pytest.raises(PipelineFailed):
+        _notas(lake)().run(DIA)
+    assert _values(lake) == [2.0]

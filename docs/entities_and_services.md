@@ -108,6 +108,9 @@ as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until
   (ex.: valor líquido não passa do bruto). O método recebe o DataFrame do Polars e devolve as linhas que falham:
   `return df.filter(pl.col("valor_liquido") > pl.col("valor_bruto"))`. Se a regra olha uma linha por vez, declare
   `@check(each_row=True)`: o Spark a confere em cada nó. Regra escrita em pandas pede `@check(engine="pandas")`.
+  A regra roda antes da máscara. No `APPEND` e no `MERGE` em arquivo, as linhas que já estavam lá só têm o valor mascarado: com
+  `each_row=True` a regra recebe só as linhas novas, abertas. Sem isso ela recebe o alvo inteiro, e a que usa coluna pessoal de data ou
+  número é recusada com erro.
 - `primary_key`, `version`, `domain`, `freshness` e `classification` completam o contrato.
 - Data em texto é lida como `AAAA-MM-DD` (com ou sem hora). Outro formato pede `date_format` na coluna, por exemplo
   `Column("nascimento", date, date_format="%d/%m/%Y")`; sem ele, a leitura para com erro e não adivinha.

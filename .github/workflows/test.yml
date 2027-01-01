@@ -27,7 +27,7 @@ jobs:
         # ruff e mypy nas versões exatas de constraints-lint.txt, travadas por hash no ci.txt (scripts/lock_requirements.py)
         run: |
           pip install --require-hashes -r .github/requirements/ci.txt
-          pip install --no-deps -e .
+          pip install --no-deps --no-build-isolation -e .
           python -m ruff --version
           python -m mypy --version
       - name: Ruff
@@ -64,7 +64,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install --require-hashes -r .github/requirements/ci.txt
-          pip install --no-deps -e .
+          pip install --no-deps --no-build-isolation -e .
 
       - name: Run pytest
         # inclui tests/test_docs.py, que executa o Quick start dos READMEs e o guia docs/getting_started.md.
@@ -101,7 +101,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install --require-hashes -r .github/requirements/ci-cloud.txt
-          pip install --no-deps -e .
+          pip install --no-deps --no-build-isolation -e .
           cp -r .github/azurite "$RUNNER_TEMP/azurite"
           npm ci --prefix "$RUNNER_TEMP/azurite"
           echo "AZURITE_BLOB_BIN=$RUNNER_TEMP/azurite/node_modules/.bin/azurite-blob" >> "$GITHUB_ENV"

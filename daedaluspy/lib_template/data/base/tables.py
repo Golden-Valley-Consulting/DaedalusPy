@@ -318,7 +318,7 @@ class TableHandler(FileExtensionHandler):
                 return []
             if t.partition is not None:
                 self._require_lib_columns(t, existing)
-            return self._parts(session, t, WRITTEN_AT in existing)
+            return self._known_parts(t, self._parts(session, t, WRITTEN_AT in existing))
 
     def columns(self, t: TableRef) -> Optional[Dict[str, str]]:
         """Coluna → tipo da tabela gravada, sem ler linha; ``None`` se ela não existe."""
@@ -406,11 +406,14 @@ class TableHandler(FileExtensionHandler):
     def _known_parts(t: TableRef, found: Sequence[TablePart]) -> List[TablePart]:
         """As partes que têm valor. Linha gravada por fora da lib, sem a coluna de partição, não é parte: tratá-la como uma seria mexer
         na tabela inteira."""
+        if t.partition is None:
+            return list(found)
         known = [part for part in found if part.value is not None]
         loose = sum(part.rows for part in found if part.value is None)
         if loose:
             warnings.warn(f"{t.name}: {plural(loose, 'linha')} sem valor em {t.partition}, gravada por fora da lib. A leitura por data, a "
-                          "retenção e o MERGE não chegam a ela: preencha a coluna ou apague a linha.", CatalogWarning, stacklevel=3)
+                          "retenção, a busca de titular e o MERGE não chegam a ela: preencha a coluna ou apague a linha.", LooseRowsWarning,
+                          stacklevel=3)
         return known
 
     # --- o que cada formato implementa -----------------------------------------------
@@ -475,13 +478,17 @@ class TableHandler(FileExtensionHandler):
             return [TablePart(None, len(frame), _moment(written))]
         return [
             TablePart(value, rows, _moment(written))
-            for value, rows, written in frame.group_by(t.partition).agg(pl.len(), pl.col(WRITTEN_AT).max()).drop_nulls(
-                t.partition).sort(t.partition).iter_rows()
+            for value, rows, written in frame.group_by(t.partition).agg(pl.len(), pl.col(WRITTEN_AT).max()).sort(
+                t.partition).iter_rows()
         ]
 
 
 class CatalogWarning(UserWarning):
     """O dado foi gravado, mas algo do catálogo da plataforma não pôde ser feito."""
+
+
+class LooseRowsWarning(CatalogWarning):
+    """A tabela tem linha sem valor na coluna de partição, aonde a lib não chega."""
 
 
 def publish_notes(handler: Any, t: TableRef) -> None:
@@ -694,8 +701,6 @@ class _SparkDelta:
 
         written = F.expr(f"unix_micros(max(`{WRITTEN_AT}`))" if stamped else "NULL")  # número: o fuso da sessão não muda
         frame = self._spark.read.format("delta").load(self._uri)
-        if column is not None:
-            frame = frame.where(f"`{column}` IS NOT NULL")
         found = frame.groupBy(*([column] if column else [])).agg(F.count(F.lit(1)), written).collect()
         moments = [None if row[-1] is None else _EPOCH + timedelta(microseconds=int(row[-1])) for row in found]
         parts = [TablePart(row[0] if column else None, int(row[-2]), at) for row, at in zip(found, moments, strict=True)]
@@ -993,7 +998,7 @@ class SQLHandler(TableHandler):
             return [TablePart(None, int(rows), _moment(moment))]
         column = table.c[t.partition]
         found = session.execute(sa.select(column, sa.func.count(), written).group_by(column).order_by(column))
-        return self._known_parts(t, [TablePart(value, int(rows), _moment(moment)) for value, rows, moment in found])
+        return [TablePart(value, int(rows), _moment(moment)) for value, rows, moment in found]
 
     def _insert(self, session: Any, table: Any, data: Any) -> None:
         import pyarrow as pa
