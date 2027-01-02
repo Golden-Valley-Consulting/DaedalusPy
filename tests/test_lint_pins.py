@@ -5,25 +5,17 @@ O extra ``dev`` fixa uma faixa fechada, o job ``lint`` do CI instala as versões
 de ``constraints-lint.txt`` (dentro da faixa) e o mypy fica limpo na base da lib.
 """
 import re
-import sys
+import tomllib
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - 3.10 não tem tomllib; o teste lê a faixa por regex
-    tomllib = None
-
 
 def _dev_extra():
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    if tomllib is not None:
-        return tomllib.loads(text)["project"]["optional-dependencies"]["dev"]
-    block = text.split("dev = [", 1)[1].split("]", 1)[0]
-    return re.findall(r'"([^"]+)"', block)
+    return tomllib.loads(text)["project"]["optional-dependencies"]["dev"]
 
 
 def _spec(name):

@@ -12,7 +12,7 @@ from daedaluspy.generators.render import read_stamp
 from daedaluspy.lib_template import TEMPLATE_VERSION
 from daedaluspy.project.discovery import find_libs, find_pipelines
 
-MIN_PYTHON = (3, 10)
+MIN_PYTHON = (3, 11)
 REQUIRED = ("polars", "pandas", "pyarrow")
 OPTIONAL = {
     "pyspark": "engine Spark",

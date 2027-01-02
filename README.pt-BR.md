@@ -63,7 +63,7 @@ pip install daedaluspy pytest      # o pytest roda o daedaluspy test --unit
 daedaluspy --version
 ```
 
-Python 3.10 ou superior. Este guia vale para a versão 2.4. Se o `daedaluspy --version` mostrar um número menor, rode
+Python 3.11 ou superior. Este guia vale para a versão 2.4. Se o `daedaluspy --version` mostrar um número menor, rode
 `pip install -U daedaluspy`.
 
 ## Início rápido

@@ -186,7 +186,7 @@ def test_setup_py_comes_from_string_template():
     compile(text, "setup.py", "exec")
     assert "description=\"Lib 'x' {y} $z\"" in text and 'f"{PACKAGE}.{name}"' in text
     assert text == render(SETUP_TEMPLATE, lib_name="corp", version="'0.1.0'", author="'DaedalusPy User'",
-                          email="'user@example.com'", description=repr("Lib 'x' {y} $z"), python_requires="3.10")
+                          email="'user@example.com'", description=repr("Lib 'x' {y} $z"), python_requires="3.11")
 
 
 def test_parse_date_and_load_project_live_in_common():

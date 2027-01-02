@@ -7,7 +7,7 @@ name = "daedaluspy"
 version = "2.4.0"
 description = "Generates corporate data libraries and modular pipelines, with contracts, governance and masked personal data"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 authors = [
     {name = "Golden Valley Consulting LTDA", email = "contato@goldenvalleyc.com"}
@@ -17,10 +17,11 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Code Generators",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
@@ -30,9 +31,7 @@ dependencies = [
     "polars>=1.30",  # Base da lib gerada (create-data calcula o caminho com ela; check e run importam a lib)
     "pandas>=1.5",  # Engine.PANDAS, Excel e as tabelas que o CLI mostra
     # Parquet da camada clear e model. Abaixo da 26.0.1, um arquivo malicioso pode executar código (GHSA-9v8h-qqgm-4m35).
-    # A correção não existe para o Python 3.10.
-    "pyarrow>=26.0.1; python_version >= '3.11'",
-    "pyarrow>=14.0.1; python_version < '3.11'",
+    "pyarrow>=26.0.1",
 ]
 
 [project.optional-dependencies]
@@ -66,8 +65,7 @@ cloud-tests = [
     "google-cloud-secret-manager>=2.18",
     "gcp-storage-emulator>=2024.8",
     "databricks-sdk>=0.30",
-    "snowflake-connector-python>=4.8.1,!=5.0.*,!=5.1.*; python_version >= '3.11'",
-    "snowflake-connector-python>=4.7.3; python_version < '3.11'",
+    "snowflake-connector-python>=4.8.1,!=5.0.*,!=5.1.*",
     "cryptography>=49",
     "pyspark>=3.5.8",
     # tests/test_table_formats.py; SQL Server e Postgres de verdade por DAEDALUS_TEST_MSSQL_URL e DAEDALUS_TEST_POSTGRES_URL
@@ -104,7 +102,7 @@ daedaluspy = ["**/*.tmpl", "**/*.json", "monitor_site/*"]
 
 [tool.ruff]
 line-length = 120
-target-version = "py310"
+target-version = "py311"
 extend-exclude = ["build", "dist"]
 
 [tool.ruff.lint]

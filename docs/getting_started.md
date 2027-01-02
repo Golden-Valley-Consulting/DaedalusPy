@@ -15,7 +15,7 @@ projeto/
 
 ## 1. Instale
 
-Crie uma pasta vazia e entre nela. Rode todos os comandos a partir dali, com Python 3.10 ou superior,
+Crie uma pasta vazia e entre nela. Rode todos os comandos a partir dali, com Python 3.11 ou superior,
 num ambiente virtual:
 
 ```console
