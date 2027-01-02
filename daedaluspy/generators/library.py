@@ -71,7 +71,7 @@ class LibraryGenerator:
         files["requirements.txt"] = render("lib/requirements.txt.tmpl", **values)
         files[".gitignore"] = render("lib/gitignore.tmpl", **values)
         files["setup.py"] = render_setup_py(
-            self.name, description=f"Biblioteca de dados {self.name}", python_requires="3.10"
+            self.name, description=f"Biblioteca de dados {self.name}", python_requires="3.11"
         )
         files["MANIFEST.in"] = MANIFEST_TEMPLATE
         return {self.lib_dir / relative: content for relative, content in files.items()}

@@ -403,8 +403,8 @@ GENERATED_TESTS=(corp_data/tests "$PIPELINE/tests" "$MODEL_PIPELINE/tests")
 caso 0 "CRT-06 testes gerados passam no pytest sem editar" -- "$PYTHON" -m pytest -q -p no:cacheprovider "${GENERATED_TESTS[@]}"
 verifica "CRT-07 código gerado não importa daedaluspy" -- \
     bash -c '! grep -rnE "^\s*(import daedaluspy|from daedaluspy)" "$0" --include=*.py' "$PROJECT"
-verifica "SEC-08 lib gerada e daedaluspy instalado pedem Python >= 3.10" -- bash -c \
-    'grep -qF "python_requires=\">=3.10\"" "$0/setup.py" && test "$("$1" -c "import importlib.metadata as m; print(m.metadata(\"daedaluspy\")[\"Requires-Python\"])")" = ">=3.10"' \
+verifica "SEC-08 lib gerada e daedaluspy instalado pedem Python >= 3.11" -- bash -c \
+    'grep -qF "python_requires=\">=3.11\"" "$0/setup.py" && test "$("$1" -c "import importlib.metadata as m; print(m.metadata(\"daedaluspy\")[\"Requires-Python\"])")" = ">=3.11"' \
     "$LIB" "$PYTHON"
 
 # =========================================================================================

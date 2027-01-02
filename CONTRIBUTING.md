@@ -20,7 +20,7 @@ pre-commit install
 make ci   # antes de cada push: ruff, mypy, testes em paralelo e scripts/e2e.sh, o que o CI exige
 ```
 
-Python 3.10 ou superior, em Linux, macOS ou Windows. No Windows, rode o `make ci` no Git Bash
+Python 3.11 ou superior, em Linux, macOS ou Windows. No Windows, rode o `make ci` no Git Bash
 ou no WSL. Use `pathlib.Path` e `sys.executable` no código e nos testes, nunca um caminho fixo da sua
 máquina.
 

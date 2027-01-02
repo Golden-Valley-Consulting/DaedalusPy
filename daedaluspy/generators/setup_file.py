@@ -25,7 +25,7 @@ def render_setup_py(
     author: str = "DaedalusPy User",
     email: str = "user@example.com",
     description: str = "A data engineering library",
-    python_requires: str = "3.10",
+    python_requires: str = "3.11",
 ) -> str:
     validate_identifier(lib_name, "Nome da biblioteca")
     return render(  # versão, autor, e-mail e descrição entram como literal Python (repr)

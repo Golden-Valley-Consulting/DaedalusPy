@@ -17,7 +17,7 @@ LINT = ["-c", "constraints-lint.txt"]
 LOCKS = {
     "release.txt": ["--python-version", "3.13", f"{FOLDER}/release.in"],
     "security.txt": ["--python-version", "3.13", f"{FOLDER}/security.in"],
-    "ci.txt": ["--python-version", "3.10", "pyproject.toml", "--extra", "dev", *LINT],
+    "ci.txt": ["--python-version", "3.11", "pyproject.toml", "--extra", "dev", *LINT],
     # o job de integração e o pip-audit rodam só no 3.13
     "ci-cloud.txt": ["--python-version", "3.13", "pyproject.toml", "--extra", "dev", "--extra", "cloud-tests", *LINT],
 }

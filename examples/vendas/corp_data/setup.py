@@ -41,7 +41,7 @@ setup(
         for name in find_packages(where=".", exclude=("build*", "dist*", "tests*", "*.egg-info"))
     ],
     cmdclass={"build_py": _BuildPy},
-    python_requires=">=3.10",
+    python_requires=">=3.11",
     install_requires=_requirements(),
     classifiers=[
         "Programming Language :: Python :: 3",

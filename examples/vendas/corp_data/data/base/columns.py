@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/columns.py v2.3.0 sha256:c734c780f4e81b93
+# daedaluspy-template: data/base/columns.py v2.3.0 sha256:5e7b13a7d3dceb2a
 """Contrato da entidade: tipos e regras das colunas, validação, conversão e dados de exemplo."""
 from __future__ import annotations
 
@@ -8,14 +8,10 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal as _PyDecimal
 from decimal import InvalidOperation
 from functools import wraps
+from re import _parser as _sre_parse  # type: ignore[attr-defined]
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import polars as pl
-
-try:  # Python 3.11+
-    from re import _parser as _sre_parse  # type: ignore[attr-defined]
-except ImportError:  # pragma: no cover - Python 3.10
-    import sre_parse as _sre_parse  # type: ignore[no-redef]
 
 from ...governance.masks import (
     EMAIL_PATTERN,
