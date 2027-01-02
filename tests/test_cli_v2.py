@@ -174,7 +174,7 @@ class TestCreateData:
 
         result = subprocess.run(
             [ruff, "check", "--isolated", "--line-length", "120", "--select", "E,F,W,I,B",
-             "--target-version", "py310", "shop/data/raw", "shop/data/clear", "shop/tests", "jobs"],
+             "--target-version", "py311", "shop/data/raw", "shop/data/clear", "shop/tests", "jobs"],
             cwd=shop, capture_output=True, text=True,
         )
         assert result.returncode == 0, result.stdout
