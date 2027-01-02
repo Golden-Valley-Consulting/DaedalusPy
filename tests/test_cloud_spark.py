@@ -301,6 +301,20 @@ def test_spark_missing_source_is_source_not_found(lib, lake):
         flow.set_date_reference("2026-12-17").collect()
 
 
+def test_nested_column_reaches_the_step_as_it_is(lib):
+    """Era: a lista e a estrutura que a lib lê entravam no Spark como texto, sem aviso."""
+    import polars as pl
+    from vendas_venda_cliente_clear.base import SparkEngine
+
+    moment = datetime(2026, 12, 18, 23, 30)
+    given = pl.DataFrame({
+        "lista": [[1, 2], None], "horas": [[moment], []], "binario": [b"\xff\x01", None],
+        "campos": [{"uf": "SP", "quando": moment, "itens": [{"n": 1}]}, {"uf": None, "quando": None, "itens": []}],
+    })
+    engine = SparkEngine(lib.spark)
+    assert engine.to_polars(engine.from_polars(given)).equals(given)
+
+
 def test_spark_without_mask_key_fails_closed(lib, lake):
     from corp_data.governance.masks import MaskKeyMissing
     from vendas_venda_cliente_clear.base import Source, SparkEngine

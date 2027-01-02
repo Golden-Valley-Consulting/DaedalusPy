@@ -218,7 +218,7 @@ class TestRunBuildBackfill:
         assert data["result"]["not_run_dates"] == [] and data["result"]["retry_dates"] == ["2026-12-17"]
         error = next(e for e in data["errors"] if e["code"] == "BACKFILL_FAILED")
         assert error["not_done"] == ("1 de 2 data(s) rodaram e gravaram. "
-                                     "Nas que falharam, o pipeline que falhou não gravou nada.")
+                                     "Nas que falharam, o detalhe de cada pipeline diz o que foi gravado.")
 
     def test_backfill_dry_run_and_reversed_range(self, shop_model, cli_runner, tmp_path):
         _seed_lake(shop_model)
@@ -521,3 +521,18 @@ def test_docs_serve_ctrl_c_exits_130_without_traceback(shop_model, cli_runner, m
     assert "docs serve interrompido (Ctrl-C)" in result["stderr"] and "Traceback" not in result["stderr"]
     envelope = _json(cli_runner(["docs", "serve", "--port", "0", "--json"]))
     assert envelope["exit_code"] == 130 and [e["code"] for e in envelope["errors"]] == ["INTERRUPTED"]
+
+
+def test_exclude_also_removes_the_pipeline_of_the_excluded_entity(shop_model):
+    """A entidade que ficava na seleção trazia de volta o pipeline excluído, e o run o executava."""
+    from daedaluspy._validation import DaedalusError
+    from daedaluspy.commands.run import ordered_pipelines
+
+    project = Project.load(shop_model)
+    both = ordered_pipelines(project, ["Vendas+"], None)[0]
+    assert len(both) == 2
+    for excluded in (["loja_receita_model"], ["Receita"]):
+        assert ordered_pipelines(project, ["Vendas+"], excluded)[0] == ["loja_vendas_clear"]
+    with pytest.raises(DaedalusError) as empty:
+        ordered_pipelines(project, ["Receita"], ["loja_receita_model"])
+    assert empty.value.exit_code == 2

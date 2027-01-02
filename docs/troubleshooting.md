@@ -49,6 +49,9 @@ daedaluspy run vendas_venda_cliente_clear --date 2026-12-18 --until CalculaValor
 Quando o step lê a `raw`, um serviço ou arquivo a arquivo, o texto da exceção pode ter um valor do dado.
 Por isso o erro mostra só o tipo e a linha do `steps.py`. **Rode com `--verbose` para ver o texto no terminal.**
 
+O log dos nós do Spark não passa pela lib, e a tarefa que falha escreve nele o valor que não converteu. Restrinja quem lê o log do
+cluster que trata dado pessoal.
+
 | Aparece | Causa comum | O que fazer |
 | --- | --- | --- |
 | `ColumnNotFoundError`, ou `KeyError` no pandas | Nome de coluna errado, ou coluna que ainda não existe nesse step | A mensagem lista as colunas que existem. Use `Entidade.Columns.<NOME>` no lugar do texto |

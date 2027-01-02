@@ -13,6 +13,7 @@ from datetime import date
 from decimal import Decimal
 
 import polars as pl
+import pytest
 
 from tests.frame_helpers import dump, put
 from tests.lib_fixtures import MASK
@@ -395,3 +396,84 @@ def test_spark_type_error_says_count_and_found_type_never_the_value(lib, lake, t
     message = str(caught.value)
     assert message.startswith("NotaFiscalCsv.valor: 1 de 3 linhas não converte para float (tipo encontrado: string;")
     assert "o valor não é mostrado" in message and "Ficticia" not in message
+
+
+@pytest.mark.parametrize("each_file", [False, True])
+def test_spark_lazy_error_never_shows_the_value(lib, lake, tmp_path, capsys, each_file):  # noqa: F811
+    """O Spark só faz a conta depois do execute() do step: o erro dela também sai sem o valor do dado."""
+    from pyspark.sql import functions as F  # noqa: N812
+
+    from daedaluspy.lib_template.data.base import DataLayerOptions, HandlerFactory, LocalContainer, SaveByDate
+    from daedaluspy.pipeline_template.base import FlowBuilder, PipelineFailed, ProcessStep, Source, Target
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    class Nota(NotaFiscalCsv):
+        """Nota em Parquet."""
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.file_handler = HandlerFactory.get_file_handler("parquet")
+
+    class NotaClear(Nota):
+        """Nota no clear."""
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.data_layer, self.path_prefix, self.filename = DataLayerOptions.CLEAR, "fiscal/nota_clear", "nota_clear"
+            self.save_by = self.save_by if each_file else SaveByDate(date_reference)
+
+    class Converte(ProcessStep):
+        """Converte a chave para número."""
+
+        def __init__(self, notas):
+            super().__init__(reads=[notas])
+            self.notas = notas
+
+        def execute(self, data):
+            return data.read(self.notas).where(F.expr("cast(chave as int) > 0"))
+
+    class Calcula(Converte):
+        """A conta está numa coluna que a contagem de linhas não pede: só a amostra a faz."""
+
+        def execute(self, data):
+            return data.read(self.notas).withColumn("valor", F.col("chave").cast("double"))
+
+    client = LocalContainer(tmp_path / "erro", "datalake")
+    Nota(DAY).write_data_by_file(pl.DataFrame({"chave": [_PERSON, "1"], "valor": [1.5, 2.0]}), "n1.parquet", client, MASK)
+    lib.spark.conf.set("spark.sql.ansi.enabled", "true")
+    try:
+        source = Source.each_file(Nota, client=client) if each_file else Source(Nota, client=client)
+        config = _config("fiscal_nota_spark_clear", "spark", lib.spark, source, Target(NotaClear, client=client))
+        with pytest.raises(PipelineFailed) as failed:
+            options = {"stop_on_file_error": False, "reprocess_changed_files": True} if each_file else {}
+            FlowBuilder(config, steps=[Converte(config.notas)], run_results_dir=tmp_path / "rr", **options).run(date(2026, 12, 18))
+        flow = FlowBuilder(config, steps=[Calcula(config.notas)], **options)
+        shown = _until_everywhere(flow, "Calcula")
+        shown += "".join(capsys.readouterr())
+    finally:
+        lib.spark.conf.unset("spark.sql.ansi.enabled")
+    saved = (tmp_path / "rr" / "run_results.json").read_text(encoding="utf-8")
+    assert "NumberFormatException" in saved and "Ficticia" not in saved + str(failed.value)
+    assert shown.count("amostra não calculada: NumberFormatException") == 4 and "Ficticia" not in shown
+
+
+def _until_everywhere(flow, step):
+    """A amostra pelos três caminhos: a linha de comando do flow, o ``daedaluspy run --until`` (base de hoje e de antes) e a API."""
+    from types import SimpleNamespace
+
+    from daedaluspy.commands.run import RunCommand
+    from daedaluspy.pipeline_template.base import PipelineError
+
+    assert flow.cli(["--date", "2026-12-18", "--until", step]) == 1
+    with pytest.raises(PipelineError) as failed:
+        flow.preview()
+    shown = str(failed.value)
+    old = SimpleNamespace(steps=flow.steps, results=[], run_until=flow.run_until, _engine=flow._engine)
+    for used in (flow, old):
+        project = SimpleNamespace(pipeline=lambda _n: SimpleNamespace(flow=flow, config=flow.config, error=None),
+                                  connected_flow=lambda _n, used=used: used, graph=None)
+        session = SimpleNamespace(results=[], add=lambda r: None, interrupted=False)
+        result = RunCommand._until(project, session, "nota", step, date(2026, 12, 18), 10, [])
+        assert result.exit_code == 1
+        shown += str(result.message)
+    return shown

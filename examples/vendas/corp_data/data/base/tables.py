@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/tables.py v2.3.0 sha256:c40242cf685d873b
+# daedaluspy-template: data/base/tables.py v2.3.0 sha256:7405dc8852cae5bc
 """
 Tabelas: Delta, Iceberg e bancos SQL (PostgreSQL e outros, SQL Server), com o handler e o provedor de cada
 uma.
@@ -34,6 +34,7 @@ import polars as pl
 
 from ...tools.frames import is_null, rows_frame
 from ...tools.logger.redact import verbose_log, verbose_text
+from ...tools.text import plural
 from .columns import (
     EntityDeclarationError,
 )
@@ -318,7 +319,7 @@ class TableHandler(FileExtensionHandler):
                 return []
             if t.partition is not None:
                 self._require_lib_columns(t, existing)
-            return self._parts(session, t, WRITTEN_AT in existing)
+            return self._known_parts(t, self._parts(session, t, WRITTEN_AT in existing))
 
     def columns(self, t: TableRef) -> Optional[Dict[str, str]]:
         """Coluna → tipo da tabela gravada, sem ler linha; ``None`` se ela não existe."""
@@ -386,7 +387,7 @@ class TableHandler(FileExtensionHandler):
             )
         changed = [
             f"{f.name} ({existing[f.name]} na tabela, {_type_kind(f.type)} no contrato)"
-            for f in t.schema if existing.get(f.name) and existing[f.name] != _type_kind(f.type)
+            for f in t.schema if existing.get(f.name) and not self._same_kind(existing[f.name], _type_kind(f.type))
         ]
         if changed:
             raise TableSchemaError(
@@ -396,6 +397,25 @@ class TableHandler(FileExtensionHandler):
         new = [f for f in t.schema if f.name not in existing]
         if new:
             self._add_columns(session, t, new)
+
+    @staticmethod
+    def _same_kind(existing: str, declared: str) -> bool:
+        """O tipo da tabela é o do contrato?"""
+        return existing == declared
+
+    @staticmethod
+    def _known_parts(t: TableRef, found: Sequence[TablePart]) -> List[TablePart]:
+        """As partes que têm valor. Linha gravada por fora da lib, sem a coluna de partição, não é parte: tratá-la como uma seria mexer
+        na tabela inteira."""
+        if t.partition is None:
+            return list(found)
+        known = [part for part in found if part.value is not None]
+        loose = sum(part.rows for part in found if part.value is None)
+        if loose:
+            warnings.warn(f"{t.name}: {plural(loose, 'linha')} sem valor em {t.partition}, gravada por fora da lib. A leitura por data, a "
+                          "retenção, a busca de titular, a auditoria e o MERGE não chegam a ela: preencha a coluna ou apague a linha.", LooseRowsWarning,
+                          stacklevel=3)
+        return known
 
     # --- o que cada formato implementa -----------------------------------------------
     @contextmanager
@@ -459,13 +479,17 @@ class TableHandler(FileExtensionHandler):
             return [TablePart(None, len(frame), _moment(written))]
         return [
             TablePart(value, rows, _moment(written))
-            for value, rows, written in frame.group_by(t.partition).agg(pl.len(), pl.col(WRITTEN_AT).max()).drop_nulls(
-                t.partition).sort(t.partition).iter_rows()
+            for value, rows, written in frame.group_by(t.partition).agg(pl.len(), pl.col(WRITTEN_AT).max()).sort(
+                t.partition).iter_rows()
         ]
 
 
 class CatalogWarning(UserWarning):
     """O dado foi gravado, mas algo do catálogo da plataforma não pôde ser feito."""
+
+
+class LooseRowsWarning(CatalogWarning):
+    """A tabela tem linha sem valor na coluna de partição, aonde a lib não chega."""
 
 
 def publish_notes(handler: Any, t: TableRef) -> None:
@@ -678,8 +702,6 @@ class _SparkDelta:
 
         written = F.expr(f"unix_micros(max(`{WRITTEN_AT}`))" if stamped else "NULL")  # número: o fuso da sessão não muda
         frame = self._spark.read.format("delta").load(self._uri)
-        if column is not None:
-            frame = frame.where(f"`{column}` IS NOT NULL")
         found = frame.groupBy(*([column] if column else [])).agg(F.count(F.lit(1)), written).collect()
         moments = [None if row[-1] is None else _EPOCH + timedelta(microseconds=int(row[-1])) for row in found]
         parts = [TablePart(row[0] if column else None, int(row[-2]), at) for row, at in zip(found, moments, strict=True)]
@@ -870,7 +892,7 @@ class SQLHandler(TableHandler):
         t.provider.validate_client(t.client)
         _table_package("sqlalchemy", "sql", "sqlalchemy")
         with t.client.connect() as connection:
-            if t.client.dialect.name in ("postgresql", "mssql", "mysql"):  # dois runs na mesma parte não se misturam
+            if t.client.dialect.name in ("postgresql", "mssql", "mysql", "mariadb"):  # dois runs na mesma parte não se misturam
                 connection = connection.execution_options(isolation_level="SERIALIZABLE")
             with connection.begin():
                 yield connection
@@ -998,10 +1020,38 @@ class SQLHandler(TableHandler):
             session.execute(table.delete().where(self._where(t, table, part)))
         elif mode == "merge":
             incoming = self._staging(session, t, data.select(list(keys)))
-            same = sa.and_(*[table.c[k] == incoming.c[k] for k in keys])
+            same = sa.and_(*[condition for k in keys for condition in self._same_value(session, table.c[k], incoming.c[k])])
             session.execute(table.delete().where(self._where(t, table, part), sa.exists().where(same)))
-            incoming.drop(session)
+            if session.dialect.name in ("mysql", "mariadb"):  # sem o TEMPORARY, o DROP do MySQL confirma o DELETE antes do INSERT
+                session.execute(sa.DDL(f"DROP TEMPORARY TABLE {session.dialect.identifier_preparer.format_table(incoming)}"))
+            else:
+                incoming.drop(session)
         self._insert(session, table, data)
+
+    @staticmethod
+    def _same_value(session: Any, saved: Any, arrived: Any) -> List[Any]:
+        """
+        A chave é a mesma? No SQL Server e no MySQL, ``=`` não vê a maiúscula nem o acento. A coluna que já existia pode ser
+        ``VARCHAR`` ou ``CHAR``, e a que chegou é Unicode: os dois lados vão para Unicode antes de comparar.
+        """
+        import sqlalchemy as sa
+
+        found, kind = [saved == arrived], session.dialect.name
+        one: Any
+        other: Any
+        if not isinstance(arrived.type, sa.String):
+            return found
+        if kind == "mssql":
+            found = [saved == sa.collate(arrived, "DATABASE_DEFAULT")]  # a tabela temporária nasce com o collation do tempdb
+            one, other = (sa.collate(sa.cast(side, sa.Unicode()), "Latin1_General_100_BIN2") for side in (saved, arrived))
+        elif kind in ("mysql", "mariadb"):
+            unicode_text = sa.text("utf8mb4")
+            one, other = (sa.cast(sa.func.convert(side.op("USING")(unicode_text)), sa.LargeBinary) for side in (saved, arrived))
+        elif kind == "sqlite":
+            one, other = (sa.cast(side, sa.LargeBinary) for side in (saved, arrived))
+        else:
+            return found
+        return [*found, one == other]
 
     def _staging(self, session: Any, t: TableRef, keys: Any) -> Any:
         """As chaves que chegaram, numa tabela temporária da transação: o MERGE apaga por elas e insere o novo."""

@@ -1,4 +1,4 @@
-# daedaluspy-template: config/config.py v2.3.0 sha256:784a060b90e5524f
+# daedaluspy-template: config/config.py v2.3.0 sha256:7fce5eaf7b301904
 """
 Conexões da biblioteca com os sistemas.
 
@@ -719,7 +719,8 @@ class TSQLConfig(BaseConfig, CloudConfig):
         password = _vault(secrets, f"{prefix}_PASSWORD").get_secret(f"{prefix}_PASSWORD") if user and not managed else None
         query = {"driver": _get(environ, f"{prefix}_DRIVER") or "ODBC Driver 18 for SQL Server"}
         if authentication or not user:
-            query["Authentication"] = authentication or "ActiveDirectoryMsi"
+            # em minúsculas: sem usuário, é só assim que o SQLAlchemy não acrescenta Trusted_Connection, que o driver recusa junto
+            query["authentication"] = authentication or "ActiveDirectoryMsi"
         trust = _get(environ, f"{prefix}_TRUST_SERVER_CERTIFICATE")
         if trust:
             query["TrustServerCertificate"] = trust

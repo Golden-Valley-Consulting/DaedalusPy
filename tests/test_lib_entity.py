@@ -437,3 +437,53 @@ def test_save_by_file_rejects_path_in_name():
 
 def test_datetime_layout_label():
     assert SaveByDatetime(date(2026, 1, 2)).folder() == "2026/01/2026.01.02"
+
+
+@pytest.mark.parametrize("values, expected", [
+    (["123456789012345678", ""], [123456789012345678, None]),
+    (["123456789012345678.0", " 7 ", "-3.00", "1e3"], [123456789012345678, 7, -3, 1000]),
+    (pl.Series([123456789012345678, "5", None], dtype=pl.Object), [123456789012345678, 5, None]),
+])
+def test_big_whole_number_is_never_rounded(values, expected):
+    from daedaluspy.lib_template.data.base.columns import _convert_series
+
+    assert _convert_series(pl.Series("id", values), Column("id", int)).to_list() == expected
+
+
+@pytest.mark.parametrize("wrong", ["1.5", "abc", "1e400", "1_000", "99999999999999999999", "inf"])
+def test_text_that_is_not_a_whole_number(wrong):
+    from daedaluspy.lib_template.data.base.columns import _convert_series
+
+    with pytest.raises((ValueError, OverflowError)):
+        _convert_series(pl.Series("id", [wrong, ""]), Column("id", int))
+
+
+@pytest.mark.parametrize("dtype, default, came, expected", [
+    (float, 0.5, pl.Series("x", [1, None]), [1.0, 0.5]),
+    (Decimal(18, 2), PyDecimal("0.55"), pl.Series("x", [1, None]), [PyDecimal("1.00"), PyDecimal("0.55")]),
+    (Decimal(18, 2), PyDecimal("0.55"), pl.Series("x", ["1.0", None]).cast(pl.Decimal(9, 1)), [PyDecimal("1.00"), PyDecimal("0.55")]),
+    (datetime, datetime(2026, 1, 2, 3, 4), pl.Series("x", [date(2026, 1, 1), None]), [datetime(2026, 1, 1), datetime(2026, 1, 2, 3, 4)]),
+    (int, 300, pl.Series("x", [1, None], dtype=pl.Int8), [1, 300]),
+    (str, "sem", pl.Series("x", ["a", None]), ["a", "sem"]),
+    (float, 0.5, pl.Series("x", [float("nan"), 2.0]), [0.5, 2.0]),
+    (int, 7, pl.Series("x", ["5", None]), [5, 7]),
+    (float, 0.5, pl.Series("x", [None, None]), [0.5, 0.5]),
+    (None, 0.5, pl.Series("x", [1, None]), [1.0, 0.5]),
+])
+@pytest.mark.parametrize("pandas", [False, True])
+def test_default_keeps_its_value(dtype, default, came, expected, pandas):
+    """O padrão entra no tipo do contrato, e não no tipo que chegou."""
+    class Um(BaseEntity):
+        """Uma coluna com padrão."""
+
+        class Columns:
+            X = Column("x", dtype, default=default)
+
+        def __init__(self, date_reference=None):
+            self.data_layer, self.path_prefix, self.filename = DataLayerOptions.RAW, "v", "um"
+            self.file_handler = HandlerFactory.get_file_handler("parquet")
+            self.storage_provider = LocalStorageProvider("lake", "c")
+            self.save_by = SaveByDate(date_reference)
+
+    frame = pl.DataFrame({"x": came})
+    assert Um(date(2026, 1, 1)).conform(frame.to_pandas() if pandas else frame)["x"].to_list() == expected

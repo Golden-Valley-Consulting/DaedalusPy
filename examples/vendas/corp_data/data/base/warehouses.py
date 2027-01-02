@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/warehouses.py v2.3.0 sha256:af2d083cc4aa72ff
+# daedaluspy-template: data/base/warehouses.py v2.3.0 sha256:569164a8cf7213cc
 """
 Tabelas registradas no catálogo de cada plataforma: Databricks (Unity Catalog), Snowflake, BigQuery, Redshift,
 Glue (Iceberg), Synapse e Fabric. O dev declara o provedor na entidade; o resto é igual às outras tabelas.
@@ -248,11 +248,15 @@ class WarehouseHandler(TableHandler):
             if mode == "overwrite":
                 self._run(session, f"DELETE FROM {target} WHERE {where}")  # noqa: S608
             elif mode == "merge":
-                same = " AND ".join(f"s.{self._quote(k)} = {target}.{self._quote(k)}" for k in keys)
+                same = " AND ".join(self._same_key(t, f"s.{self._quote(k)}", f"{target}.{self._quote(k)}", k) for k in keys)
                 self._run(session, f"DELETE FROM {target} WHERE {where} "  # noqa: S608
                                    f"AND EXISTS (SELECT 1 FROM {source} s WHERE {same})")
             self._run(session, f"INSERT INTO {target} ({self._list(names)}) "  # noqa: S608
                                f"SELECT {self._list(names)} FROM {source}")
+
+    def _same_key(self, t: TableRef, arrived: str, saved: str, key: str) -> str:
+        """A condição de que a chave é a mesma."""
+        return f"{arrived} = {saved}"
 
     def _lock(self, session: Any, t: TableRef) -> None:
         """Faz esperar outra gravação na mesma tabela, onde a plataforma tem como."""
@@ -450,6 +454,11 @@ class SnowflakeHandler(WarehouseHandler):
     TYPES = {"inteiro": "NUMBER(38,0)", "real": "FLOAT", "booleano": "BOOLEAN", "data": "DATE", "data e hora": "TIMESTAMP_NTZ",
              "utc": "TIMESTAMP_TZ", "texto": "VARCHAR"}
 
+    @staticmethod
+    def _same_kind(existing: str, declared: str) -> bool:
+        """BIGINT e DECIMAL(38,0) são o mesmo NUMBER(38,0) no Snowflake."""
+        return existing == declared or (existing == "inteiro" and declared == "decimal(38,0)")
+
     def _fold(self, name: str) -> str:
         return name.upper()  # como o Snowflake guarda nome sem aspas: VENDAS.VENDA e vendas.venda são a mesma tabela
 
@@ -591,6 +600,19 @@ class SynapseHandler(WarehouseHandler):
     TEXT_LIMIT: ClassVar[Tuple[int, str]] = (4000, "utf-16-le")  # caracteres de 2 bytes
     PARAMETERS: ClassVar[int] = 2000  # o servidor aceita 2.100 por comando
 
+    def _same_key(self, t: TableRef, arrived: str, saved: str, key: str) -> str:
+        """
+        No T-SQL, ``=`` não vê a maiúscula: ``001A`` e ``001a`` seriam a mesma chave. A coluna que já existia pode ser
+        ``VARCHAR`` ou ``CHAR``, e a que chegou é ``NVARCHAR``: comparar os bytes nunca acharia a linha.
+        """
+        same = f"{arrived} = {saved}"
+        if _type_kind(t.schema.field(key).type) != "texto":
+            return same
+        return f"{same} AND {self._exact(arrived)} = {self._exact(saved)}"
+
+    def _exact(self, text: str) -> str:
+        return f"CAST({text} AS NVARCHAR(4000)) COLLATE Latin1_General_100_BIN2"
+
     def _text(self, value: str) -> str:
         return "N" + super()._text(value)
 
@@ -703,6 +725,9 @@ class FabricWarehouseHandler(SynapseHandler):
     TEXT_LIMIT = (8000, "utf-8")
     keeps_history = ("o Warehouse do Fabric guarda as versões antigas (time travel) pelo prazo de retenção do item, e a lib não "
                      "consegue apagá-las antes.")
+
+    def _exact(self, text: str) -> str:
+        return f"{text} COLLATE Latin1_General_100_BIN2_UTF8"  # o Fabric só tem VARCHAR, em UTF-8
 
     def _value(self, value: Any) -> Any:
         if isinstance(value, datetime) and value.tzinfo is not None:

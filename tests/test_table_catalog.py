@@ -113,7 +113,8 @@ def test_catalog_failure_never_loses_the_data(backend, tmp_path, request, monkey
     monkeypatch.setattr(type(venda._table(store.client)[0]), "_publish_notes", denied)
     with pytest.warns(CatalogWarning, match="o dado foi gravado") as caught:
         venda.write_data_by_date(frame(), store.client, MASK)
-    assert "529" not in str(caught[0].message)
+    shown = str(caught[0].message)
+    assert "529.982" not in shown and "247-25" not in shown and "negado" not in shown  # só "529" pode sair no nome sorteado do esquema
     assert len(venda.read_data_by_date(store.client, MASK)) == 2
 
 
@@ -473,7 +474,8 @@ class TestConfig:
     def test_managed_identity_is_the_default(self, config, prefix):
         pytest.importorskip("pyodbc")
         engine = config.from_env({f"{prefix}_HOST": "h"}, "dw")
-        assert engine.url.query["Authentication"] == "ActiveDirectoryMsi" and engine.url.username is None
+        sent = engine.dialect.create_connect_args(engine.url)[0][0]  # o que vai mesmo para o driver
+        assert "Authentication=ActiveDirectoryMsi" in sent and "Trusted_Connection" not in sent and engine.url.username is None
         engine = config.from_env({f"{prefix}_HOST": "h", f"{prefix}_USER": "app",
                                   f"{prefix}_AUTHENTICATION": "ActiveDirectoryServicePrincipal"}, "dw",
                                  DictProvider({f"{prefix}_PASSWORD": "segredo-sp"}))

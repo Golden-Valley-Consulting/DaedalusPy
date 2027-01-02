@@ -104,10 +104,26 @@ as linhas, nunca o valor. Para ver o dado, use `daedaluspy show` ou `run --until
   Tipos: `str`, `int`, `float`, `bool`, `date`, `datetime`, `Decimal(precisao, escala)`.
 - `rules`: `not_null`, `unique`, `ge`, `le`, `between`, `accepted`, `regex`,
   `email`, `cpf` e `identifier` (documento de outro país). Cada regra aceita `severity="error"` ou `"warn"`.
-- `@check` em um método da entidade cria uma regra de tabela
+- `@check()` em um método da entidade cria uma regra de tabela
   (ex.: valor líquido não passa do bruto). O método recebe o DataFrame do Polars e devolve as linhas que falham:
   `return df.filter(pl.col("valor_liquido") > pl.col("valor_bruto"))`. Se a regra olha uma linha por vez, declare
   `@check(each_row=True)`: o Spark a confere em cada nó. Regra escrita em pandas pede `@check(engine="pandas")`.
+  A regra roda antes da máscara. No `APPEND` e no `MERGE` em arquivo, as linhas que já estavam lá só têm o valor mascarado: com
+  `each_row=True` a regra recebe só as linhas novas, abertas. Sem isso ela recebe o alvo inteiro e roda mais de uma vez: com as linhas
+  novas abertas e com todas mascaradas, para achar a mesma pessoa em duas linhas (dezenas de vezes, se usa várias colunas de máscaras
+  diferentes). A regra de formato (o CPF tem 11 dígitos) pede
+  `each_row=True`: sem isso, ela acusa a linha já mascarada. A que procura repetido entre cargas pede a máscara `HMAC`: com `PARTIAL` ou
+  `REDACT`, pessoas diferentes podem ficar iguais, e sai só um aviso (o `rules.unique()` recusa).
+  Quando linhas já gravadas ficaram com a mesma máscara e a falha está só nelas, numa regra que usa essa coluna, ela fica no relatório
+  como alerta, e a carga entra. Se nenhuma máscara se repete entre as gravadas, a mesma falha recusa a carga. O
+  `daedaluspy test` lê só o valor mascarado e mostra essa falha com a severidade da regra.
+  Não misture formato e repetido no mesmo `@check`. Para cruzar duas colunas pessoais, use `HMAC` nas duas: sem isso, a
+  repetição pode passar sem ser vista, e o aviso nem sempre sai. A regra que exige que a pessoa já exista em outra
+  linha, ou que o grupo tenha uma pessoa só, também é recusada, porque o valor aberto não é igual ao mascarado. A que usa coluna
+  pessoal de data ou número é recusada com erro. Coluna pessoal que vem de outra entidade do lake já chega mascarada ao alvo, e a regra só vê o token.
+  Ao ler um arquivo que já está no raw também: ali, só as `rules` da coluna conferem o valor aberto, por exemplo `rules.regex(...)`.
+  O resultado sai em `daedaluspy test --select <Entidade> --date AAAA-MM-DD`; o `run` não para por ela. Se a entidade existe em mais de
+  uma camada, use o nome que o `daedaluspy ls` mostra, como `corp_data.raw.Cliente`.
 - `primary_key`, `version`, `domain`, `freshness` e `classification` completam o contrato.
 - Data em texto é lida como `AAAA-MM-DD` (com ou sem hora). Outro formato pede `date_format` na coluna, por exemplo
   `Column("nascimento", date, date_format="%d/%m/%Y")`; sem ele, a leitura para com erro e não adivinha.

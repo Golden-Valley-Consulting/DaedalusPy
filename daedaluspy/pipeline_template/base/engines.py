@@ -150,6 +150,14 @@ FILE_COLUMN = "_arquivo"
 SPARK_FORMATS = ("parquet", "csv")
 
 
+def _quiet_query_errors() -> None:
+    """O PySpark 4 escreve no stderr cada erro de consulta, com o valor do dado. O erro segue na exceção."""
+    try:
+        from pyspark.logger import PySparkLogger
+    except ImportError:  # antes do PySpark 4 ele não escreve
+        return
+    for name in ("SQLQueryContextLogger", "DataFrameQueryContextLogger"):
+        PySparkLogger.getLogger(name).disabled = True
 
 
 class SparkEngine:
@@ -175,6 +183,7 @@ class SparkEngine:
                 "(a sessão do notebook ou do job; a lib não cria nem procura uma)."
             )
         self._session = session
+        _quiet_query_errors()
         # caminho de cada arquivo de origem (entidade SaveByFile) lido pela URI → caminho sem o nome, para a
         # mensagem de erro preguiçoso do Spark (Parquet truncado, nome com "[") trocar o nome
         self.source_paths: Dict[str, str] = {}
@@ -247,9 +256,23 @@ class SparkEngine:
             return T.DoubleType()
         if kind.is_decimal():
             return T.DecimalType(kind.precision or 38, kind.scale)
-        return {pl.Boolean: T.BooleanType(), pl.Date: T.DateType(), pl.Datetime: T.TimestampType()}.get(
-            kind.base_type(), T.StringType()
-        )
+        if isinstance(kind, (pl.List, pl.Array, pl.Struct)):  # como texto, a lista e os campos se perderiam
+            return SparkEngine._nested_type(kind)
+        return {
+            pl.Boolean: T.BooleanType(), pl.Date: T.DateType(), pl.Datetime: T.TimestampType(),
+            pl.Binary: T.BinaryType(),
+        }.get(kind.base_type(), T.StringType())
+
+    @classmethod
+    def _nested_type(cls, kind: Any) -> Any:
+        """O tipo de uma lista ou de um campo aninhado. A hora de dentro fica sem fuso: o relógio não muda."""
+        from pyspark.sql import types as T  # noqa: N812
+
+        if isinstance(kind, (pl.List, pl.Array)):
+            return T.ArrayType(cls._nested_type(kind.inner))
+        if isinstance(kind, pl.Struct):
+            return T.StructType([T.StructField(f.name, cls._nested_type(f.dtype)) for f in kind.fields])
+        return T.TimestampNTZType() if kind.base_type() is pl.Datetime else cls._spark_type(kind)
 
     def to_polars(self, obj: Any) -> pl.DataFrame:
         """Spark → Polars, no driver; as colunas mascaradas seguem marcadas."""
@@ -321,7 +344,7 @@ class SparkEngine:
             window = source.window or Window.day()
             days = window.dates(date_reference)
             if window.kind == "latest":
-                days = [source._latest_day(sample, date_reference, client)]
+                days = source._latest_day(sample, date_reference, client)
             for day in days:
                 entity = source._entity_for(day)
                 if isinstance(layout, SaveByFile):

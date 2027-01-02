@@ -434,7 +434,8 @@ class _Attention:
             return  # plano de uma data futura é simulação
         for plan in plan_of["plans"]:
             if plan["partitions"] and not plan["legal_hold"]:
-                self.add(WARNING, "Guarda", f"{plan['entity']} tem dado com a guarda vencida",
+                state = "tem dado com a guarda vencida" if plan["rows"] else "tem dado com a guarda por conferir"
+                self.add(WARNING, "Guarda", f"{plan['entity']} {state}",
                          f"{plural(plan['rows'], 'linha')} em {plural(plan['partitions'], 'partição', 'partições')}. {plan['rule']}",
                          self.owner(plan["entity"]), f"daedaluspy retention --date {plan_of['date']} --select {plan['entity']}",
                          ("entity", str(plan["entity"])))

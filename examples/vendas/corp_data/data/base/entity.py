@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/entity.py v2.3.0 sha256:fbfba6a3c0c0b7ab
+# daedaluspy-template: data/base/entity.py v2.3.0 sha256:1db23d65d8b9f7b1
 """
 ``BaseEntity``: onde a entidade mora, como se chama, e a leitura e gravação pelo contrato (dado pessoal sai
 mascarado). No fim, como na 1.x, a ``HandlerFactory`` e o ``PROVIDERS``.
@@ -9,6 +9,7 @@ from __future__ import annotations
 import inspect
 import re
 import traceback
+import warnings
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timezone
 from decimal import InvalidOperation
@@ -22,6 +23,7 @@ from typing import (
     Callable,
     Collection,
     Dict,
+    Iterable,
     List,
     Optional,
     Sequence,
@@ -190,7 +192,35 @@ class DataLayerOptions(Enum):
     MODEL = "model"
 
 
+_MASKED_CHECK = (
+    "As linhas novas passam sozinhas: a regra falhou junto das já gravadas, que têm a coluna pessoal mascarada. Se ela olha uma "
+    "linha por vez (o formato de um valor, por exemplo), declare @check(each_row=True)"
+)
+
+
+_MASKED_DOUBT = (
+    "Só linhas já gravadas, e pode vir da máscara: PARTIAL e REDACT igualam pessoas diferentes, e a regra usa uma coluna assim. "
+    "Por isso a carga não foi recusada"
+)
+
+
+class MaskedComparison(UserWarning):
+    """O ``@check`` não teve como comparar pessoas entre cargas, pela máscara ou por olhar o formato: a linha foi aceita."""
+
+
+class _Doubt(Enum):
+    """Por que o ``@check`` não soube dizer se uma pessoa se repete."""
+
+    MASK = "mask"  # a máscara não distingue pessoas
+    VALUE = "value"  # a regra acusa (ou não lê) o próprio token
+
+
+class CheckNeedsOpenValue(TypeError):
+    """O ``@check`` do alvo inteiro usa coluna pessoal que não é texto, e as linhas já gravadas só têm o valor mascarado."""
+
+
 PERSONAL_CHECKS_ATTR = "daedalus_personal_checks"
+_OPEN_CHECKS = "daedalus_open_checks"  # os @check do APPEND e do MERGE, que rodaram antes da máscara
 
 
 _ROWS = "__daedalus_linhas__"  # quantas linhas tem cada chave repetida
@@ -859,11 +889,12 @@ class BaseEntity:
             return handler.load(table, self._table_part(path))
         return self._load_file(path, storage_client)
 
-    def _load_file(self, path: str, storage_client: Any) -> Any:
-        """O arquivo da partição, ou as partes que o Spark gravou, juntas."""
+    def _load_file(self, path: str, storage_client: Any, exact: bool = False) -> Any:
+        """O arquivo da partição, ou as partes que o Spark gravou, juntas. ``exact``: para regravar, sem adivinhar tipo."""
+        load = self.file_handler.read_exact if exact else self.file_handler.read_data
+
         def read(paths: Sequence[str]) -> List[Any]:
-            return [self.file_handler.read_data(self.storage_provider.get_data_buffer(p, storage_client), self._read_dtypes())
-                    for p in paths]
+            return [load(self.storage_provider.get_data_buffer(p, storage_client), self._read_dtypes()) for p in paths]
 
         parts = self.part_paths(path, storage_client)
         try:
@@ -878,7 +909,7 @@ class BaseEntity:
     def _save_table(self, data: Any, path: str, storage_client: Any, mode: str = "overwrite") -> None:
         """Grava as linhas na parte da tabela que ``path`` diz, com as colunas da lib."""
         handler, table = self._table(storage_client)
-        part = self._table_part(path)
+        part = self._required_part(table, path)
         frame = to_polars(data)
         columns = [frame[c] if c in frame.columns else pl.Series(c, [None] * len(frame), dtype=pl.Null) for c in table.contract]
         if table.partition is not None:
@@ -889,7 +920,14 @@ class BaseEntity:
 
     def _delete_table_part(self, path: str, storage_client: Any) -> None:
         handler, table = self._table(storage_client)
-        handler.delete(table, self._table_part(path))
+        handler.delete(table, self._required_part(table, path))
+
+    def _required_part(self, table: TableRef, path: str) -> Any:
+        """A parte que ``path`` diz. Sem ela, numa tabela com partes, a gravação trocaria a tabela inteira."""
+        part = self._table_part(path)
+        if part is None and table.partition is not None:
+            raise StorageUnsupported(f"{self.name}: o caminho não diz a parte ({table.partition}) da tabela {table.name}. Nada foi alterado.")
+        return part
 
     def _purge_table(self, storage_client: Any) -> None:
         """Apaga as versões antigas da tabela: depois da retenção, o histórico não pode guardar o que ela apagou."""
@@ -984,9 +1022,19 @@ class BaseEntity:
             key = str(column)
             values = df[key] if key in present else pl.Series(key, [None] * len(df), dtype=pl.Null)
             try:
-                if column.has_default:
-                    values = self._with_default(values, column)
-                out.append(text(values) if key in masked else _convert_series(values, column))
+                if key in masked:
+                    out.append(text(self._with_default(values, column) if column.has_default else values))
+                    continue
+                nulls = null_mask(values)
+                found = _convert_series(values, column)
+                if column.has_default and column.default is not None and nulls.any():
+                    # os dois já no tipo do contrato: no tipo que chegou, o padrão 0.5 viraria 0 numa coluna de inteiros
+                    padding = _convert_series(series_of(key, [column.default]), column)
+                    if column.dtype is None and padding.dtype != found.dtype:
+                        found = self._with_default(values, column)
+                    else:
+                        found = found.zip_with(~nulls, padding.new_from_index(0, len(found)))
+                out.append(found)
             except (ValueError, TypeError, InvalidOperation, OverflowError):
                 problems.append(self._type_problem(column, df))
         if problems:
@@ -1002,7 +1050,10 @@ class BaseEntity:
         if values.dtype == pl.Null:
             return series_of(values.name, [column.default] * len(values))
         try:
-            filled = pl.Series(values.name, [column.default]).cast(values.dtype)
+            given = pl.Series(values.name, [column.default])
+            filled = given.cast(values.dtype)
+            if filled.dtype != pl.String and filled.cast(given.dtype)[0] != column.default:
+                raise TypeError("o tipo que veio perderia parte do padrão")
             return values.zip_with(~nulls, pl.select(pl.repeat(filled[0], len(values), dtype=values.dtype)).to_series())
         except (pl.exceptions.PolarsError, TypeError):  # o padrão não cabe no tipo que veio: o contrato converte
             return series_of(values.name, [column.default if is_null(v) else v for v in values.to_list()])
@@ -1063,13 +1114,13 @@ class BaseEntity:
                 continue
             if not column.nullable:
                 results.append(self._run_rule(rules.not_null(), column, df))
-            for rule in column.rules:
+            for position, rule in enumerate(column.rules):
                 if rows_only and rule.kind not in ROW_RULES:
                     continue
                 if key in masked and not rule.applies_to_masked:
                     done = [r for r in precomputed if r["column"] == key and r["rule"] == rule.name]
-                    if done:
-                        item = done[0]
+                    if done:  # com nome repetido, cada regra fica com o resultado dela
+                        item = done[min(sum(r.name == rule.name for r in column.rules[:position]), len(done) - 1)]
                         results.append(RuleResult(
                             entity=self.name, rule=rule.name, severity=item["severity"], failed_rows=item["failed_rows"],
                             total_rows=item["total_rows"], column=key, sample=tuple(item["sample"]),
@@ -1082,8 +1133,11 @@ class BaseEntity:
                     continue
                 results.append(self._run_rule(rule, column, df))
         results.extend(self._validate_primary_key(df, rows_only))
+        opened = frame_attrs(df).get(_OPEN_CHECKS) or {}
         for attr, options in self._checks():
-            if options.each_row or not rows_only:
+            if attr in opened:
+                results.append(opened[attr])
+            elif options.each_row or not rows_only:
                 results.append(self.run_check(attr, options, df))
         if self.min_rows is not None and not rows_only:
             results.append(self.enough_rows(len(df)))
@@ -1098,7 +1152,17 @@ class BaseEntity:
         )
 
     def run_check(self, attr: str, options: CheckOptions, df: pl.DataFrame) -> RuleResult:
-        """Um ``@check``: violam a regra as linhas que o método devolve (ou que a expressão ou ``Series`` booleana marca)."""
+        """O resultado de um ``@check`` em ``df``."""
+        violating = self._violating(attr, options, df)
+        count = len(violating)
+        return RuleResult(
+            entity=self.name, rule=attr, severity=options.severity, failed_rows=count, total_rows=len(df),
+            message=self.check_message(attr, count),
+            sample=self._sample(violating, pl.Series([True] * count, dtype=pl.Boolean)) if count else (),
+        )
+
+    def _violating(self, attr: str, options: CheckOptions, df: pl.DataFrame) -> pl.DataFrame:
+        """Violam a regra as linhas que o método devolve (ou que a expressão ou ``Series`` booleana marca)."""
         frame = to_pandas(df) if options.engine == "pandas" else df
         try:
             found = getattr(self, attr)(frame)
@@ -1112,13 +1176,7 @@ class BaseEntity:
             raise self._rule_failure(f"@check {self.name}.{attr}", exc, options.engine) from None
         if not is_frame(found):
             raise TypeError(f"@check {self.name}.{attr} deve devolver as linhas que violam (DataFrame).")
-        violating = to_polars(found)
-        count = len(violating)
-        return RuleResult(
-            entity=self.name, rule=attr, severity=options.severity, failed_rows=count, total_rows=len(df),
-            message=self.check_message(attr, count),
-            sample=self._sample(violating, pl.Series([True] * count, dtype=pl.Boolean)) if count else (),
-        )
+        return to_polars(found)
 
     @staticmethod
     def _rule_failure(rule: str, exc: Exception, engine: str = "polars") -> TypeError:
@@ -1285,7 +1343,7 @@ class BaseEntity:
             )
         if not self.path_exists(path, storage_client):
             return None
-        data = self._load_file(path, storage_client)
+        data = self._load_file(path, storage_client, exact=True)
         return self._coerce(data) if self.is_typed() else data
 
     def comparable_keys(self, data: pl.DataFrame, mask_key: Optional[MaskKey]) -> pl.DataFrame:
@@ -1293,6 +1351,283 @@ class BaseEntity:
         keys = [str(k) for k in self.primary_key]
         found = self._coerce(data.select(keys)) if self.is_typed() else data.select(keys)
         return apply_masks(found, self, mask_key) if self.personal_key() else found
+
+    def _joins_masked(self) -> bool:
+        """O APPEND e o MERGE desta entidade juntam linha nova a linha já mascarada?"""
+        return self.is_typed() and self.data_layer is not DataLayerOptions.RAW and bool(personal_columns(self))
+
+    def open_rows(self, data: pl.DataFrame, existing: pl.DataFrame) -> pl.DataFrame:
+        """
+        As linhas novas no tipo do contrato, ainda abertas e com as regras da coluna pessoal conferidas. Coluna que já está
+        no arquivo e não veio entra nula, como em qualquer junção.
+        """
+        if not self.is_typed():
+            return data
+        if not self._joins_masked():
+            return self._coerce(data)
+        absent = [str(c) for c in self.columns() if str(c) in existing.columns and str(c) not in data.columns]
+        data = with_attrs(data.with_columns(pl.lit(None).alias(name) for name in absent), frame_attrs(data))
+        return self._check_personal_rules(self.conform(data))
+
+    def as_saved(self, opened: pl.DataFrame, mask_key: Optional[MaskKey]) -> pl.DataFrame:
+        """As linhas de ``open_rows`` como ficam no arquivo. O token que está lá não converte para data nem número."""
+        return apply_masks(opened, self, mask_key) if self._joins_masked() else opened  # type: ignore[no-any-return]
+
+    def join_saved(self, existing: pl.DataFrame, opened: pl.DataFrame, saved: pl.DataFrame) -> pl.DataFrame:
+        """O alvo inteiro, com os ``@check`` já conferidos no valor aberto das linhas novas: depois só há token."""
+        attrs = frame_attrs(saved)
+        if self._joins_masked() and self._checks():
+            attrs[_OPEN_CHECKS] = self._open_checks(existing, opened, saved)
+        return with_attrs(concat_frames([existing, saved]), attrs)  # type: ignore[no-any-return]
+
+    def _open_checks(self, existing: pl.DataFrame, opened: pl.DataFrame, saved: pl.DataFrame,
+                     only: Optional[Sequence[str]] = None) -> Dict[str, RuleResult]:
+        """
+        ``each_row`` olha só as linhas novas: as outras passaram por ela quando foram gravadas. O ``@check`` do alvo inteiro
+        roda com as linhas novas abertas, para a regra que olha o valor, e depois com todas em token (``_repeated_people``), para
+        a que compara linhas: a mesma pessoa só é igual a ela mesma na mesma forma. Basta uma falhar. Coluna pessoal que não é
+        texto não tem como vir aberta ao lado do token: ela fica fora da primeira, e a regra que a usa é recusada.
+        """
+        mixed = [str(c) for c in personal_columns(self) if str(c) in opened.columns
+                 and opened[str(c)].dtype not in (pl.String, pl.Null)]
+        if existing.is_empty():  # o MERGE que refaz o dia: nenhuma linha em token continua
+            mixed = []
+        old = existing.drop(mixed, strict=False)
+        old_told = self._told_apart(old, self._weak_columns())
+        whole, told = (concat_frames([rows, opened.drop(mixed)]) if len(existing) else opened for rows in (old, old_told))
+        results = {}
+        for attr, options in self._checks():
+            if only is not None and attr not in only:
+                continue
+            if options.each_row:
+                results[attr] = self.run_check(attr, options, opened)
+                continue
+            try:
+                found = self.run_check(attr, options, whole)
+            except TypeError as exc:
+                if not mixed:
+                    raise
+                raise CheckNeedsOpenValue(
+                    f"{exc} No APPEND e no MERGE este @check não recebe {', '.join(mixed)}: nas linhas já gravadas só há o valor "
+                    "mascarado. Se a regra olha uma linha por vez, declare @check(each_row=True): ela recebe as linhas novas "
+                    "com o valor aberto. Nada foi gravado."
+                ) from None
+            blurred = None if whole.equals(told) else self._blurred(attr, options, (whole, old), (told, old_told), opened)
+            unsure = blurred is not None
+            if blurred is not None:  # a carga entra, e a falha que pode ser real continua contada, como alerta
+                message = f"{self.check_message(attr, blurred)}. {_MASKED_DOUBT}" if blurred else ""
+                found = replace(found, failed_rows=blurred, severity="warn" if blurred else found.severity, message=message, sample=())
+            if unsure or not found.failed_rows:
+                repeated, doubt = self._repeated_people(attr, options, existing, opened, saved)
+                found = repeated or found
+                if unsure or doubt is _Doubt.MASK:
+                    doubt = _Doubt.MASK
+                if doubt and not repeated and len(existing):  # sem linha gravada, a regra já viu tudo aberto
+                    self._warn_doubt(attr, doubt)
+            elif not self.run_check(attr, options, opened).failed_rows:
+                found = replace(found, message=f"{found.message}. {_MASKED_CHECK}")
+            results[attr] = found
+        return results
+
+    def _blurred(self, attr: str, options: CheckOptions, plain: Tuple[pl.DataFrame, pl.DataFrame],
+                 told: Tuple[pl.DataFrame, pl.DataFrame], opened: pl.DataFrame) -> Optional[int]:
+        """
+        A falha pode vir só da máscara que iguala pessoas nas linhas já gravadas? Cada par é (alvo inteiro, só o gravado), com a
+        máscara como está e com um texto por linha. Devolve quantas linhas a regra acusa dos dois jeitos, as que podem ser
+        falha de verdade, ou ``None`` se a falha vale como está: a regra não usa a coluna mascarada, ou acusa uma linha nova.
+        """
+        weak = self._weak_columns()
+        common = [name for name in plain[0].columns if name not in weak]
+        accused = [self._violating(attr, options, frames[0]) for frames in (plain, told)]
+        if accused[0].is_empty() and accused[1].is_empty():
+            return None
+        rows = self._tally(accused[0], accused[1], common)
+        both = min(map(len, accused)) if rows is None else int(rows.select(pl.min_horizontal("__real", "__apart").sum()).item())
+        if accused[0].is_empty() or accused[1].is_empty():
+            return both
+        try:
+            alone = self._violating(attr, options, plain[0].drop(weak, strict=False))
+            rows = self._tally(accused[0], alone, common)
+            if len(alone) == len(accused[0]) and (rows is None or rows.filter(pl.col("__real") != pl.col("__apart")).is_empty()):
+                return None
+        except TypeError:  # a regra usa a coluna
+            pass
+        if self.run_check(attr, options, opened).failed_rows or all(
+                self._newly_accused(attr, options, frames)[0] for frames in (plain, told)):
+            return None
+        return both
+
+    def _weak_columns(self) -> List[str]:
+        """As colunas pessoais cuja máscara dá o mesmo texto a pessoas diferentes."""
+        return [name for name, personal in personal_columns(self).items() if personal.effective_mask is not Mask.HMAC]
+
+    @staticmethod
+    def _told_apart(frame: pl.DataFrame, names: Iterable[str]) -> pl.DataFrame:
+        """
+        As linhas sem valor repetido em ``names``: da segunda vez em diante, o texto ganha um número e mantém o formato. Conta
+        nas colunas juntas, porque uma regra pode cruzar duas (o comprador que também é vendedor).
+        """
+        present = [name for name in names if name in frame.columns]
+        if not present or frame.is_empty():
+            return frame
+        pool = pl.DataFrame({"text": pl.concat([frame[name].cast(pl.String) for name in present])})
+        times = pl.int_range(pl.len()).over("text")
+        pool = pool.with_columns(pl.when(pl.col("text").is_not_null() & (times > 0))
+                                 .then(pl.col("text") + times.cast(pl.String)).otherwise(pl.col("text")).alias("text"))
+        return frame.with_columns(pool["text"].slice(n * len(frame), len(frame)).alias(name) for n, name in enumerate(present))
+
+    @staticmethod
+    def _plain(values: pl.Series) -> pl.Series:
+        """A coluna como texto, só para comparar: lista, estrutura e bytes não convertem no Polars."""
+        simple = not (values.dtype.is_nested() or values.dtype in (pl.Binary, pl.Object))
+        return values.cast(pl.String) if simple else text(values)
+
+    def _linked(self, existing: pl.DataFrame, opened: pl.DataFrame, saved: pl.DataFrame, names: Sequence[str]) -> pl.DataFrame:
+        """
+        Os textos das linhas novas que só a máscara iguala: o que já está gravado e o que chegou aberto em mais de uma forma.
+        Cada forma, ``text`` (mascarado) e ``open`` (aberto), ganha outro texto em ``mark``, o mesmo em todas as colunas: o texto
+        de trás para frente, que guarda o tamanho, e um número se ele já existe ou a partir da segunda forma.
+        """
+        def texts(frame: pl.DataFrame) -> pl.Series:
+            found = [self._plain(frame[name]).alias("text") for name in names if name in frame.columns]
+            return pl.concat(found) if found else pl.Series("text", [], dtype=pl.String)
+
+        stored = texts(existing).drop_nulls().unique().to_frame()
+        pairs = pl.DataFrame({"text": texts(saved), "open": texts(opened)}).drop_nulls("text").unique().sort("text", "open")
+        pairs = pairs.join(stored.with_columns(pl.lit(True).alias("stored")), on="text", how="left", maintain_order="left")
+        pairs = pairs.with_columns(pl.int_range(pl.len()).over("text").alias("form"), pl.len().over("text").alias("forms"),
+                                   pl.col("text").str.reverse().alias("mark"))
+        pairs = pairs.filter(pl.col("stored").is_not_null() | (pl.col("forms") > 1))
+        used = pl.concat([stored["text"], pairs["text"]]).unique().to_frame("mark").with_columns(pl.lit(True).alias("used"))
+        pairs = pairs.join(used, on="mark", how="left", maintain_order="left")
+        fresh = pl.col("used").is_null() & (pl.col("form") == 0)
+        mark = pl.when(fresh).then(pl.col("mark")).otherwise(pl.col("mark") + "~" + pl.col("form").cast(pl.String))
+        return pairs.select("text", "open", mark.alias("mark"))
+
+    def _unlinked(self, opened: pl.DataFrame, saved: pl.DataFrame, names: Iterable[str], marks: pl.DataFrame) -> pl.DataFrame:
+        """As linhas novas com os textos de ``_linked`` trocados: iguais entre si só onde o valor aberto é igual."""
+        columns = []
+        for name in names:
+            if name in saved.columns:
+                pairs = pl.DataFrame({"text": self._plain(saved[name]), "open": self._plain(opened[name])})
+                found = pairs.join(marks, on=["text", "open"], how="left", nulls_equal=True, maintain_order="left")
+                columns.append(found.select(pl.coalesce("mark", "text").alias(name)).to_series())
+        return saved.with_columns(columns)
+
+    @staticmethod
+    def _comparable(real: pl.DataFrame, apart: pl.DataFrame, columns: Iterable[str]) -> List[str]:
+        """As colunas que servem para reconhecer a linha nas duas respostas: lista, estrutura e objeto ficam de fora."""
+        return [name for name in columns if name in real.columns and name in apart.columns
+                and not any(frame[name].dtype.is_nested() or frame[name].dtype == pl.Object for frame in (real, apart))]
+
+    @staticmethod
+    def _tally(real: pl.DataFrame, apart: pl.DataFrame, columns: Sequence[str]) -> Optional[pl.DataFrame]:
+        """Quantas vezes cada linha, por ``columns``, sai em ``real`` e em ``apart``; ``None`` se nenhuma coluna serve para comparar."""
+        names = BaseEntity._comparable(real, apart, columns)
+        if not names:
+            return None
+        rows = pl.concat([real.select(*names, pl.lit(1).alias("__real"), pl.lit(0).alias("__apart")),
+                          apart.select(*names, pl.lit(0).alias("__real"), pl.lit(1).alias("__apart"))], how="vertical_relaxed")
+        return rows.group_by(names).agg(pl.col("__real").sum(), pl.col("__apart").sum())
+
+    def _newly_accused(self, attr: str, options: CheckOptions, frames: Tuple[pl.DataFrame, pl.DataFrame],
+                       marks: Optional[pl.DataFrame] = None) -> Tuple[bool, bool]:
+        """
+        Compara as linhas que a regra acusa nos dados como estão e sem a igualdade que só a máscara mostra. Devolve se alguma só é
+        acusada por causa dessa igualdade, e se alguma que tem um desses valores é acusada de qualquer jeito.
+        """
+        real, apart = (self._violating(attr, options, frame) for frame in frames)
+        back = {} if marks is None else dict(zip(marks["mark"].to_list(), marks["text"].to_list(), strict=True))
+        personal = [name for name in personal_columns(self) if name in self._comparable(real, apart, real.columns)]
+        apart = apart.with_columns(pl.col(name).cast(pl.String).replace(back) for name in personal)
+        real = real.with_columns(pl.col(name).cast(pl.String) for name in personal)
+        rows = self._tally(real, apart, frames[0].columns)
+        if rows is None:  # a regra devolve um resumo: só dá para contar
+            return len(real) > len(apart), bool(len(real) and len(apart))
+        both = rows.filter((pl.col("__real") > 0) & (pl.col("__apart") > 0))
+        if personal:
+            both = both.filter(pl.any_horizontal(pl.col(name).is_in(list(back.values())) for name in personal))
+        return not rows.filter(pl.col("__real") > pl.col("__apart")).is_empty(), not both.is_empty()
+
+    def _repeated_people(self, attr: str, options: CheckOptions, existing: pl.DataFrame, opened: pl.DataFrame,
+                         saved: pl.DataFrame) -> Tuple[Optional[RuleResult], Optional[_Doubt]]:
+        """
+        A falha que só aparece em token: a pessoa da linha nova já está gravada, ou veio no lote em duas formas. A regra roda com
+        os tokens como estão e com essa igualdade desfeita, e recusa se acusa uma linha só no primeiro caso. A que olha o
+        formato acusa o token nos dois, e isso não diz nada do dado. ``PARTIAL`` e ``REDACT`` dão o mesmo texto a pessoas
+        diferentes, e o texto igual não prova nem que é a mesma, nem que é outra: só recusa a falha que aparece com a máscara
+        como está e também com um texto por linha. Devolve também por que não deu para saber, se não deu.
+        """
+        names, weak = list(personal_columns(self)), self._weak_columns()
+        masked = concat_frames([existing, saved])
+        told = self._told_apart(masked, weak)
+
+        def accused(frame: pl.DataFrame, columns: Sequence[str]) -> Tuple[bool, bool]:
+            old, new = frame.head(len(existing)), frame.tail(len(saved))
+            marks = self._linked(old, opened, new, columns)
+            if marks.is_empty():
+                return False, False
+            return self._newly_accused(attr, options, (frame, concat_frames([old, self._unlinked(opened, new, columns, marks)])), marks)
+
+        try:
+            found, fixed = accused(masked, names)
+            sure = found if masked.equals(told) else accused(told, [name for name in names if name not in weak])[0]
+            if weak and not found and not sure:  # a máscara esconde o nome diferente, ou nunca é igual à de outra coluna
+                sure = any(self.run_check(attr, options, self._told_apart(masked, [name])).failed_rows for name in weak)
+                sure = sure or self._crosses_masks(attr, options, existing, saved)
+        except TypeError:  # a regra converte o valor, e o token não converte
+            return None, _Doubt.VALUE
+        if found != sure:
+            return None, _Doubt.MASK
+        if found:
+            return self.run_check(attr, options, masked), None
+        return None, _Doubt.VALUE if fixed else None
+
+    def _crosses_masks(self, attr: str, options: CheckOptions, existing: pl.DataFrame, saved: pl.DataFrame) -> bool:
+        """
+        A regra cruza duas colunas pessoais de máscaras diferentes? A mesma pessoa nunca tem o mesmo texto nas duas, e a regra
+        passaria calada. Para saber, a coluna fraca recebe os textos da outra coluna, do outro lado (gravado e novo), e a regra é
+        comparada com esses mesmos textos alterados: se acusa a mais, ela compara as duas.
+        """
+        masks = {name: personal.effective_mask for name, personal in personal_columns(self).items() if name in saved.columns}
+        few = concat_frames([existing.head(3), saved.head(3)])
+
+        def used(name: str) -> bool:
+            try:
+                self._violating(attr, options, few.drop(name, strict=False))
+            except TypeError:
+                return True
+            return False
+
+        def filled(frame: pl.DataFrame, other: pl.DataFrame, weak: str, name: str) -> pl.DataFrame:
+            texts = other[name].cast(pl.String).drop_nulls() if name in other.columns else pl.Series([], dtype=pl.String)
+            if texts.is_empty() or weak not in frame.columns:
+                return frame
+            values = texts.gather(pl.int_range(0, len(frame), eager=True) % len(texts)).alias(weak)
+            return frame.with_columns(pl.when(pl.col(weak).is_not_null()).then(values).otherwise(None).alias(weak))
+
+        names = [name for name in masks if used(name)]
+        for weak in (name for name in names if masks[name] is not Mask.HMAC):
+            for name in (other for other in names if masks[other] is not masks[weak]):
+                crossed = concat_frames([filled(existing, saved, weak, name), filled(saved, existing, weak, name)])
+                control = crossed.with_columns(pl.col(weak).cast(pl.String) + "~")
+                real, apart = (self._violating(attr, options, frame) for frame in (crossed, control))
+                rows = self._tally(real, apart, [column for column in crossed.columns if column != weak])
+                if len(real) > len(apart) if rows is None else not rows.filter(pl.col("__real") > pl.col("__apart")).is_empty():
+                    return True
+        return False
+
+    def _warn_doubt(self, attr: str, doubt: _Doubt) -> None:
+        """A linha entrou sem a regra ter como comparar pessoas: nunca em silêncio."""
+        why = (
+            f"depende de saber se duas linhas são da mesma pessoa, e a máscara de {', '.join(self._weak_columns())} não diz: PARTIAL "
+            "e REDACT podem dar o mesmo texto a pessoas diferentes, e nunca o de outra máscara. A linha foi aceita. Para comparar pessoas entre cargas, use "
+            "Mask.HMAC na coluna." if doubt is _Doubt.MASK else
+            "acusa o próprio valor mascarado, então não deu para conferir se uma pessoa se repete entre as linhas novas e as já "
+            "gravadas. A linha foi aceita. Se a regra olha uma linha por vez, declare @check(each_row=True). Se também compara "
+            "linhas, separe em dois @check."
+        )
+        warnings.warn(f"{self.name}: o @check {attr} {why}", MaskedComparison, stacklevel=2)
 
     def _arrow_schema(self, df: Any) -> Dict[str, Any]:
         """Tipos do Parquet: em clear e model toda coluna pessoal é texto mascarado; no raw, só a que já é token."""

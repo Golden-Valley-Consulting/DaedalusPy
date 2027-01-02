@@ -37,6 +37,8 @@ from daedaluspy.lib_template.data.base import (
     OutputNameRequired,
     SaveByDate,
     SaveByFile,
+    StorageError,
+    StoragePermissionError,
 )
 from daedaluspy.lib_template.governance.masks import (
     MaskKey,
@@ -62,8 +64,10 @@ from daedaluspy.pipeline_template.base import (
     SourceReadError,
     Target,
     UnknownFile,
+    Window,
     WriteMode,
 )
+from daedaluspy.pipeline_template.base.each_file import EachFileRun
 from tests.frame_helpers import put
 from tests.governance_helpers import cpf
 from tests.lib_fixtures import Domains, NotaFiscalCsv, recording_logger
@@ -653,3 +657,342 @@ def test_connection_config_error_is_not_hidden_as_read_error(lake, tmp_path, mon
         flow().run(DIA)
     assert isinstance(caught.value.cause, ConfigError) and not isinstance(caught.value.cause, SourceReadError)
     assert "AZURE_APP_CLIENT_SECRET" in str(caught.value) and "daedaluspy doctor" in str(caught.value)
+
+
+def _one_changed_file(lake, value):
+    NotaFiscalCsv(datetime(2026, 12, 18)).write_data_by_file(
+        pl.DataFrame({"chave": ["a"], "valor": [value]}), RECIBOS["a"], lake, MASK)
+
+
+def _values(lake):
+    entity = _NotaClear(datetime(2026, 12, 18))
+    return sorted(float(v) for n in entity.list_files_by_date(lake) for v in entity.read_data_by_file(n, lake, MASK)["valor"])
+
+
+def test_old_output_that_cannot_be_deleted_is_not_forgotten(lake, tmp_path, monkeypatch):
+    """Presa por outro processo, a saída antiga ficaria no lake para sempre, com as linhas repetidas."""
+    _one_changed_file(lake, 1.0)
+    flow = _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_NotaClear, client=lake))
+    flow().run(DIA)
+    delete = AzureStorageProvider.delete
+
+    def locked(self, path, client):
+        raise PermissionError(32, "em uso")
+
+    monkeypatch.setattr(AzureStorageProvider, "delete", locked)
+    for value in (2.0, 3.0):  # duas vezes seguidas: as duas saídas ficam anotadas
+        _one_changed_file(lake, value)
+        with pytest.raises(PipelineFailed) as failed:
+            flow().run(DIA)
+        assert "linhas repetidas" in str(failed.value.run_result.files[0]["error"])
+    assert _values(lake) == [1.0, 2.0, 3.0]
+    monkeypatch.setattr(AzureStorageProvider, "delete", delete)
+    assert flow().run(DIA).ok and _values(lake) == [3.0]
+    assert flow().run(DIA).files == () and [r["leftover"] for r in _control(tmp_path)] == [None]
+
+
+def test_failed_file_fixed_at_the_source_runs_even_without_reprocessing(lake, tmp_path):
+    class _Falha(_Copia):
+        """Falha enquanto o valor for 1.0."""
+
+        def execute(self, data):
+            frame = data.read(self.notas)
+            if float(frame["valor"][0]) == 1.0:
+                raise ValueError("ruim")
+            return frame
+
+    flow = _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_NotaClear, client=lake), steps=(_Falha,),
+                 reprocess_changed_files=False)
+    _one_changed_file(lake, 1.0)
+    with pytest.raises(PipelineFailed):
+        flow().run(DIA)
+    _one_changed_file(lake, 2.0)
+    assert flow().run(DIA).files[0]["status"] == "success" and _values(lake) == [2.0]
+    _one_changed_file(lake, 3.0)  # já processado: aqui a opção vale
+    assert flow().run(DIA).files[0]["status"] == "skipped_changed" and _values(lake) == [2.0]
+
+
+@pytest.fixture
+def in_use(monkeypatch):
+    """Enquanto ``held[0]`` for verdade, nenhum arquivo pode ser apagado."""
+    held, delete = [False], AzureStorageProvider.delete
+
+    def maybe(self, path, client):
+        if held[0]:
+            raise PermissionError(32, "em uso")
+        return delete(self, path, client)
+
+    monkeypatch.setattr(AzureStorageProvider, "delete", maybe)
+    return held
+
+
+class _FalhaSePedido(_Copia):
+    """Falha quando o teste liga ``broken``."""
+
+    broken = False
+
+    def execute(self, data):
+        if type(self).broken:
+            raise ValueError("ruim")
+        return data.read(self.notas)
+
+
+@pytest.fixture
+def broken(monkeypatch):
+    monkeypatch.setattr(_FalhaSePedido, "broken", False)
+    return lambda value: monkeypatch.setattr(_FalhaSePedido, "broken", value)
+
+
+def _renamed(lake, name="recibo_novo.csv"):
+    raw = NotaFiscalCsv(datetime(2026, 12, 18))
+    raw.storage_provider.delete(raw.path_by_file(RECIBOS["a"]), lake)
+    raw.write_data_by_file(pl.DataFrame({"chave": ["a"], "valor": [1.0]}), name, lake, MASK)
+
+
+def _notas(lake, **options):
+    return _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_NotaClear, client=lake),
+                 steps=(_FalhaSePedido,), **options)
+
+
+@pytest.mark.parametrize("change", ["nome", "chave"])
+def test_new_key_of_the_same_file_that_fails_first_still_replaces_the_old_output(lake, tmp_path, broken, change):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    if change == "nome":
+        _renamed(lake)
+    flow = _notas(lake, mask_key=MASK if change == "nome" else MaskKey("outra-chave-com-mais-de-16", origin="teste"))
+    broken(True)
+    with pytest.raises(PipelineFailed):
+        flow().run(DIA)
+    broken(False)
+    assert flow().run(DIA).ok and _values(lake) == [1.0]
+    assert [r["status"] for r in _control(tmp_path)] == ["success"]
+
+
+def test_old_output_is_remembered_when_the_storage_fails_after_the_write(lake, tmp_path, monkeypatch):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    exists = AzureStorageProvider.exists
+
+    def denied(self, path, client):
+        if path.endswith(f"{PERSON}.parquet"):
+            raise StoragePermissionError(f"Sem permissão para conferir em {path}")
+        return exists(self, path, client)
+
+    monkeypatch.setattr(AzureStorageProvider, "exists", denied)
+    _one_changed_file(lake, 2.0)
+    with pytest.raises(PipelineFailed):
+        _notas(lake)().run(DIA)
+    assert _leaked(tmp_path) == []  # o caminho da saída da 2.0 tem o nome de origem
+    monkeypatch.setattr(AzureStorageProvider, "exists", exists)
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]
+
+
+def test_source_name_the_target_storage_refuses_has_no_old_output(lake, monkeypatch):
+    def refuse(self, path, client):
+        if path.endswith(f"{PERSON}.parquet"):
+            raise StorageError(f"Caminho inválido para stage: {path!r}")
+        return False
+
+    _one_changed_file(lake, 1.0)
+    monkeypatch.setattr(EachFileRun, "_taken_names", lambda self, ledger, item, taken: set())
+    monkeypatch.setattr(AzureStorageProvider, "exists", refuse)
+    assert _notas(lake)().run(DIA).ok
+
+
+def test_leftover_of_a_file_gone_from_the_source_is_still_removed(lake, tmp_path, in_use):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    _one_changed_file(lake, 2.0)
+    in_use[0] = True
+    with pytest.raises(PipelineFailed):
+        _notas(lake)().run(DIA)
+    raw = NotaFiscalCsv(datetime(2026, 12, 18))
+    (tmp_path / "lake" / "datalake" / raw.path_by_file(RECIBOS["a"])).unlink()
+    with pytest.raises(PipelineFailed) as failed:
+        _notas(lake)().run(DIA)
+    assert failed.value.run_result.files[0]["change"] == "fora da origem"
+    in_use[0] = False
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]
+
+
+def test_save_that_writes_and_then_fails_leaves_no_second_output(lake, monkeypatch):
+    _one_changed_file(lake, 1.0)
+    save = FlowBuilder.save
+
+    def late_failure(self, **options):
+        save(self, **options)
+        raise TimeoutError("sem resposta")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FlowBuilder, "save", late_failure)
+        with pytest.raises(PipelineFailed):
+            _notas(lake)().run(DIA)
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [1.0]
+
+
+def test_merge_target_with_a_new_filename_keeps_the_old_partition(lake, tmp_path):
+    """A partição do MERGE tem as linhas de todos os arquivos: não é a saída antiga de um deles."""
+    class _Merge(_NotaClear):
+        FILE = "notas"
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.filename = type(self).FILE
+            self.save_by = SaveByDate(date_reference)
+            self.primary_key = ["chave"]
+
+    _seed(lake)
+    flow = _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_Merge, client=lake, mode=WriteMode.MERGE))
+    flow().run(DIA)
+    old = tmp_path / "lake" / "datalake" / _Merge(datetime(2026, 12, 18)).path_by_date()
+    _Merge.FILE = "notas_novas"
+    _one_changed_file(lake, 9.0)
+    assert flow().run(DIA).ok
+    assert pl.read_parquet(old, hive_partitioning=False).height == 3
+
+
+def test_each_file_with_latest_reads_the_last_day_with_files(lake):
+    _one_changed_file(lake, 1.0)  # dia 18
+    flow = _flow(Source.each_file(NotaFiscalCsv, client=lake, window=Window.latest()), Target(_NotaClear, client=lake))
+    assert len(flow().run(date(2026, 12, 21)).files) == 1 and _values(lake) == [1.0]
+
+
+def _raw_file(tmp_path, name):
+    return tmp_path / "lake" / "datalake" / NotaFiscalCsv(datetime(2026, 12, 18)).path_by_file(name)
+
+
+def test_merge_target_goes_on_after_a_bad_file(lake, tmp_path):
+    """O erro do arquivo ruim é o dele, vai para o controle, e os outros são gravados."""
+    class _Merge(_NotaClear):
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.save_by, self.primary_key = SaveByDate(date_reference), ["chave"]
+
+    _seed(lake)
+    _raw_file(tmp_path, RECIBOS["b"]).write_text("chave,valor\nb,xx\n", encoding="utf-8")
+    flow = _flow(Source.each_file(NotaFiscalCsv, client=lake), Target(_Merge, client=lake, mode=WriteMode.MERGE))
+    with pytest.raises(PipelineFailed) as failed:
+        flow().run(DIA)
+    assert failed.value.exit_code == 3
+    assert sorted(f["status"] for f in failed.value.run_result.files) == ["failed", "success", "success"]
+    assert sorted(_Merge(datetime(2026, 12, 18)).read_data_by_date(lake, MASK)["chave"]) == ["a", "c"]
+    assert sorted(r["status"] for r in _control(tmp_path)) == ["failed", "success", "success"]
+
+
+def test_file_renamed_twice_with_a_locked_output_leaves_one_output(lake, tmp_path, in_use):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    _one_changed_file(lake, 2.0)
+    in_use[0] = True
+    with pytest.raises(PipelineFailed):
+        _notas(lake)().run(DIA)
+    in_use[0] = False
+    _raw_file(tmp_path, RECIBOS["a"]).rename(_raw_file(tmp_path, "nota_b.csv"))
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0] and len(_control(tmp_path)) == 1
+    _raw_file(tmp_path, "nota_b.csv").rename(_raw_file(tmp_path, "nota_c.csv"))
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0] and len(_control(tmp_path)) == 1
+
+
+def test_two_equal_files_with_a_new_mask_key_leave_two_outputs(lake, tmp_path):
+    for name in ("nota_a.csv", "nota_b.csv"):
+        NotaFiscalCsv(datetime(2026, 12, 18)).write_data_by_file(pl.DataFrame({"chave": ["a"], "valor": [1.0]}), name, lake, MASK)
+    _notas(lake)().run(DIA)
+    _notas(lake, mask_key=MaskKey("outra-chave-com-mais-de-16", origin="teste"))().run(DIA)
+    assert _values(lake) == [1.0, 1.0] and len(_control(tmp_path)) == 2
+
+
+@pytest.mark.parametrize("reprocess", [True, False])
+def test_same_entity_by_file_and_whole_keeps_the_control(lake, tmp_path, reprocess):
+    """A leitura inteira ao lado gravava por cima do registro de cada arquivo, e o run seguinte os via como alterados."""
+    class _Compara(_Copia):
+        def __init__(self, notas, historico):
+            ProcessStep.__init__(self, reads=[notas, historico])
+            self.notas, self.historico = notas, historico
+
+        def execute(self, data):
+            data.read(self.historico)
+            return data.read(self.notas)
+
+    def run():
+        config = PipelineConfig(name="fiscal_nota_clear", logger=recording_logger(), success_message="Success: teste.",
+                                error_message="Error: teste.", mask_key=MASK)
+        config.notas = Source.each_file(NotaFiscalCsv, client=lake)
+        config.historico = Source(NotaFiscalCsv, client=lake, window=Window.days(3), optional=True)
+        config.target = Target(_NotaClear, client=lake)
+        return FlowBuilder(config, steps=[_Compara(config.notas, config.historico)], stop_on_file_error=False,
+                           reprocess_changed_files=reprocess).run(DIA)
+
+    _seed(lake)
+    assert len(run().files) == 3
+    assert run().files == () and len(_values(lake)) == 3
+
+
+def test_crash_after_the_write_and_file_gone_leaves_one_output(lake, tmp_path, monkeypatch):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    _one_changed_file(lake, 2.0)
+
+    def stop(self, item, paths):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(EachFileRun, "_remove_outputs", stop)
+        with pytest.raises(KeyboardInterrupt):
+            _notas(lake)().run(DIA)
+    _raw_file(tmp_path, RECIBOS["a"]).unlink()
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]  # a corrigida já está no controle
+    _one_changed_file(lake, 3.0)  # voltou, com outro conteúdo
+    assert _notas(lake, reprocess_changed_files=True)().run(DIA).ok and _values(lake) == [3.0]
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt(), ConnectionError("x")], ids=["queda", "rede"])
+@pytest.mark.parametrize("old_control", [False, True], ids=["controle de agora", "controle de antes"])
+def test_crash_after_the_old_output_is_gone_keeps_the_last_one(lake, tmp_path, monkeypatch, failure, old_control):
+    """Era: a saída antiga já tinha sido apagada, e o run seguinte apagava também a nova. O alvo ficava vazio, com exit 0."""
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    _one_changed_file(lake, 2.0)
+    real_record, real_ahead = FileLedger.record, EachFileRun._write_ahead
+
+    def crash(self, record, *args, **kwargs):
+        if record.status == "success":
+            raise failure
+        return real_record(self, record, *args, **kwargs)
+
+    def once(self, *args):
+        return None if len(args) == 8 else real_ahead(self, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FileLedger, "record", crash)
+        if old_control:
+            patch.setattr(EachFileRun, "_write_ahead", once)
+        with pytest.raises((KeyboardInterrupt, PipelineFailed)):
+            _notas(lake, reprocess_changed_files=True)().run(DIA)
+    assert _values(lake) == [2.0]
+    _raw_file(tmp_path, RECIBOS["a"]).unlink()
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]
+    assert _notas(lake)().run(DIA).ok and _values(lake) == [2.0]
+    [row] = _control(tmp_path)
+    assert row["status"] == "success" and row["output_path"].endswith("/" + _clear_names(tmp_path)[0])
+
+
+def test_retry_that_fails_after_a_crash_keeps_the_last_output(lake, tmp_path, monkeypatch, broken):
+    _one_changed_file(lake, 1.0)
+    _notas(lake)().run(DIA)
+    _one_changed_file(lake, 2.0)
+    real_record = FileLedger.record
+
+    def crash(self, record, *args, **kwargs):
+        if record.status == "success":
+            raise KeyboardInterrupt
+        return real_record(self, record, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FileLedger, "record", crash)
+        with pytest.raises(KeyboardInterrupt):
+            _notas(lake, reprocess_changed_files=True)().run(DIA)
+    broken(True)
+    with pytest.raises(PipelineFailed):
+        _notas(lake)().run(DIA)
+    assert _values(lake) == [2.0]

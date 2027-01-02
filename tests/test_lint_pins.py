@@ -90,5 +90,7 @@ def test_workflows_install_only_what_is_locked_by_hash():
     for path in (ROOT / ".github" / "workflows").glob("*.yml"):
         for line in path.read_text(encoding="utf-8").splitlines():
             if re.search(r"\bpip install\b", line) and not line.strip().startswith("#"):
-                assert "--require-hashes" in line or "--no-deps -e ." in line, f"{path.name}: {line.strip()}"
+                assert "--require-hashes" in line or "--no-deps --no-build-isolation -e ." in line, f"{path.name}: {line.strip()}"
+            if "python -m build" in line:  # isolado, ele baixa o setuptools do dia
+                assert "--no-isolation" in line, f"{path.name}: {line.strip()}"
             assert not re.search(r"\bnpm (install|i)\b", line), f"{path.name}: use npm ci"

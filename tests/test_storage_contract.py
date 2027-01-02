@@ -394,7 +394,7 @@ def test_database_connections_hide_values_and_require_tls(sdk):
 
 def test_sql_server_uses_managed_identity_without_a_password(sdk):
     TSQLConfig.from_env({"MSSQL_HOST": "h"}, "dw")
-    assert sdk.url["query"]["Authentication"] == "ActiveDirectoryMsi" and sdk.url["password"] is None
+    assert sdk.url["query"]["authentication"] == "ActiveDirectoryMsi" and sdk.url["password"] is None
     TSQLConfig.from_env({"MSSQL_HOST": "h", "MSSQL_USER": "id", "MSSQL_AUTHENTICATION": "ActiveDirectoryMsi"}, "dw")
     assert sdk.url["username"] == "id" and sdk.url["password"] is None
     TSQLConfig.from_env({"MSSQL_HOST": "h", "MSSQL_USER": "u", "MSSQL_TRUST_SERVER_CERTIFICATE": "yes"}, "dw", Vault())

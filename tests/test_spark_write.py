@@ -20,6 +20,8 @@ from daedaluspy.lib_template.data.base import (
     DriverCheck,
     HandlerFactory,
     LocalContainer,
+    LocalStorageProvider,
+    Rule,
     SaveByDate,
     SparkWriter,
     StorageError,
@@ -338,6 +340,119 @@ def test_personal_key_matches_what_is_saved_as_token(lib, lake, motor):  # noqa:
         write(_rows(6, apelido=["outra"]), WriteMode.APPEND)
 
 
+def _com_regra(attribute, rule, kind=str, column_rules=()):
+    """Um saldo com uma regra sobre a coluna pessoal, que no arquivo só existe em token."""
+    class Conta(BaseEntity):
+        """Conta."""
+
+        class Columns:
+            CONTA = Column("conta", int, nullable=False)
+            TITULAR = Column("titular", kind, rules=list(column_rules),
+                             personal=Personal(Category.IDENTIFIER, purposes=[FATURAMENTO]))
+
+        def __init__(self, date_reference: datetime):
+            self.data_layer = DataLayerOptions.CLEAR
+            self.path_prefix, self.filename = "contas/regra", "regra"
+            self.file_handler = HandlerFactory.get_file_handler("parquet")
+            self.storage_provider = AzureStorageProvider(container="datalake")
+            self.save_by = SaveByDate(date_reference)
+            self.primary_key = (self.Columns.CONTA,)
+
+    if rule is not None:
+        setattr(Conta, attribute, rule)
+    return Conta
+
+
+def _repetido(self, df):
+    """Titular repetido."""
+    return df.filter(pl.col("titular").is_duplicated())
+
+
+def _de_teste_na_coluna(values):
+    return values.str.contains("TESTE")
+
+
+def _igual(values):
+    return values.is_duplicated()
+
+
+def _curto_demais(values):
+    return values.str.len_chars() < 3
+
+
+def _nome_curto(values):
+    return values.str.len_chars() < 5
+
+
+def _de_teste(self, df):
+    """Titular de teste."""
+    return df.filter(pl.col("titular").str.contains("TESTE"))
+
+
+def _no_futuro(self, df):
+    """Data no futuro."""
+    return df.filter(pl.col("titular") > date(2026, 12, 18))
+
+
+@pytest.mark.parametrize("mode", [WriteMode.APPEND, WriteMode.MERGE])
+@pytest.mark.parametrize("rule, kind, column_rules, first, bad, good, message", [
+    (check()(_repetido), str, (), NOME, NOME, NOME_2, "Titular repetido"),
+    (None, str, (rules.unique(),), NOME, NOME, NOME_2, "unique"),
+    (None, str, (Rule("nome_curto", "proprio", _nome_curto),), NOME, "Ana", NOME_2, "nome_curto"),
+    (check()(_de_teste), str, (), NOME, "Conta TESTE", NOME_2, "Titular de teste"),
+    (check(each_row=True)(_de_teste), str, (), NOME, "Conta TESTE", NOME_2, "Titular de teste"),
+    (check(each_row=True)(_no_futuro), date, (), date(1990, 1, 1), date(2030, 1, 1), date(1991, 1, 1), "Data no futuro"),
+], ids=["repetido", "unique", "regra própria", "valor", "por linha", "data"])
+@pytest.mark.filterwarnings("ignore::daedaluspy.lib_template.data.base.DriverCheck")
+def test_rule_on_a_personal_column_sees_old_and_new_rows(lib, lake, mode, rule, kind, column_rules, first, bad, good, message):  # noqa: F811
+    """Era: a linha nova aberta nunca era igual ao token da antiga, e o Spark gravava o repetido sem aviso."""
+    entity = _com_regra("regra", rule, kind, column_rules)
+    entity(DAY).write_data_by_date(pl.DataFrame({"conta": [1], "titular": [first]}), lake, MASK)
+    with pytest.raises(ContractError, match=message) as error:
+        _write(lib, lake, pl.DataFrame({"conta": [2], "titular": [bad]}), entity, mode)
+    assert str(bad) not in str(error.value)
+    _write(lib, lake, pl.DataFrame({"conta": [3], "titular": [good]}), entity, mode)
+    got = entity(DAY).read_data_by_date(lake, MASK).sort("conta")
+    assert got["conta"].to_list() == [1, 3] and all(token.startswith("h1:") for token in got["titular"])
+
+
+@pytest.mark.parametrize("bad", ["TESTE", "Io"])
+def test_two_rules_with_the_same_name_both_count(lib, lake, bad):  # noqa: F811
+    """Era: só a última regra de cada nome valia, e a linha que a primeira recusa era gravada sem aviso."""
+    same = (Rule("f", "proprio", _de_teste_na_coluna), Rule("f", "proprio", _curto_demais))
+    entity = _com_regra("mesmo_nome", None, str, same)
+    entity(DAY).write_data_by_date(pl.DataFrame({"conta": [1], "titular": [NOME]}), lake, MASK)
+    with pytest.raises(ContractError, match="f falhou"):
+        _write(lib, lake, pl.DataFrame({"conta": [2], "titular": [bad]}), entity, WriteMode.APPEND)
+
+
+def test_rule_on_the_token_counts_beside_another_of_the_same_name(lib, lake):  # noqa: F811
+    """Era: a regra que vale no token era pulada, porque outra de mesmo nome já tinha rodado no valor aberto."""
+    same = (Rule("f", "proprio", _de_teste_na_coluna), Rule("f", "proprio", _igual, applies_to_masked=True))
+    entity = _com_regra("token", None, str, same)
+    entity(DAY).write_data_by_date(pl.DataFrame({"conta": [1], "titular": [NOME]}), lake, MASK)
+    with pytest.raises(ContractError, match="f falhou"):
+        _write(lib, lake, pl.DataFrame({"conta": [2], "titular": [NOME]}), entity, WriteMode.APPEND)
+
+
+@pytest.mark.filterwarnings("ignore::daedaluspy.lib_template.data.base.DriverCheck")
+def test_whole_check_reads_the_saved_rows_in_the_type_of_the_contract(lib, lake):  # noqa: F811
+    """Era: a coluna gravada como texto, e hoje inteira no contrato, chegava como texto à regra, que parava."""
+    def alto(self, df):
+        """Saldo alto demais."""
+        return df.filter(pl.col("saldo") > 5)
+
+    def entity(kind, rule):
+        found = _com_regra("regra", rule)
+        found.Columns.SALDO = Column("saldo", kind)
+        return found
+
+    entity(str, None)(DAY).write_data_by_date(pl.DataFrame({"conta": [1], "titular": [NOME], "saldo": ["1"]}), lake, MASK)
+    now = entity(int, check()(alto))
+    _write(lib, lake, pl.DataFrame({"conta": [2], "titular": [NOME_2], "saldo": [2]}), now, WriteMode.APPEND)
+    assert now(DAY).read_data_by_date(lake, MASK).sort("conta")["saldo"].to_list() == [1, 2]
+
+
 class SaldoComRegraQuebrada(Saldo):
     """A regra falha com o texto do valor na exceção."""
 
@@ -355,3 +470,32 @@ def test_error_inside_a_rule_never_shows_the_value(lib, lake, motor):  # noqa: F
         else:
             SaldoComRegraQuebrada(DAY).write_data_by_date(_rows(1, 2), lake, MASK)
     assert "Canarina" not in str(error.value) and error.value.__cause__ is None
+
+
+def test_raw_keeps_the_column_the_contract_does_not_declare(lib, lake):  # noqa: F811
+    """O raw é o dado de origem: acrescentar pelo Spark não pode apagar a coluna que já estava lá."""
+    seen = {"observacao": ["veio da origem"], "quando": [datetime(2026, 12, 18, 23, 30)], "lista": [[1, 2]]}
+    _write(lib, lake, _rows(1, **seen), entity=SaldoRaw)
+    for number, mode in ((2, WriteMode.APPEND), (3, WriteMode.MERGE)):
+        _write(lib, lake, _rows(number, observacao=[f"linha {number}"]), entity=SaldoRaw, mode=mode)
+    files = [p for p in _files(lake) if p.endswith(".parquet")]
+    kept = pl.concat([pl.read_parquet(io.BytesIO(lake.read_bytes(p))) for p in files], how="diagonal_relaxed").sort("conta")
+    assert kept["observacao"].to_list() == ["veio da origem", "linha 2", "linha 3"]
+    assert kept["quando"][0] == datetime(2026, 12, 18, 23, 30) and kept["lista"][0].to_list() == [1, 2]
+
+
+@pytest.mark.parametrize("before, sql, expected", [
+    ([{"cidade": "SP", "uf": "SP"}], "named_struct('uf', 'RJ', 'cidade', 'Niterói', 'pais', 'BR')",
+     [{"cidade": "SP", "uf": "SP", "pais": None}, {"cidade": "Niterói", "uf": "RJ", "pais": "BR"}]),
+    ([[1, 2]], "array(3, 4)", [[1, 2], [3, 4]]),
+    ([123456789012345677], "5", [123456789012345677, 5]),
+], ids=["campo novo", "lista", "inteiro"])
+def test_append_keeps_the_nested_value_and_the_big_number(lib, tmp_path, before, sql, expected):  # noqa: F811
+    """O que o Spark gravaria ao acrescentar: o campo entra pelo nome, e nenhum número muda."""
+    client = LocalStorageProvider(tmp_path, "datalake").client()
+    entity, writer = SaldoRaw(DAY), SparkWriter(lib.spark)
+    entity.write_data_by_date(_rows(1, extra=before), client, MASK)
+    arrived = lib.spark.createDataFrame(_rows(2).to_pandas()).selectExpr("*", f"{sql} as extra")
+    combined = writer._combined(entity, arrived, entity.path_by_date(), client, "append", MASK)
+    saved = writer._output(entity, combined, None, set()).orderBy("conta").toArrow().to_pylist()
+    assert [row["extra"] for row in saved] == expected

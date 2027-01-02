@@ -253,7 +253,11 @@ def _load_lib(path: Path) -> LibInfo:
                 except Exception as exc:  # declaração inválida vira finding (DPY002)
                     entity.error = _error(exc)
                 info.entities.append(entity)
-    info.policies = _load_lib_policies(path.name)
+    try:
+        info.policies = _load_lib_policies(path.name)
+    except Exception as exc:  # política que não carrega não pode sumir: o check sairia verde sem ela
+        info.error = f"governance/policies.py: {_error(exc)}"
+        info.import_error = _import_location(exc) or f"{path.name}/governance/policies.py"
     return info
 
 
@@ -261,8 +265,10 @@ def _load_lib_policies(lib: str) -> List[Any]:
     try:
         module = importlib.import_module(f"{lib}.governance.policies")
         rule_cls = importlib.import_module(f"{lib}.governance.types").PolicyRule
-    except ModuleNotFoundError:
-        return []
+    except ModuleNotFoundError as exc:
+        if exc.name in (f"{lib}.governance", f"{lib}.governance.policies", f"{lib}.governance.types"):
+            return []  # a lib não tem políticas próprias
+        raise
     return [value for value in vars(module).values() if isinstance(value, rule_cls)]
 
 

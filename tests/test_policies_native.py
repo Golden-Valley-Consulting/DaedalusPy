@@ -475,3 +475,12 @@ def test_every_native_code_is_covered():
     assert len(native) == 19
     missing = [code for code in native if f'"{code}"' not in source]
     assert not missing, missing
+
+
+def test_company_policy_that_does_not_load_is_an_error(governed, cli_runner):
+    """Sem o pacote que a política importa, o check sairia verde sem ter rodado a política."""
+    path = governed / "shop" / "governance" / "policies.py"
+    path.write_text("import biblioteca_que_falta\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+    result = cli_runner(["check"])
+    said = result["stdout"] + result["stderr"]
+    assert result["returncode"] != 0 and "policies.py" in said and "biblioteca_que_falta" in said

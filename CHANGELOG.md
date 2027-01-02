@@ -5,7 +5,7 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
-## [2.3.0] - 2026-12-30
+## [2.3.0] - 2027-01-02
 
 O Unity Catalog foi testado num workspace real do Azure Databricks, em serverless, depois da 2.2.0. As outras plataformas com
 catálogo continuam testadas só em motores locais: veja os limites em `docs/tables.md`.
@@ -45,10 +45,11 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 
 ### Segurança
 - **`pyarrow` a partir da 26.0.1.** Nas versões anteriores, um Parquet malicioso pode executar código (GHSA-9v8h-qqgm-4m35).
-  Confira também a versão do `pyarrow` no cluster onde a sua lib roda.
+  O `requirements.txt` da lib gerada continua aceitando as anteriores (`pyarrow>=14.0.1`), porque a versão quem define é o cluster: confira a
+  que está instalada onde a sua lib roda e, se ele aceitar, suba o mínimo.
 - O aviso de segredo lido de variável de ambiente fora de desenvolvimento é um texto fixo: nada do ambiente entra no log.
 - No repositório: o gitleaks roda antes de cada commit, um teste recusa qualquer texto com formato de credencial, e o CI e a publicação
-  só instalam dependências travadas por hash.
+  só instalam dependências travadas por hash, inclusive o `setuptools`, que monta o pacote.
 
 ### Corrigido
 - **Iceberg e Glue locais no Windows**: toda gravação no catálogo local (`LAKE_LOCAL_ROOT`) falhava com `OSError`, porque o endereço
@@ -57,6 +58,50 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   trabalho e então caía com o código 134 (Python 3.10) ou não encerrava nunca (Python 3.13). Rode `daedaluspy upgrade` na lib.
 - **Id da execução cortado no log**: cerca de 1 em cada 60 ids tem dígitos com forma de telefone ou cartão, e a limpeza de dado
   pessoal os trocava por `***`. O log não casava com a execução, e o monitor podia contá-la duas vezes. Rode `daedaluspy upgrade` na lib.
+- **Managed identity no SQL Server, no Synapse e no Fabric**: sem usuário, a conexão era recusada pelo driver ODBC. A
+  correção foi conferida no texto enviado ao driver, não em conta real.
+- **Inteiro acima de 2^53** não é mais arredondado na conversão para o tipo do contrato.
+- **Raw pelo Spark** mantém a coluna que a origem mandou e o contrato não declara, como já fazia nos outros motores.
+- **Arquivo a arquivo**: a saída antiga que não pôde ser apagada fica anotada e é apagada no run seguinte, em vez de deixar o dado em dobro.
+  O arquivo que falhou e foi corrigido na origem volta a ser processado, mesmo com `reprocess_changed_files=False`.
+  Isso vale também para o arquivo renomeado, para a chave de máscara trocada e para o arquivo que saiu da origem. `Window.latest()` na fonte
+  arquivo a arquivo lê a última data com arquivo; antes, lia só o dia do run.
+  O controle aponta a saída nova antes de a antiga ser apagada: uma queda entre as duas não deixa o alvo sem saída.
+  Um arquivo com erro não para mais os outros quando o alvo é MERGE, e a mesma entidade pode ser lida inteira e arquivo a arquivo no mesmo pipeline.
+- **`optional` com `Window.latest()`**: a fonte ainda sem partição entra vazia, em vez de parar o run.
+- **`--exclude`** tira mesmo o pipeline. Se a entidade que ele grava continuava na seleção, `run`, `build` e `backfill` o executavam. O
+  comando que o `backfill` sugere para reprocessar as datas que falharam também leva o `--exclude`.
+- **Lista e campo aninhado no Spark**: a coluna que a lib lê e entrega ao step do Spark continua lista ou estrutura. Antes, virava texto.
+  A coluna binária também chega como binária.
+- **Erro do Spark com valor do dado**: o Spark só faz a conta depois do step, e a mensagem do erro ia inteira para o `run_results.json` e para o
+  controle. Agora sai só o tipo do erro, também no `run --until`.
+- **APPEND e MERGE** não mudam mais o que já estava gravado: inteiro grande, `Decimal`, texto de CSV e campo aninhado voltam iguais.
+- **Excel**: número com mais de 15 dígitos e texto que começa com `=` são gravados e lidos sem mudança. O número grande fica na planilha
+  como texto, porque o Excel o arredondaria: uma soma na planilha não o conta.
+- **Retenção e eliminação de titular em Excel** não mudam mais as outras linhas. O CPF e o CEP gravados como texto viravam número, sem o zero à
+  esquerda, e a pessoa não era mais achada no pedido seguinte.
+- **APPEND e MERGE com coluna pessoal** de data ou número funcionam em clear e model. Antes, paravam no contrato.
+  O `@check` que olha o alvo inteiro e usa uma coluna dessas pede `each_row=True`: nas linhas já gravadas só há o valor mascarado.
+- **`@check` e `unique` em coluna pessoal, no APPEND e no MERGE em arquivo**: a mesma pessoa em dois runs é reconhecida, também no Spark. Antes, a
+  linha nova chegava aberta ao lado da antiga mascarada, e o repetido era gravado sem aviso.
+  No `@check`, com máscara `PARTIAL` ou `REDACT`, que não distingue pessoas, sai o aviso `MaskedComparison` no lugar da recusa. Ele sai também
+  quando a regra acusa o próprio valor mascarado e por isso não dá para conferir a repetição.
+  O `unique` recusa o texto repetido em qualquer máscara: nessas colunas, use `HMAC`.
+- **Coluna pessoal decimal no Polars 1.30**, a versão mínima: a máscara parava com "not yet implemented".
+- **Valor padrão de coluna** (`default`) entra no tipo do contrato, sem truncar.
+- **MERGE em banco que não diferencia maiúscula** (SQL Server, Synapse, Fabric e MySQL): `001A` não apaga mais `001a`. No MySQL, o MERGE inteiro
+  fica numa transação só.
+- **Retenção com linha sem data de partição**, gravada por fora da lib: a retenção trata as outras e termina com falha, que aponta a linha. Não
+  alcança mais o resto da tabela.
+  A busca de titular numa tabela assim sai como incompleta, nunca como "não encontrado", e o `audit cloud` sai como "não verificado".
+- **`governance quality`**: uma entidade só com `freshness` medida não é mais aprovada.
+- **Política da empresa que não carrega** agora é erro no `check`. Antes, as regras dela ficavam de fora sem aviso.
+  Uma `@policy` com o código de outra também é erro.
+- **Projeto dentro de uma pasta `tests` ou `governance`**: o nome da pasta de cima não desliga mais a varredura de privacidade.
+- **Lib em submódulo git**, ou inteira ignorada pelo git, também passa pela varredura de privacidade do `check`. O submódulo
+  que não foi baixado sai como aviso.
+- **`create-step`**: o teste gerado importa a fonte com o apelido do config, e a descrição que quebraria o `steps.py` é recusada.
+  Fonte repetida no `--reads` entra uma vez só. O `create-pipeline` recusa fonte com nome que o código gerado já usa, como `target` ou `data`.
 - **README do pipeline com Fabric Warehouse**: mostra `FabricWarehouseConfig.from_env(..., database=...)`. O nome antigo, `warehouse=`,
   parava com `TypeError`.
 - **Segredos no Synapse com Spark 3.5**: a leitura do Key Vault com linked service falhava, porque o `notebookutils` novo não o

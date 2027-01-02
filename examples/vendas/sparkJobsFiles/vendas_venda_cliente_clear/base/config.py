@@ -1,4 +1,4 @@
-# daedaluspy-template: base/config.py v2.3.0 sha256:4b3b1bd93185ccea
+# daedaluspy-template: base/config.py v2.3.0 sha256:3cda3df69c8d451a
 """
 O que o config.py do pipeline declara: ``PipelineConfig``, ``Engine``, ``Source``, ``Target``, ``Window`` e
 ``WriteMode``.
@@ -10,10 +10,12 @@ import inspect
 import logging
 import re
 import sys
+import traceback
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from functools import partial
+from pathlib import Path
 from types import MappingProxyType
 from typing import (
     Any,
@@ -313,6 +315,40 @@ def raise_read_failure(exc: BaseException, entity: Any, path: str, label: Option
 _POLARS_VALUES = re.compile(r"(\bout of \d+ values:)\s*\[.*", re.DOTALL)
 
 
+def _code_location(exc: BaseException, step: Optional[type]) -> str:
+    """``steps.py:21``: a última linha do arquivo do step no traceback (o código do usuário, nunca dado)."""
+    if step is None:
+        return ""
+    try:
+        source = inspect.getsourcefile(step)
+    except TypeError:
+        return ""
+    frames = [f for f in traceback.extract_tb(exc.__traceback__) if source and f.filename == source]
+    return f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
+
+
+def _closed_error(
+    exc: BaseException, origin: str, step: Optional[type], identifiers: Sequence[Identifier] = ()
+) -> str:
+    """Erro de um step que leu dado aberto de fora do lake mascarado."""
+    where = ", ".join(part for part in (_code_location(exc, step), _position(exc)) if part)
+    shown = verbose_text(str(exc), identifiers)
+    verbose_log.debug("%s %s (%s): %s", type(exc).__name__, origin, where or "-", shown)
+    return (
+        f"{type(exc).__name__} {origin}"
+        + (f" ({where})" if where else "")
+        + "; o texto da exceção não é guardado (pode ter valor do dado de origem): rode com --verbose "
+        "para vê-lo no terminal"
+    )
+
+
+def own_error(exc: BaseException) -> bool:
+    """A exceção é da lib ou do pipeline base, que já escrevem a mensagem sem valor do dado?"""
+    lib = BaseEntity.__module__.rpartition(".data.base.")[0]
+    bases = (__name__.rpartition(".")[0], *(f"{lib}.{part}" for part in ("data.base", "config", "governance", "tools")))
+    return type(exc).__module__.startswith(tuple(f"{base}." for base in bases))
+
+
 def guarded_text(
     exc: BaseException, source_paths: Optional[Mapping[str, str]], identifiers: Sequence[Identifier] = ()
 ) -> str:
@@ -571,7 +607,7 @@ class Source(_EntityAtDate):
         window = self.window or Window.day()
         days = window.dates(date_reference)
         if window.kind == "latest":
-            days = [self._latest_day(sample, date_reference, client)]
+            days = self._latest_day(sample, date_reference, client)
         attempts = []
         for day in days:
             entity = self.entity_for(day)
@@ -611,7 +647,8 @@ class Source(_EntityAtDate):
         folder = _located(f"{sample.partition_prefix()}/", sample, client)
         return SourceNotFound(f"Fonte {self.label}: nenhum arquivo da janela em {folder}", entity=self.entity)
 
-    def _latest_day(self, sample: BaseEntity, date_reference: date, client: Any) -> date:
+    def _latest_day(self, sample: BaseEntity, date_reference: date, client: Any) -> List[date]:
+        """A última data com dado, numa lista. Vazia se não há nenhuma e a fonte é ``optional``."""
         prefix = sample.partition_prefix()
         found = []
         if sample.is_table:
@@ -622,12 +659,14 @@ class Source(_EntityAtDate):
                 day = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
                 if day <= date_reference:
                     found.append(day)
+        if not found and self.optional:
+            return []
         if not found:
             raise SourceNotFound(
                 f"Fonte {self.label}: nenhuma partição até {date_reference} em "
                 f"{_located(prefix, sample, client)}/", entity=self.entity
             )
-        return max(found)
+        return [max(found)]
 
     def _file_attempts(
         self, entity: BaseEntity, client: Any, mask_key: Optional[MaskKey], names: Optional[SourceNamer] = None
@@ -741,13 +780,15 @@ class Target(_EntityAtDate):
     def _combine(
         self, entity: BaseEntity, mask_key: Optional[MaskKey], existing: pl.DataFrame, new: pl.DataFrame
     ) -> pl.DataFrame:
+        opened = entity.open_rows(to_polars(new), existing)
+        new = entity.as_saved(opened, mask_key)
         if self.mode is WriteMode.MERGE:
             keys = [str(k) for k in entity.primary_key]
             position = "__daedalus_posicao__"
             arriving = entity.comparable_keys(new, mask_key)
             current = key_texts(existing, keys).with_row_index(position)
             existing = existing[current.join(key_texts(arriving, keys), on=keys, how="anti")[position].sort()]
-        return with_attrs(concat_frames([existing, new]), frame_attrs(new))  # type: ignore[no-any-return]
+        return entity.join_saved(existing, opened, new)
 
 
 def _checked_name(label: str, name: Any) -> str:

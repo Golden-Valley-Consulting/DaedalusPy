@@ -69,6 +69,12 @@ O pipeline guarda o que já processou em `_control/<pipeline>/arquivos.parquet`,
 de origem aparece ali só por uma chave HMAC do caminho, nunca pelo nome. Se o processo cair no meio
 de uma gravação, a próxima execução apaga a saída incompleta e processa o arquivo de novo.
 
+Se a saída antiga não puder ser apagada (arquivo aberto, falta de permissão), o run falha e avisa que o alvo está com linhas repetidas.
+O controle guarda o caminho dela, e a próxima execução tenta de novo.
+
+Com `WriteMode.MERGE`, a partição tem as linhas de todos os arquivos. A linha que saiu de um arquivo corrigido na origem continua no
+alvo: o MERGE só troca as chaves que chegaram.
+
 ## Mensagens de erro
 
 O step lê o arquivo de origem aberto, e o texto de uma exceção pode trazer um valor dele. Por isso
@@ -79,6 +85,8 @@ foi você: não ponha valor do dado nela.
 ## Limites
 
 - Um pipeline tem no máximo uma fonte `Source.each_file`.
+- Não rode o mesmo pipeline duas vezes ao mesmo tempo para a mesma data: os dois processariam os mesmos arquivos. No agendador, limite a uma
+  execução por vez.
 - Projeto vindo da 2.0 tem saídas com o nome de origem. Veja
   [Atualização](upgrade.md#confira-os-pipelines-arquivo-a-arquivo).
 

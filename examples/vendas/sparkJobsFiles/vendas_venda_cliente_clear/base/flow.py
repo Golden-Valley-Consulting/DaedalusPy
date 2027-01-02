@@ -1,4 +1,4 @@
-# daedaluspy-template: base/flow.py v2.3.0 sha256:607eae4d9e945664
+# daedaluspy-template: base/flow.py v2.3.0 sha256:e9540058ee74ef6c
 """
 ``FlowBuilder``: lê as fontes, roda os steps na ordem e grava o alvo; ``RunResult`` e ``RunSummary`` contam o
 que houve.
@@ -502,8 +502,15 @@ class FlowBuilder:
     def _record_source_names(self) -> None:
         """Guarda no controle os nomes novos da leitura inteira, depois que o alvo foi gravado."""
         if self._names is not None and self._names.new and self._saved_path:
-            self._names.ledger.record_many(
-                [FileRecord(**{**record.to_dict(), "output_path": self._saved_path}) for record in self._names.new]
+            ledger = self._names.ledger
+            each_file = self.each_file_source() is not None  # a saída é de cada arquivo, e não da leitura inteira
+            path = None if each_file else self._saved_path
+            ledger.record_many(
+                [
+                    FileRecord(**{**record.to_dict(), "output_path": path})
+                    for record in self._names.new
+                    if ledger.get(record.source_key) is None  # o que o arquivo a arquivo acabou de registrar fica
+                ]
             )
             self._names.new = []
 
@@ -529,8 +536,16 @@ class FlowBuilder:
         """Amostra do alvo em montagem (o dado já chega mascarado das fontes)."""
         if self.data is None:
             raise PipelineError("Nada coletado ainda.")
-        target = self._engine.head(self.data.target, rows) if self.data.target is not None else pl.DataFrame()
+        target = self._sample(self.data, rows) if self.data.target is not None else pl.DataFrame()
         return redact_personal(target, self.config.target.entity)  # type: ignore[no-any-return]
+
+    def _sample(self, data: PipelineData, rows: int) -> pl.DataFrame:
+        """As primeiras linhas do alvo. No Spark a conta dos steps só roda aqui, e o erro dela traz o valor do dado."""
+        try:
+            return self._engine.head(data.target, rows)  # type: ignore[no-any-return]
+        except Exception as exc:
+            text = _describe_failure(exc, self._source_paths(), self.identifiers, data.raw_file)
+            raise PipelineError(f"amostra não calculada: {text.removeprefix('FALHOU: ')}") from None
 
     def save(self, file_name: Optional[str] = None, date_reference: Optional[date] = None) -> "FlowBuilder":
         """O único caminho de escrita: descarta colunas de trabalho, valida o contrato e grava o alvo."""
@@ -646,7 +661,9 @@ class FlowBuilder:
                 "failed",
                 started_at,
                 clock,
-                _describe_failure(exc, self._source_paths(), self.identifiers),
+                _describe_failure(
+                    exc, self._source_paths(), self.identifiers, self.data.raw_file if self.data is not None else None
+                ),
                 self._files,
                 exit_code=code,
             )
@@ -843,7 +860,7 @@ class FlowBuilder:
             if args.until:
                 data = flow.run_until(args.until, args.date)
                 print(f"{self.config.name} · {args.date} · até {args.until} (nada gravado)")
-                shown = redact_personal(flow._engine.head(data.target, 10), target.entity)
+                shown = redact_personal(flow._sample(data, 10), target.entity)
                 print(to_pandas(shown).to_string())  # a mesma tabela em texto do daedaluspy run --until
                 return 0
             result = flow.run(args.date, file=args.file)

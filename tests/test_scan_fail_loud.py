@@ -13,6 +13,7 @@ o erro de permissão é simulado no ponto exato em que o sistema operacional o d
 import json
 import logging
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -241,3 +242,65 @@ def test_service_may_parse_a_response_in_memory_but_not_read_a_path():
     assert scan.parse_reads(em_memoria)  # em step, o dado vem pela fonte
     for code in ('pl.read_csv("raw/notas.csv")', "pl.read_parquet(caminho)", 'spark.read.parquet("raw/notas")'):
         assert scan.parse_reads(code, service=True), code
+
+
+@pytest.mark.parametrize("above", ["normal", "tests", "governance"])
+def test_folder_above_the_project_does_not_turn_the_scan_off(tmp_path, above):
+    root = tmp_path / above / "projeto"
+    root.mkdir(parents=True)
+    (root / "ler.py").write_text('import pandas as pd\nx = pd.read_parquet("clear/x.parquet")\nm = "joao.silva@empresa-inventada.com.br"\n')
+    assert [h.file for h in scan.lake_bypass(root, [root], [])] == ["ler.py"]
+    assert [h.kind for h in scan.personal_data(root, [])] == ["e-mail"]
+
+
+def _project_with_a_leak(root):
+    lib = root / "corp_data"
+    lib.mkdir(parents=True)
+    (lib / "ler.py").write_text('import pandas as pd\nx = pd.read_parquet("clear/x.parquet")\nm = "joao.silva@empresa-inventada.com.br"\n')
+    return lib
+
+
+def _git(folder, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],  # noqa: S603, S607
+                   cwd=folder, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("case", ["repositório dentro", "ignorado por cima", "lib ignorada", "lake na raiz", "lake acima"])
+def test_scan_reaches_what_git_does_not_list(tmp_path, monkeypatch, case):
+    root = tmp_path / "casa" / "projeto"
+    lib = _project_with_a_leak(root)
+    if case == "repositório dentro":  # como um submódulo: o git de fora lista só a pasta
+        _git(root, "init")
+        _git(lib, "init")
+        _git(lib, "add", "-A")
+        _git(lib, "commit", "-m", "x")
+    elif case == "ignorado por cima":
+        _git(root.parent, "init")
+        (root.parent / ".gitignore").write_text("projeto/\n")
+    elif case == "lib ignorada":
+        _git(root, "init")
+        (root / ".gitignore").write_text("corp_data/\n")
+        (root / "leia.md").write_text("x")
+    else:
+        monkeypatch.setenv("LAKE_LOCAL_ROOT", str(root if case == "lake na raiz" else root.parent))
+    assert [h.file for h in scan.lake_bypass(root, [lib], [lib])] == ["corp_data/ler.py"]
+    assert [h.kind for h in scan.personal_data(root, [lib])] == ["e-mail"]
+
+
+def test_submodule_that_was_not_cloned_is_a_warning(tmp_path):
+    """Um clone sem --recurse-submodules (o padrão do actions/checkout) prendia a varredura num laço."""
+    theme, project, clone = (tmp_path / name for name in ("tema", "projeto", "clone"))
+    lib = _project_with_a_leak(project)
+    theme.mkdir()
+    (theme / "leia.md").write_text("tema")
+    for folder in (theme, project):
+        _git(folder, "init")
+    _git(theme, "add", "-A")
+    _git(theme, "commit", "-m", "x")
+    _git(project, "-c", "protocol.file.allow=always", "submodule", "add", str(theme), "docs_tema")
+    _git(project, "add", "-A")
+    _git(project, "commit", "-m", "x")
+    _git(tmp_path, "clone", str(project), str(clone))
+    hits = scan.personal_data(clone, [clone / lib.name])
+    assert [(h.file, h.kind) for h in hits] == [("corp_data/ler.py", "e-mail"), ("docs_tema", scan.SKIPPED)]
+    assert [(h.file, h.kind) for h in scan.lake_bypass(clone, [clone / lib.name], [])][-1] == ("docs_tema", scan.SKIPPED)

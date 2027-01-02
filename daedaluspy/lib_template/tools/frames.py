@@ -68,6 +68,8 @@ def each_value(values: pl.Series, func: Callable[[Any], Any], dtype: Any) -> pl.
     if known.is_empty():
         return pl.Series(values.name, [None] * len(values), dtype=dtype)
     found = pl.Series(values.name, [func(value) for value in known.to_list()], dtype=dtype)
+    if values.dtype.is_decimal():  # o Polars 1.30 não cruza decimal com decimal
+        values, known = values.cast(pl.String), known.cast(pl.String)
     return values.replace_strict(known, found, default=None, return_dtype=dtype)
 
 
@@ -133,8 +135,22 @@ def to_pandas(df: Any) -> Any:
     return out
 
 
+def _would_change(name: str, frames: Sequence[pl.DataFrame]) -> bool:
+    """Juntar a coluna no tipo comum mudaria algum valor dela?"""
+    parts = [frame[name] for frame in frames if name in frame.columns and frame.schema[name] != pl.Null]
+    try:
+        kind = pl.concat([part.clear().to_frame() for part in parts], how="vertical_relaxed").schema[name]
+        return not all(part.cast(kind).cast(part.dtype).eq_missing(part).all() for part in parts)
+    except pl.exceptions.PolarsError:
+        return True
+
+
 def concat_frames(frames: Sequence[pl.DataFrame]) -> pl.DataFrame:
-    """Um DataFrame embaixo do outro, pelo nome da coluna; coluna com tipos diferentes vira texto."""
+    """
+    Um DataFrame embaixo do outro, pelo nome da coluna; coluna com tipos diferentes vira texto.
+
+    Número com número continua número só quando nenhum valor muda: um inteiro de 17 dígitos com um real também vai como texto.
+    """
     if len(frames) == 1:
         return frames[0]
     kinds: Dict[str, Set[Any]] = {}
@@ -143,7 +159,8 @@ def concat_frames(frames: Sequence[pl.DataFrame]) -> pl.DataFrame:
             if kind != pl.Null:
                 kinds.setdefault(name, set()).add(kind)
     mixed = {name for name, found in kinds.items()
-             if pl.Object in found or (len({k.base_type() for k in found}) > 1 and not all(k.is_numeric() for k in found))}
+             if pl.Object in found or (len({k.base_type() for k in found}) > 1 and not all(k.is_numeric() for k in found))
+             or (len(found) > 1 and all(k.is_numeric() for k in found) and _would_change(name, frames))}
     aligned = [frame.with_columns([text(frame[name]) for name in frame.columns if name in mixed]) for frame in frames]
     joined: pl.DataFrame = with_attrs(pl.concat(aligned, how="diagonal_relaxed"), frame_attrs(frames[0]))
     return joined
