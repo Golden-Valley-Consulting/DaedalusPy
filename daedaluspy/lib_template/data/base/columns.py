@@ -7,14 +7,10 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal as _PyDecimal
 from decimal import InvalidOperation
 from functools import wraps
+from re import _parser as _sre_parse  # type: ignore[attr-defined]
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import polars as pl
-
-try:  # Python 3.11+
-    from re import _parser as _sre_parse  # type: ignore[attr-defined]
-except ImportError:  # pragma: no cover - Python 3.10
-    import sre_parse as _sre_parse  # type: ignore[no-redef]
 
 from ...governance.masks import (
     EMAIL_PATTERN,

@@ -38,9 +38,13 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
 - Nova página [Visão geral](docs/overview.md), com os objetivos, os papéis, cada entrega e os casos de uso. O README foi reescrito no mesmo
   sentido, em português e em inglês.
 
+### Mudou
+- **Python 3.11 ou superior**, no DaedalusPy e na lib gerada; o CI testa do 3.11 ao 3.15. O 3.10 perdeu o suporte oficial em outubro de
+  2026, e o `pyarrow` sem a falha de segurança abaixo não existe para ele. Quem está no 3.10 fica na 2.2.0. No Databricks, use o Runtime
+  15.4 LTS ou mais novo.
+
 ### Segurança
-- **`pyarrow` a partir da 26.0.1**, no Python 3.11 ou superior. Nas versões anteriores, um Parquet malicioso pode executar código
-  (GHSA-9v8h-qqgm-4m35). O `pyarrow` corrigido não existe para o Python 3.10: quem lê arquivo de terceiros deve usar o 3.11 ou mais novo.
+- **`pyarrow` a partir da 26.0.1.** Nas versões anteriores, um Parquet malicioso pode executar código (GHSA-9v8h-qqgm-4m35).
   Confira também a versão do `pyarrow` no cluster onde a sua lib roda.
 - O aviso de segredo lido de variável de ambiente fora de desenvolvimento é um texto fixo: nada do ambiente entra no log.
 - No repositório: o gitleaks roda antes de cada commit, um teste recusa qualquer texto com formato de credencial, e o CI e a publicação

@@ -80,11 +80,12 @@ class DaedalusArgumentParser(argparse.ArgumentParser):
         if add_help:
             self.add_argument("-h", "--help", action="help", default=argparse.SUPPRESS, help=HELP_TEXT)
 
-    def _get_formatter(self) -> argparse.HelpFormatter:
+    def _get_formatter(self, *args: Any, **kwargs: Any) -> argparse.HelpFormatter:
+        # O argparse do Python 3.15 passa a saída (file) para decidir se usa cor.
         # Quem trocar o formatter_class depois de criar o parser continua com a ajuda em português.
         if not (isinstance(self.formatter_class, type) and issubclass(self.formatter_class, DaedalusHelpFormatter)):
             self.formatter_class = DaedalusHelpFormatter
-        return super()._get_formatter()
+        return super()._get_formatter(*args, **kwargs)
 
     def error(self, message: str) -> NoReturn:
         argument = _ARGUMENT.match(message)
