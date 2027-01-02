@@ -607,7 +607,7 @@ def test_generated_setup_declares_cloud_extras():
     tree = ast.parse(setup)
     (extras_node,) = [n.value for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "EXTRAS"]
     extras = ast.literal_eval(extras_node)
-    assert set(extras) == {"azure", "aws", "gcp", "databricks", "snowflake", "spark", "dotenv",
+    assert set(extras) == {"azure", "aws", "gcp", "databricks", "snowflake", "spark", "dotenv", "step-sql",
                            "delta", "iceberg", "sql", "tsql", "unity", "bigquery", "redshift", "glue"}
     assert any(r.startswith("azure-keyvault-secrets") for r in extras["azure"])
     assert any(r.startswith("snowflake-connector-python>=4.8.1") for r in extras["snowflake"])

@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/handlers.py v2.3.0 sha256:49cd4f2082efeb42
+# daedaluspy-template: data/base/handlers.py v2.4.0 sha256:49cd4f2082efeb42
 """
 Handlers de arquivo: bytes <-> DataFrame (CSV, JSON, Parquet, Excel, ZIP, XML, PDF). A ``HandlerFactory`` fica
 em ``entity.py``.

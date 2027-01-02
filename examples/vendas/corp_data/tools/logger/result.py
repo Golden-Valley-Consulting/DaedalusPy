@@ -1,4 +1,4 @@
-# daedaluspy-template: tools/logger/result.py v2.3.0 sha256:7748020d91f20169
+# daedaluspy-template: tools/logger/result.py v2.4.0 sha256:7748020d91f20169
 """Resultado registrado pelo Logger: status, mensagem, contexto e o correlation_id."""
 from __future__ import annotations
 

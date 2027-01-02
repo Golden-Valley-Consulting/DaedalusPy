@@ -38,6 +38,7 @@ from daedaluspy.lib_template.data.base import (
     DataLayerOptions,
     LocalContainer,
     SparkWriter,
+    SqlWriter,
     StorageError,
     StorageNotFound,
 )
@@ -112,11 +113,12 @@ def utc_timestamp(moment: Optional[datetime] = None) -> str:
 
 
 class Engine(Enum):
-    """Em que biblioteca os steps escrevem: ``POLARS`` (padrão), ``PANDAS`` ou ``SPARK``."""
+    """Onde os steps rodam: ``POLARS`` (padrão), ``PANDAS``, ``SPARK`` ou ``SQL`` (no banco, só com ``SqlStep``)."""
 
     POLARS = "polars"
     PANDAS = "pandas"
     SPARK = "spark"
+    SQL = "sql"
 
 
 def _as_date(value: DateLike) -> date:
@@ -741,12 +743,13 @@ class Target(_EntityAtDate):
         client: Any,
         mask_key: Optional[MaskKey],
         file_name: Optional[str] = None,
-        spark: Optional[SparkWriter] = None,
+        spark: Optional[Union[SparkWriter, SqlWriter]] = None,
     ) -> Tuple[BaseEntity, str]:
         """
         Grava pelo ``write_data_by_*`` do ``save_by`` da entidade, com a chave da máscara que o config recebeu.
 
-        Com ``spark``, ``df`` é um DataFrame do Spark e cada nó grava a sua parte.
+        ``spark`` é quem grava sem trazer o dado para cá: com o Spark, cada nó grava a sua parte; com ``Engine.SQL``, o
+        banco grava o resultado da consulta.
         """
         entity = self.entity_for(date_reference)
         if entity.is_legacy:
@@ -861,7 +864,8 @@ class PipelineConfig:
         if not isinstance(self.tags, tuple) or any(not isinstance(t, str) for t in self.tags):
             raise PipelineConfigError(f"{label}: tags deve ser uma tupla de textos.")
         if not isinstance(self.engine, Engine):
-            raise PipelineConfigError(f"{label}: engine deve ser Engine.POLARS, Engine.PANDAS ou Engine.SPARK.")
+            raise PipelineConfigError(
+                f"{label}: engine deve ser Engine.POLARS, Engine.PANDAS, Engine.SPARK ou Engine.SQL.")
         if self.logger is None:
             raise PipelineConfigError(
                 f"{label}: logger=None. Onde: {label}.__init__. Como corrigir: receba o logger no __init__ e passe "

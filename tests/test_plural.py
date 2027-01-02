@@ -20,7 +20,7 @@ _PATTERN = re.compile(
 # Placeholders que nunca valem 1: constantes e contagens que só aparecem acima de um limite maior que 1.
 _NEVER_ONE = {
     "MIN_KEY_LENGTH", "MIN_MASK_KEY", "MAX_EXECUTE_LINES", "s.execute_lines", "len(days)", "len(producers)",
-    "len(ids)",
+    "len(ids)", "MAX_CHARS",
 }
 @pytest.mark.parametrize(("count", "expected"), [
     (0, "0 linhas"), (1, "1 linha"), (2, "2 linhas"), (-1, "-1 linha"), (1234, "1234 linhas"),

@@ -25,7 +25,7 @@ $ pip install daedaluspy pytest
 $ daedaluspy --version
 ```
 
-Este guia vale para a versão 2.3. Se o `--version` não existir ou mostrar um número menor, atualize:
+Este guia vale para a versão 2.4. Se o `--version` não existir ou mostrar um número menor, atualize:
 `pip install --upgrade daedaluspy`.
 
 ## 2. Crie a lib e diga quem é o dono do dado

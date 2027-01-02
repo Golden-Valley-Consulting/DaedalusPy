@@ -405,3 +405,52 @@ def test_spark_filesystem_write_interrupted_leaves_no_temporary(lib, tmp_path):
     provider.save_data_buffer(b"versao-2", "clear/a.parquet", client)
     assert provider.get_data_buffer("clear/a.parquet", client).getvalue() == b"versao-2"
     assert provider.list_paths("clear", client) == ["clear/a.parquet"]
+
+
+def test_sql_step_on_spark(lib):
+    """O step em SQL no cluster: a fonte e o alvo em montagem viram views da sessão."""
+    import polars as pl
+    from vendas_venda_cliente_clear.base import PipelineData, Source, SparkEngine, SqlStep
+
+    class Soma(SqlStep):
+        """Uma linha por tipo."""
+
+        sql = "SELECT tipo, SUM(valor) AS total FROM {vendas} v GROUP BY tipo -- fim;"
+
+    class SoGrandes(SqlStep):
+        """Só os maiores."""
+
+        sql = "WITH g AS (SELECT * FROM {alvo} WHERE total > 2) SELECT * FROM g;"
+
+    vendas = Source(lib.VendaCliente)
+    data = PipelineData(engine=SparkEngine(lib.spark))
+    data.add(vendas, pl.DataFrame({"tipo": ["a", "a", "b"], "valor": [1, 2, 1]}))
+    Soma(vendas=vendas).run(data)
+    SoGrandes().run(data)
+    assert [tuple(row) for row in data.target.collect()] == [("a", 3)]
+
+
+def test_sql_step_values_on_spark(lib):
+    """O valor do Python chega ao Spark como o próprio texto, e o SQL recusado não chega."""
+    import polars as pl
+    from vendas_venda_cliente_clear.base import PipelineData, Source, SparkEngine, SqlStep
+
+    class Filtra(SqlStep):
+        """Só um tipo."""
+
+        sql = "SELECT * FROM {vendas} v WHERE tipo = {tipo} AND valor > -{minimo}"
+
+    class Arquivo(SqlStep):
+        """Lê fora das fontes."""
+
+        sql = "SELECT * FROM parquet.`/dados`"
+
+    vendas = Source(lib.VendaCliente)
+    attacks = ["d'água", "x' OR '1'='1", "'; DROP TABLE t; --", "''", '"', "{vendas}", "*/ x /*"]
+    data = PipelineData(engine=SparkEngine(lib.spark))
+    data.add(vendas, pl.DataFrame({"tipo": [*attacks, "dágua"], "valor": [1] * (len(attacks) + 1)}))
+    for text in attacks:
+        Filtra(vendas=vendas, tipo=text, minimo=-0).run(data)
+        assert [row["tipo"] for row in data.target.collect()] == [text]
+    with pytest.raises(Exception, match="não é fonte"):
+        Arquivo(vendas=vendas).run(data)

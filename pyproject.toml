@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "daedaluspy"
-version = "2.3.0"
+version = "2.4.0"
 description = "Generates corporate data libraries and modular pipelines, with contracts, governance and masked personal data"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -49,6 +49,7 @@ dev = [
     "jsonschema>=4.0",  # tests/test_schemas.py: valida manifest.json e run_results.json
     "defusedxml>=0.7",  # examples/vendas: o pipeline fiscal lê XML de NF-e recebido de fora
     "openlineage-python>=1.39",  # tests/test_lineage_events.py: confere cada evento com as classes oficiais do padrão
+    "sqlglot>=30.41,<31",  # confere o SQL do SqlStep (tests/test_sql_guard.py)
     "python-dotenv>=1.2.2",  # tests/test_config_env_source.py: EnvSource.DOTENV da config da lib
 ]
 # Testes de nuvem (tests/test_cloud_*.py): SDKs, moto, emulador do GCS e Spark local (Java 17+).

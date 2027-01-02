@@ -3125,7 +3125,9 @@ sqlalchemy-redshift==1.0.0 \
 sqlglot==30.41.0 \
     --hash=sha256:82c34854caa8a70e8d7eb0527fed35a093a0625caa88537dee4ef9bee3d82fec \
     --hash=sha256:fe974bf4560d68a748c2defe14eba2873af6308a16fb43aa482d7539d86ae502
-    # via fakesnow
+    # via
+    #   daedaluspy (pyproject.toml)
+    #   fakesnow
 strictyaml==1.7.3 \
     --hash=sha256:22f854a5fcab42b5ddba8030a0e4be51ca89af0267961c8d6cfa86395586c407 \
     --hash=sha256:fb5c8a4edb43bebb765959e420f9b3978d7f1af88c80606c03fb420888f5d1c7

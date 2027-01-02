@@ -477,3 +477,36 @@ def _until_everywhere(flow, step):
         assert result.exit_code == 1
         shown += str(result.message)
     return shown
+
+
+def test_spark_sql_step_error_never_shows_the_python_value(lib, lake, tmp_path):  # noqa: F811
+    """O erro do Spark repete o SQL já com o valor do Python."""
+    from daedaluspy.lib_template.data.base import DataLayerOptions, HandlerFactory, LocalContainer, SaveByDate
+    from daedaluspy.pipeline_template.base import FlowBuilder, PipelineFailed, Source, SqlStep, Target
+    from tests.lib_fixtures import NotaFiscalCsv
+
+    class Nota(NotaFiscalCsv):
+        """Nota no clear."""
+
+        def __init__(self, date_reference):
+            super().__init__(date_reference)
+            self.data_layer, self.path_prefix, self.filename = DataLayerOptions.CLEAR, "fiscal/nota_clear", "nota_clear"
+            self.file_handler, self.save_by = HandlerFactory.get_file_handler("parquet"), SaveByDate(date_reference)
+
+    class Filtra(SqlStep):
+        """Filtra pelo valor."""
+
+        sql = "SELECT chave, valor FROM {notas} WHERE valor > {nome}"
+
+    client = LocalContainer(tmp_path / "erro", "datalake")
+    Nota(DAY).write_data_by_date(pl.DataFrame({"chave": ["a"], "valor": [1.5]}), client, MASK)
+    lib.spark.conf.set("spark.sql.ansi.enabled", "true")
+    try:
+        config = _config("fiscal_nota_spark_clear", "spark", lib.spark, Source(Nota, client=client), Target(Nota, client=client))
+        with pytest.raises(PipelineFailed) as failed:
+            FlowBuilder(config, steps=[Filtra(notas=config.notas, nome=_PERSON)], run_results_dir=tmp_path / "rr").run(
+                date(2026, 12, 18))
+    finally:
+        lib.spark.conf.unset("spark.sql.ansi.enabled")
+    saved = (tmp_path / "rr" / "run_results.json").read_text(encoding="utf-8")
+    assert "Exception" in saved and "Ficticia" not in saved + str(failed.value)

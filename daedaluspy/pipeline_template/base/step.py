@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import inspect
 import numbers
+import pkgutil
 import re
 import time as _time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import date
 from enum import Enum
 from typing import (
     TYPE_CHECKING,
     Any,
+    ClassVar,
     Dict,
     List,
     Mapping,
@@ -27,6 +30,8 @@ import polars as pl
 from daedaluspy.lib_template.data.base.columns import (
     ContractError,
 )
+from daedaluspy.lib_template.data.base.sql_guard import POLARS_DIALECT, SPARK_DIALECT, SqlQuery, SqlTextError
+from daedaluspy.lib_template.data.base.storage import StorageError, StorageUnsupported
 from daedaluspy.lib_template.governance.masks import (
     REDACTED,
     redact_personal,
@@ -40,7 +45,7 @@ from daedaluspy.lib_template.tools.logger.redact import (
 )
 from daedaluspy.lib_template.tools.text import plural
 
-from .config import _SOURCE_NAME, Source, _closed_error, _is_entity_class, guarded_text
+from .config import _SOURCE_NAME, Engine, PipelineConfig, Source, _closed_error, _is_entity_class, guarded_text
 from .errors import DataCheckFailed, PipelineConfigError, PipelineError, StepFailed, StepReturnError
 
 if TYPE_CHECKING:
@@ -243,6 +248,7 @@ class ProcessStep(ABC):
                     step=type(self),
                     source_paths=data.source_paths,
                     identifiers=data.identifiers,
+                    has_values=bool(getattr(self, "_values", None)),
                 )
                 + _step_hint(exc, self, data),
                 reads=tuple(self.reads),
@@ -264,6 +270,84 @@ class ProcessStep(ABC):
             metrics=tuple(self.__dict__.get("_metrics", ())),
             output=output,
         )
+
+
+class SqlStep(ProcessStep):
+    """
+    Um step escrito em SQL: um ``SELECT`` que devolve o alvo atualizado.
+
+    A subclasse só declara ``sql``: o nome de um arquivo da pasta ``sql/`` do pipeline, ou o próprio texto. Cada fonte
+    entra pelo nome que o flowbuilder deu a ela, entre chaves, já filtrada na data do run; ``{alvo}`` é o alvo::
+
+        class SomaPorTipo(SqlStep):
+            sql = "soma_por_tipo.sql"  # SELECT tipo, SUM(valor) AS valor FROM {vendas} v GROUP BY tipo
+
+        SomaPorTipo(vendas=config.vendas)
+
+    Um valor do Python entra do mesmo jeito, sempre como literal: ``SomaPorTipo(vendas=config.vendas, minimo=10)`` e
+    ``WHERE valor >= {minimo}``. ``{data_run}`` é a data do run. Nunca monte o texto com f-string.
+
+    O mesmo SQL roda no motor do config: Polars, pandas, Spark ou, com ``Engine.SQL``, dentro do banco. Antes, ele é
+    conferido: só lê as fontes do step e só chama função que calcula. ``functions`` declara as funções suas no banco.
+    """
+
+    sql: str = ""
+    functions: ClassVar[Tuple[str, ...]] = ()
+    TARGET: ClassVar[str] = "alvo"
+    RUN_DATE: ClassVar[str] = "data_run"
+
+    def __init__(self, **given: Any) -> None:
+        for name in (self.TARGET, self.RUN_DATE):
+            if name in given:
+                raise PipelineConfigError(f"{type(self).__name__}: '{name}' já é do pipeline; use outro nome.")
+        self._by_name = {name: value for name, value in given.items() if isinstance(value, Source)}
+        self._values = {name: value for name, value in given.items() if not isinstance(value, Source)}
+        super().__init__(reads=list(self._by_name.values()))
+
+    def _query(self, run_date: Any) -> SqlQuery:
+        if isinstance(self.functions, str):
+            raise PipelineConfigError(f"{self.name}: functions é uma tupla: (\"{self.functions}\",).")
+        values = {**self._values, **({} if run_date is None else {self.RUN_DATE: run_date})}
+        return SqlQuery(self.text(), values, tuple(self.functions))
+
+    def review(self, config: PipelineConfig) -> None:
+        """Confere o SQL no dialeto do motor, sem ler nada. O ``daedaluspy check`` e o começo do run passam por aqui."""
+        dialect = {Engine.SPARK: SPARK_DIALECT, Engine.SQL: None}.get(config.engine, POLARS_DIALECT)
+        if dialect is None:
+            provider = config.target.entity.sample().storage_provider
+            dialect = "redshift" if provider.provider_name == "redshift" else "snowflake"
+        try:
+            self._query(date.min).review(dialect, [*self._by_name, self.TARGET])
+        except (SqlTextError, StorageUnsupported) as exc:
+            raise PipelineConfigError(f"{self.name}: {exc}") from None
+
+    def text(self) -> str:
+        """O SQL do step, do arquivo ou da própria classe."""
+        given = self.sql.strip()
+        if not given:
+            raise PipelineConfigError(
+                f"{self.name}: declare sql = \"<arquivo>.sql\" (na pasta sql/ do pipeline) ou o texto.")
+        if not given.endswith(".sql") or len(given.split()) > 1:
+            return given
+        if not re.fullmatch(r"[\w-]+\.sql", given):
+            raise PipelineConfigError(f"{self.name}: sql é só o nome do arquivo, sem pasta: \"soma_por_tipo.sql\".")
+        package = type(self).__module__.rpartition(".")[0]
+        try:  # pelo pacote, e não pelo disco: no job do Spark o pipeline pode estar num zip
+            found = pkgutil.get_data(package, f"sql/{given}") if package else None
+        except OSError:
+            found = None
+        if found is None:
+            raise PipelineConfigError(f"{self.name}: não achei sql/{given} na pasta do pipeline.")
+        return found.decode("utf-8-sig")
+
+    def execute(self, data: PipelineData) -> Any:
+        frames = {name: data.read(source) for name, source in self._by_name.items()}
+        if data._engine.columns(data.target):  # no primeiro step o alvo ainda está vazio
+            frames[self.TARGET] = data.target
+        if self._values and data._engine.name == Engine.SPARK.value and data._root.raw_file is None:
+            # o Spark só faz a conta depois, talvez noutro step ou na gravação, e o erro repete o SQL com os valores
+            data._root.raw_file = "depois de um SQL com valor do Python"
+        return data._engine.sql(self._query(data.date_reference), frames)
 
 
 def _return_error(step: ProcessStep, output: Any, engine: str) -> StepReturnError:
@@ -323,8 +407,12 @@ def _describe_error(
     step: Optional[type] = None,
     source_paths: Optional[Mapping[str, str]] = None,
     identifiers: Sequence[Identifier] = (),
+    has_values: bool = False,
 ) -> str:
-    if raw_file is not None and not isinstance(exc, (DataCheckFailed, ContractError, StepReturnError)):
+    from_the_engine = has_values and not isinstance(exc, (PipelineError, StorageError))
+    if raw_file is None and step is not None and issubclass(step, SqlStep) and from_the_engine:
+        raw_file = "no SQL do step"  # o motor repete na mensagem o SQL já com os valores do Python
+    if raw_file is not None and not isinstance(exc, (DataCheckFailed, ContractError, StepReturnError, SqlTextError)):
         return _closed_error(exc, raw_file, step, identifiers)
     if isinstance(exc, DataCheckFailed):
         text = exc.message

@@ -1,4 +1,4 @@
-# daedaluspy-template: tools/logger/core.py v2.3.0 sha256:4525fe851aa39060
+# daedaluspy-template: tools/logger/core.py v2.4.0 sha256:4525fe851aa39060
 """
 Logger da biblioteca: envia cada ``Result`` para os destinos configurados.
 

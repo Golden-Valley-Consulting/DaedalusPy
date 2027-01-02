@@ -1,4 +1,4 @@
-# daedaluspy-template: base/data.py v2.3.0 sha256:9a86d9245c41aaa7
+# daedaluspy-template: base/data.py v2.4.0 sha256:9a86d9245c41aaa7
 """``PipelineData``: as fontes lidas, por nome, e o alvo em montagem."""
 
 from __future__ import annotations

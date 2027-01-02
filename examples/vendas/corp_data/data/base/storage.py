@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/storage.py v2.3.0 sha256:9f124c5468ebf50f
+# daedaluspy-template: data/base/storage.py v2.4.0 sha256:9f124c5468ebf50f
 """
 Storage: o contrato do provedor (``StorageProvider``), o cliente, os erros, o disco local e o Spark. As nuvens
 ficam em ``clouds.py``.

@@ -93,8 +93,8 @@ class VendaClienteConfig(PipelineConfig):
 - O config é validado no `__init__`: nome fora de `<sistema>_<dado>_<camada>`, fonte sem
   entidade, alvo ausente ou modo inválido levantam `PipelineConfigError` na hora.
 
-- `engine` diz em que DataFrame os steps trabalham: `Engine.POLARS` (padrão), `Engine.PANDAS` ou `Engine.SPARK`.
-  Veja [Motores](clouds.md#motores-polars-pandas-e-spark).
+- `engine` diz em que DataFrame os steps trabalham: `Engine.POLARS` (padrão), `Engine.PANDAS`, `Engine.SPARK`
+  ou `Engine.SQL`, que roda dentro do Snowflake ou do Redshift. Veja [Motores](clouds.md#motores-polars-pandas-e-spark).
 
 Dado pessoal chega aos steps **já mascarado**: a leitura passa pela entidade, que aplica as
 máscaras do contrato com a chave que o config recebeu. Não existe opção de leitura em claro;
@@ -274,3 +274,83 @@ o cliente local para testes. Veja [Nuvens](clouds.md).
 - [Entidades e serviços](entities_and_services.md)
 - [Testes](tests.md)
 - [Boas práticas](best_practices.md)
+
+## Step em SQL
+
+Para quem prefere SQL, o step é um `SELECT` num arquivo da pasta `sql/` do pipeline:
+
+```sql
+-- sql/soma_por_tipo.sql
+SELECT tipo, SUM(valor) AS total
+FROM {vendas} v
+GROUP BY tipo
+```
+
+```python
+class SomaPorTipo(SqlStep):
+    """Uma linha por tipo."""
+
+    sql = "soma_por_tipo.sql"
+```
+
+No flowbuilder, use `SomaPorTipo(vendas=config.vendas)`. O nome entre chaves é esse, e a fonte já vem na data do run. `{alvo}` é o
+resultado do step anterior. O mesmo arquivo roda em qualquer motor do config:
+
+| Motor | Onde o SQL roda | Dado pessoal |
+| --- | --- | --- |
+| `Engine.POLARS`, `Engine.PANDAS` | Na memória do step | Mascarado na leitura |
+| `Engine.SPARK` | No cluster | Mascarado na leitura |
+| `Engine.SQL` | Dentro do Snowflake ou do Redshift | Recusado |
+
+Com `Engine.SQL`, o resultado vai para uma tabela temporária, o contrato é conferido em SQL, e só então a parte da tabela é trocada.
+
+- As fontes e o alvo usam o mesmo `client=`, e todos os steps são em SQL. Tire o step em Python que o `create-pipeline` gerou e
+  o teste dele, em `tests/test_steps.py`.
+- O tipo de cada coluna precisa bater com o contrato. Texto para número ou data, número para `bool` e data com fuso são recusados:
+  converta no `SELECT`, com `CAST`.
+- A coluna da fonte também: `Engine.SQL` recusa a tabela em que o tipo gravado não bate com o contrato, e lê `NaN` como nulo.
+- Decimal com mais casas do que o contrato é arredondado pelo banco, e o centavo pode diferir do Polars. Use `ROUND` no `SELECT`.
+- Valem `not_null`, `unique`, `ge`, `le`, `between`, `accepted`, a chave primária e o `min_rows`. Outra regra ou `@check` para o
+  pipeline antes de rodar; ela nunca é pulada.
+- As funções de data e de texto mudam de um banco para outro. O teste do step roda no Polars, então confira o SQL também no banco.
+- A lib conta as linhas de cada step, o que custa uma consulta a mais.
+
+### Valores do Python
+
+O que não for `Source` entra no SQL como valor. `{data_run}` já existe e é a data do run.
+
+```python
+SomaPorTipo(vendas=config.vendas, minimo=10, tipos=["a", "b"])
+```
+
+```sql
+WHERE valor >= {minimo} AND tipo IN {tipos} AND dia = {data_run}
+```
+
+Não ponha aspas em volta das chaves e não monte o texto com f-string. O valor vira sempre um literal: um texto como `x' OR '1'='1` é
+comparado como texto e nunca vira comando. Valem texto, número, `bool`, data e lista deles. São recusados `None`, data com fuso, lista
+vazia e texto com barra invertida, quebra de linha ou `${`.
+
+No teste do step, `{data_run}` vem de `PipelineData.for_test(date_reference=...)`.
+
+### Proteção do SQL
+
+O SQL é lido e conferido antes de rodar, no `daedaluspy check` e de novo no run. O que não está na lista do permitido é recusado:
+
+| Recusado | Por quê |
+| --- | --- |
+| Tabela que não é fonte do step | Foge da máscara, do contrato e da linhagem |
+| Arquivo, stage ou função no `FROM` | Lê dado de fora do pipeline |
+| `INSERT`, `DELETE`, `SELECT INTO`, `FOR UPDATE`, sequência | Muda ou trava o banco |
+| Função desconhecida, de sistema ou de IA | Pode chamar outro programa, mandar dado para fora ou gerar custo |
+| `WITH RECURSIVE` | Pode não terminar |
+| Caractere invisível | Esconde o que o texto faz |
+
+Também são recusados `PIVOT`, `AT TIME ZONE`, `FETCH FIRST` (use `LIMIT`) e o comando `TABLE nome`. Comentário não chega ao motor, e o
+hint em comentário (`/*+ ... */`) sai junto; no Spark, ele é recusado. Se uma função é sua e só calcula, declare no step: `functions = ("minha_funcao",)`. Essa linha
+aparece na revisão do código. A lib confere o nome, não o que a função faz.
+
+Instale o leitor de SQL com `pip install <sua_lib>[step-sql]`. Sem ele, o step não roda.
+
+A proteção não troca a permissão do banco nem limita o tempo e o custo da consulta. Dê ao usuário do pipeline leitura só nas fontes e
+escrita só no alvo, e configure o tempo máximo de consulta no banco.

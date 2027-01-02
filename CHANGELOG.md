@@ -5,6 +5,17 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [2.4.0] - 2027-01-02
+
+O `COPY` e o `Engine.SQL` foram conferidos em motores locais e pelos comandos que a lib envia. Nenhum dos dois rodou ainda numa conta real
+do Snowflake, do Redshift, do Synapse ou do Fabric.
+
+### Adicionado
+- **Step em SQL.** `SqlStep` roda um `SELECT` no Polars, no pandas, no Spark ou, com `Engine.SQL`, dentro do Snowflake e do Redshift.
+- **Proteção do SQL.** O texto do `SqlStep` é conferido no `check` e no run: só lê as fontes do step e só chama função permitida. O valor do
+  Python entra como literal. Pede o extra `step-sql`.
+- **Carga por arquivo.** Com `LoadArea`, o Redshift, o Synapse e o Fabric carregam por `COPY` no lugar de `INSERT`.
+
 ## [2.3.0] - 2027-01-02
 
 O Unity Catalog foi testado num workspace real do Azure Databricks, em serverless, depois da 2.2.0. As outras plataformas com

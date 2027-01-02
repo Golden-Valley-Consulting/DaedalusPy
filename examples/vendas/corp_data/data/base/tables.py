@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/tables.py v2.3.0 sha256:7405dc8852cae5bc
+# daedaluspy-template: data/base/tables.py v2.4.0 sha256:7405dc8852cae5bc
 """
 Tabelas: Delta, Iceberg e bancos SQL (PostgreSQL e outros, SQL Server), com o handler e o provedor de cada
 uma.

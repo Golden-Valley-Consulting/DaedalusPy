@@ -1,10 +1,11 @@
-# daedaluspy-template: base/engines.py v2.3.0 sha256:d39e2e3a6d04979f
+# daedaluspy-template: base/engines.py v2.4.0 sha256:720d9261ba23c566
 """Motores de DataFrame: Polars (padrão), pandas e Spark (Synapse, Databricks, Fabric)."""
 
 from __future__ import annotations
 
 import json
 import unicodedata
+import uuid
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from functools import reduce
@@ -15,6 +16,7 @@ from typing import (
     Any,
     Dict,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -42,6 +44,7 @@ from corp_data.data.base.save_by import (
     SaveByTable,
 )
 from corp_data.data.base.spark import ReadBatches, spark_path, spark_to_polars
+from corp_data.data.base.sql_guard import POLARS_DIALECT, SPARK_DIALECT, SqlQuery, source_name
 from corp_data.governance.masks import (
     MASKED_ATTR,
     REDACTED,
@@ -99,6 +102,12 @@ class PolarsEngine:
     def head(self, obj: Any, rows: int) -> pl.DataFrame:
         return self.to_polars(obj.head(rows))
 
+    def sql(self, query: SqlQuery, frames: Mapping[str, Any]) -> Any:
+        """O ``SELECT`` do step sobre as fontes, pelo SQL do Polars."""
+        tables = {source_name(name): self.to_polars(frame) for name, frame in frames.items()}
+        text = query.render(POLARS_DIALECT, {name: f'"{source_name(name)}"' for name in frames})
+        return self.from_polars(pl.SQLContext(frames=tables, eager=True).execute(text))
+
     def writer(self, entity: BaseEntity, client: Any) -> Optional[SparkWriter]:
         """Quem grava o alvo direto do motor; ``None``: o alvo vai para o Polars e a entidade grava."""
         return None
@@ -139,6 +148,10 @@ def engine_adapter(engine: Engine, spark_session: Any = None) -> Any:
     """O motor do pipeline. Spark usa a sessão que o config recebeu (nunca cria nem procura uma)."""
     if engine is Engine.SPARK:
         return SparkEngine(spark_session)
+    if engine is Engine.SQL:
+        from .sql import SqlEngine
+
+        return SqlEngine()
     return PandasEngine() if engine is Engine.PANDAS else PolarsEngine()
 
 
@@ -217,6 +230,15 @@ class SparkEngine:
         """Parquet, Delta e Unity Catalog são gravados direto dos nós; os outros alvos passam pelo driver."""
         writer = SparkWriter(self.session)
         return writer if writer.supports(entity, client) else None
+
+    def sql(self, query: SqlQuery, frames: Mapping[str, Any]) -> Any:
+        """O ``SELECT`` do step no cluster. Cada fonte vira uma view da sessão, com um nome que não se repete."""
+        views = {}
+        for name, frame in frames.items():
+            views[name] = f"`{source_name(name)}_{uuid.uuid4().hex[:12]}`"
+            frame.createOrReplaceTempView(views[name].strip("`"))
+        # a view não é apagada: no Spark Connect o DataFrame só procura por ela quando roda
+        return self.session.sql(query.render(SPARK_DIALECT, views))
 
     def head(self, obj: Any, rows: int) -> pl.DataFrame:
         return self.to_polars(obj.limit(rows))

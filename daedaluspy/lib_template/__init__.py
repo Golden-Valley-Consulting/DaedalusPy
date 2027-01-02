@@ -16,7 +16,7 @@ importando direto (``daedaluspy.lib_template.data.base``).
 import hashlib
 from typing import Optional
 
-TEMPLATE_VERSION = "2.3.0"
+TEMPLATE_VERSION = "2.4.0"
 
 STAMP_PREFIX = "# daedaluspy-template:"
 
@@ -36,6 +36,8 @@ MANAGED_FILES = (
     "data/base/tables.py",
     "data/base/warehouses.py",
     "data/base/spark.py",
+    "data/base/sql.py",
+    "data/base/sql_guard.py",
     "governance/__init__.py",
     "governance/types.py",
     "governance/masks.py",
@@ -72,6 +74,7 @@ PIPELINE_BASE_FILES = (
     "base/errors.py",
     "base/config.py",
     "base/engines.py",
+    "base/sql.py",
     "base/data.py",
     "base/step.py",
     "base/cli.py",

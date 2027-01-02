@@ -1,4 +1,4 @@
-# daedaluspy-template: data/base/spark.py v2.3.0 sha256:d328b1c514bb06e2
+# daedaluspy-template: data/base/spark.py v2.4.0 sha256:d328b1c514bb06e2
 """
 Gravação direta pelo Spark: cada nó confere, mascara e grava a sua parte (Parquet, Delta e Unity Catalog).
 

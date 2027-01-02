@@ -8,6 +8,7 @@ Base das entidades da biblioteca, um arquivo por tema.
 - ``storage.py``: ``StorageProvider``, o cliente e o disco local.
 - ``clouds.py``: um provedor por nuvem (Azure, OneLake, AWS, Google, Databricks, Snowflake).
 - ``spark.py``: gravação direta pelo Spark, com o contrato conferido em cada nó.
+- ``sql.py``: o contrato e a gravação do step em SQL, sem o dado sair do banco.
 - ``tables.py``: tabelas Delta, Iceberg, SQL e T-SQL (handler e provedor).
 - ``warehouses.py``: tabelas no catálogo de cada plataforma (Unity Catalog, Snowflake, BigQuery, Redshift, Glue, Synapse, Fabric).
 
@@ -70,6 +71,8 @@ from .handlers import (
 )
 from .save_by import SaveBy, SaveByDate, SaveByDatetime, SaveByDatetimeLegacy, SaveByFile, SaveBySufix, SaveByTable
 from .spark import DriverCheck, SparkWriter
+from .sql import SqlContract, SqlRelation, SqlWriter
+from .sql_guard import SqlQuery, SqlTextError
 from .storage import (
     DatasetAddress,
     LocalContainer,
@@ -106,6 +109,7 @@ from .warehouses import (
     BigQueryStorageProvider,
     FabricWarehouseStorageProvider,
     GlueStorageProvider,
+    LoadArea,
     RedshiftStorageProvider,
     SnowflakeStorageProvider,
     SparkCatalog,
@@ -114,6 +118,7 @@ from .warehouses import (
 )
 
 __all__ = [
+    "LoadArea",
     "AWSStorageProvider",
     "AzureStorageProvider",
     "BaseEntity",
@@ -179,6 +184,11 @@ __all__ = [
     "SparkCatalog",
     "SparkFileSystem",
     "SparkWriter",
+    "SqlContract",
+    "SqlRelation",
+    "SqlQuery",
+    "SqlTextError",
+    "SqlWriter",
     "StorageClient",
     "StorageClientError",
     "StorageContainerMissing",

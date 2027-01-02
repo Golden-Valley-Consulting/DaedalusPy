@@ -1,4 +1,4 @@
-# daedaluspy-template: base/flow.py v2.3.0 sha256:e9540058ee74ef6c
+# daedaluspy-template: base/flow.py v2.4.0 sha256:e72d8888abfb924c
 """
 ``FlowBuilder``: lê as fontes, roda os steps na ordem e grava o alvo; ``RunResult`` e ``RunSummary`` contam o
 que houve.
@@ -63,6 +63,7 @@ from corp_data.tools.text import plural
 from .cli import EXIT_INTERRUPTED, _ArgumentParser, _describe_failure, _exit_code, _external, _safe_output
 from .config import (
     _NOT_READ_ERRORS,
+    Engine,
     PipelineConfig,
     Source,
     _as_date,
@@ -75,7 +76,8 @@ from .each_file import EachFileRun, FileRecord, _SourceNames
 from .engines import PolarsEngine, engine_adapter, read_source
 from .errors import OwnershipMissing, PipelineConfigError, PipelineError, SourceNotFound, SourceReadError, StepFailed
 from .lineage import RunLineage
-from .step import ProcessStep, StepResult, StepStatus, _fmt_count, _fmt_seconds
+from .sql import require_sql_pipeline
+from .step import ProcessStep, SqlStep, StepResult, StepStatus, _fmt_count, _fmt_seconds
 
 if TYPE_CHECKING:
     from .config import DateLike, Target
@@ -346,6 +348,11 @@ class FlowBuilder:
                 f"{label}: fontes declaradas e não lidas por nenhum step: {', '.join(unused)}. "
                 "Fonte sobrando custa leitura."
             )
+        for step in self.steps:
+            if isinstance(step, SqlStep):
+                step.review(self.config)  # arquivo que falta ou SQL não permitido: erro antes de ler
+        if self.config.engine is Engine.SQL:
+            require_sql_pipeline(self.config, self.steps)
         if self.each_file_source() is not None:
             for attr, meaning in (
                 (

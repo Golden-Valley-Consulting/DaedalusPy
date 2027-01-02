@@ -1,4 +1,4 @@
-# daedaluspy-template: tools/frames.py v2.3.0 sha256:e5418bb2202f6e3e
+# daedaluspy-template: tools/frames.py v2.4.0 sha256:e5418bb2202f6e3e
 """
 DataFrames da lib: por dentro tudo é Polars. Aqui ficam a conversão de e para o pandas e o marcador ``attrs``.
 

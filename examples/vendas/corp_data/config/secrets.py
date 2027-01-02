@@ -1,4 +1,4 @@
-# daedaluspy-template: config/secrets.py v2.3.0 sha256:a97499b24f26dc76
+# daedaluspy-template: config/secrets.py v2.4.0 sha256:a97499b24f26dc76
 """
 Segredos da biblioteca: de onde vêm connection string, chave privada e token.
 
