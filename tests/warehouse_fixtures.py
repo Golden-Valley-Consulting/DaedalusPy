@@ -92,12 +92,30 @@ class FakeSnowConnection:
 
 
 @contextmanager
+def _stage_with_one_separator():
+    """No Windows, o fakesnow mistura ``\\`` e ``/`` no caminho do stage, e o COPY não acha o arquivo."""
+    with pytest.MonkeyPatch.context() as patch:
+        try:
+            from fakesnow.storage import StageStorage  # 0.15 em diante
+        except ModuleNotFoundError:
+            from fakesnow.transforms import stage
+
+            patch.setattr(stage, "LOCAL_BUCKET_PATH", Path(stage.LOCAL_BUCKET_PATH).as_posix())
+        else:
+            create = StageStorage.__init__
+
+            def with_posix_root(self: Any) -> None:
+                create(self)
+                self.root = Path(self.root).as_posix()
+
+            patch.setattr(StageStorage, "__init__", with_posix_root)
+        yield
+
+
+@contextmanager
 def fake_snowflake(database: str):
     fakesnow = pytest.importorskip("fakesnow")
-    from fakesnow.transforms import stage
-
-    stage.LOCAL_BUCKET_PATH = Path(stage.LOCAL_BUCKET_PATH).as_posix()  # com "\\" e "/" misturados, o COPY não acha o arquivo
-    with fakesnow.patch():
+    with _stage_with_one_separator(), fakesnow.patch():
         import snowflake.connector
 
         yield FakeSnowConnection(snowflake.connector.connect(database=database, schema="PUBLIC"))
