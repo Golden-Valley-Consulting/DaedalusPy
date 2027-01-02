@@ -38,7 +38,7 @@ de verdade sempre que existe emulador:
 | Azure Blob / ADLS Gen2 | Azurite, processo próprio, pela rede local | Node 22+ e `npm install azurite` |
 | AWS S3 e Secrets Manager | moto, no mesmo processo (`mock_aws`), com credenciais falsas | o extra `cloud-tests` |
 | Google Cloud Storage | gcp-storage-emulator, no mesmo processo, numa porta livre. O `google-cloud-storage` real fala HTTP com ele por `STORAGE_EMULATOR_HOST`. | o extra `cloud-tests` |
-| Spark | Spark local | o extra `cloud-tests` e Java 17+ (`JAVA_HOME`) |
+| Spark | Spark local | o extra `cloud-tests` e Java 17+ (`JAVA_HOME`); no Windows, gravar pede também o Hadoop com `winutils.exe` (`HADOOP_HOME`) |
 | Databricks Files API, Snowflake, Key Vault, GCP Secret Manager, `dbutils.secrets` | dublês com a assinatura dos SDKs (`tests/cloud_fixtures.py`) | nada |
 | Delta e Iceberg | Os SDKs reais (`deltalake`, `pyiceberg`) em disco; Delta também no Azurite e no servidor do moto | o extra `cloud-tests` |
 | SQL e T-SQL | sqlite sempre; PostgreSQL e SQL Server reais quando a URL é dada | `DAEDALUS_TEST_POSTGRES_URL` e `DAEDALUS_TEST_MSSQL_URL` |

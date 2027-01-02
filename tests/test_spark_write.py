@@ -31,7 +31,7 @@ from daedaluspy.lib_template.governance import masks as M
 from daedaluspy.lib_template.governance.masks import MaskKeyMissing
 from daedaluspy.pipeline_template.base import Engine, PipelineError, Source, SparkEngine, Target, WriteMode
 from tests.lib_fixtures import FATURAMENTO, MASK
-from tests.test_cloud_spark import DAY, lib, pytestmark  # noqa: F401  (a sessão do Spark e as condições dela)
+from tests.test_cloud_spark import DAY, lib, pytestmark, spark_writes  # noqa: F401  (a sessão do Spark e as condições dela)
 
 NOME, NOME_2 = "Canarina Spark-Direto", "Bruno Ficticio-Lima"
 
@@ -109,6 +109,7 @@ def _files(lake):
     return lake.list_paths("clear/contas/saldo") + lake.list_paths("raw/contas/saldo")
 
 
+@spark_writes
 def test_parts_are_masked_published_and_read_by_every_engine(lib, lake):  # noqa: F811
     entity = _write(lib, lake, _rows(1, 2, 3))
     path = entity.path_by_date()
@@ -131,6 +132,7 @@ def test_parts_are_masked_published_and_read_by_every_engine(lib, lake):  # noqa
     assert {("valor", "ge(0)"), ("apelido", "unique"), (None, "dentro_do_limite")} <= names
 
 
+@spark_writes
 def test_new_write_replaces_the_parts_and_a_single_file_replaces_them_all(lib, lake):  # noqa: F811
     first = _write(lib, lake, _rows(1, 2)).part_paths(Saldo(DAY).path_by_date(), lake)
     second = _write(lib, lake, _rows(7, 8)).part_paths(Saldo(DAY).path_by_date(), lake)
@@ -142,6 +144,7 @@ def test_new_write_replaces_the_parts_and_a_single_file_replaces_them_all(lib, l
     assert Saldo(DAY).read_data_by_date(lake, MASK)["conta"].to_list() == [4]
 
 
+@spark_writes
 def test_append_and_merge(lib, lake):  # noqa: F811
     Saldo(DAY).write_data_by_date(_rows(1, 2), lake, MASK)  # arquivo único gravado pelo Polars
     _write(lib, lake, _rows(3), mode=WriteMode.APPEND)
@@ -166,6 +169,7 @@ def test_append_and_merge(lib, lake):  # noqa: F811
     ({"sobra": [1, 2, 3]}, "colunas fora do contrato: sobra"),
     ({"conta": None}, "coluna 'conta' do contrato não veio"),
 ])
+@spark_writes
 def test_contract_error_writes_nothing_and_keeps_what_was_there(lib, lake, columns, message):  # noqa: F811
     _write(lib, lake, _rows(9))
     before = _files(lake)
@@ -186,6 +190,7 @@ def test_same_report_as_the_write_without_spark(lib, lake):  # noqa: F811
     assert found["spark"] == found["polars"] and len(found["spark"]) == 4
 
 
+@spark_writes
 def test_only_a_check_over_the_whole_target_comes_to_the_driver(lib, lake):  # noqa: F811
     with warnings.catch_warnings():
         warnings.simplefilter("error", DriverCheck)
@@ -196,6 +201,7 @@ def test_only_a_check_over_the_whole_target_comes_to_the_driver(lib, lake):  # n
         _write(lib, lake, _rows(1, valor=[PyDecimal("0")]), entity=SaldoConferido)
 
 
+@spark_writes
 def test_raw_stays_open_on_disk_and_masked_when_read(lib, lake):  # noqa: F811
     entity = _write(lib, lake, _rows(1), entity=SaldoRaw)
     [saved] = [r for p in entity.part_paths(entity.path_by_date(), lake)
@@ -207,6 +213,7 @@ def test_raw_stays_open_on_disk_and_masked_when_read(lib, lake):  # noqa: F811
     assert [r.titular for r in read.collect()] == [token]
 
 
+@spark_writes
 def test_entity_written_in_the_notebook_keeps_the_contract_on_the_nodes(lib, lake):  # noqa: F811
     """A classe que os nós não importam vai inteira: sem a classificação pessoal, o valor sairia aberto."""
     class NoNotebook(Saldo):
@@ -246,6 +253,7 @@ def test_node_with_another_contract_stops():
         next(batches(iter(())))
 
 
+@spark_writes
 def test_failed_write_keeps_the_partition_and_leaves_nothing(lib, lake, monkeypatch):  # noqa: F811
     _write(lib, lake, _rows(9))
     before = _files(lake)
@@ -265,6 +273,7 @@ def test_failed_write_keeps_the_partition_and_leaves_nothing(lib, lake, monkeypa
     assert NOME not in str(caught.value) and _files(lake) == before
 
 
+@spark_writes
 def test_empty_target_and_missing_key(lib, lake):  # noqa: F811
     entity = _write(lib, lake, SparkEngine(lib.spark).empty_frame(Saldo(DAY)))
     assert entity.part_paths(entity.path_by_date(), lake) and len(Saldo(DAY).read_data_by_date(lake, MASK)) == 0
@@ -272,6 +281,7 @@ def test_empty_target_and_missing_key(lib, lake):  # noqa: F811
         _write(lib, lake, _rows(1), mask=None)
 
 
+@spark_writes
 def test_merge_without_key_is_refused(lib, lake):  # noqa: F811
     class SemChave(Saldo):
         """Sem primary_key."""
@@ -313,7 +323,7 @@ class SaldoPorTitular(Saldo):
         self.primary_key = (self.Columns.TITULAR,)
 
 
-@pytest.mark.parametrize("motor", ["polars", "spark"])
+@pytest.mark.parametrize("motor", ["polars", pytest.param("spark", marks=spark_writes)])
 def test_personal_key_matches_what_is_saved_as_token(lib, lake, motor):  # noqa: F811
     def write(frame, mode):
         if motor == "spark":
