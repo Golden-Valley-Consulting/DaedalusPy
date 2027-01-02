@@ -44,7 +44,9 @@ def harness(tmp_path):
     for tool in ("grep", "tail", "sed", "cat", "printf", "env"):
         found = shutil.which(tool)
         if found:
-            (bin_dir / tool).symlink_to(found)
+            # atalho em shell, e não link: no Windows o programa só abre ao lado das DLLs dele
+            (bin_dir / tool).write_text(f"#!/bin/sh\nexec '{Path(found).as_posix()}' \"$@\"\n", encoding="utf-8")
+            (bin_dir / tool).chmod(0o755)
     out = tmp_path / "out"
     out.mkdir()
 

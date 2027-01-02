@@ -5,7 +5,7 @@ versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
-## [2.3.0] - 2027-01-01
+## [2.3.0] - 2027-01-02
 
 O Unity Catalog foi testado num workspace real do Azure Databricks, em serverless, depois da 2.2.0. As outras plataformas com
 catálogo continuam testadas só em motores locais: veja os limites em `docs/tables.md`.
@@ -48,6 +48,8 @@ catálogo continuam testadas só em motores locais: veja os limites em `docs/tab
   só instalam dependências travadas por hash, inclusive o `setuptools`, que monta o pacote.
 
 ### Corrigido
+- **Iceberg e Glue locais no Windows**: toda gravação no catálogo local (`LAKE_LOCAL_ROOT`) falhava com `OSError`, porque o endereço
+  da pasta ia num formato que o `pyarrow` recusa. Rode `daedaluspy upgrade` na lib.
 - **Processo que quebrava ou ficava preso ao encerrar**: depois de ler Parquet, cerca de 1 em cada 100 comandos curtos no Linux terminava o
   trabalho e então caía com o código 134 (Python 3.10) ou não encerrava nunca (Python 3.13). Rode `daedaluspy upgrade` na lib.
 - **Id da execução cortado no log**: cerca de 1 em cada 60 ids tem dígitos com forma de telefone ou cartão, e a limpeza de dado

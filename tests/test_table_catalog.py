@@ -2,6 +2,7 @@
 import warnings
 from contextlib import contextmanager
 from datetime import date, datetime
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 
 import polars as pl
@@ -17,6 +18,7 @@ from daedaluspy.lib_template.config.config import (
     SnowflakeDatabaseConfig,
     SynapseConfig,
     UnityCatalogConfig,
+    _warehouse_uri,
 )
 from daedaluspy.lib_template.data.base import (
     BaseEntity,
@@ -484,7 +486,14 @@ class TestConfig:
     def test_local(self, config, tmp_path):
         pytest.importorskip("pyiceberg" if config is GlueConfig else "sqlalchemy")
         client = config.from_local({"LAKE_LOCAL_ROOT": str(tmp_path)}, "corp-dados")
-        assert client.name == "corp-dados" if config is GlueConfig else client.url.database.endswith("/_sql/corp-dados.db")
+        assert client.name == "corp-dados" if config is GlueConfig else Path(client.url.database) == tmp_path / "_sql" / "corp-dados.db"
+
+
+@pytest.mark.parametrize("folder, uri", [(PureWindowsPath(r"C:\Meus dados\_iceberg\corp"), "file://C:/Meus dados/_iceberg/corp"),
+                                         (PurePosixPath("/dados/_iceberg/corp"), "file:///dados/_iceberg/corp")])
+def test_local_iceberg_address_is_read_on_every_system(folder, uri):
+    """No Windows, ``file:///C:/...`` fazia toda gravação no catálogo local falhar."""
+    assert _warehouse_uri(folder) == uri
 
 
 def test_the_written_instant_is_utc(tmp_path, request):
