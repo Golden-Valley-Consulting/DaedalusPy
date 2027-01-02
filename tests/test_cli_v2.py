@@ -481,7 +481,7 @@ class TestDoctorAndUpgrade:
         assert MASK_KEY not in result["stdout"] + result["stderr"]
         data = _json(result)["data"]
         assert data["env"]["AZURE_STORAGE_CONNECTION_STRING"] is True
-        assert data["libs"] == [{"name": "shop", "path": str(shop / "shop"), "template_version": TEMPLATE_VERSION}]
+        assert data["libs"] == [{"name": "shop", "path": str((shop / "shop").resolve()), "template_version": TEMPLATE_VERSION}]
 
     def test_doctor_short_mask_key_is_a_problem(self, temp_workspace, cli_runner, monkeypatch):
         monkeypatch.setenv("DATA_MASK_KEY", "curta")

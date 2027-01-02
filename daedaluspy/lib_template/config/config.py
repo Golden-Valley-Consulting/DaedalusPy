@@ -90,7 +90,7 @@ from __future__ import annotations
 import os
 from dataclasses import MISSING, Field, dataclass, field, fields
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Dict, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -581,6 +581,11 @@ def _local_engine(environ: Mapping[str, str], database: str, extra: str) -> Any:
     return _sqlite(folder / f"{_container(database, 'banco')}.db", extra)
 
 
+def _warehouse_uri(folder: PurePath) -> str:
+    """A pasta como o pyiceberg a lê. No Windows, o ``file:///C:/...`` do ``as_uri`` vira ``/C:/...``, que o pyarrow recusa."""
+    return f"file://{folder.as_posix()}" if isinstance(folder, PureWindowsPath) else folder.as_uri()
+
+
 def _sqlite(file: Path, extra: str) -> Any:
     """``Engine`` de um arquivo sqlite que não deixa o arquivo aberto entre um uso e outro."""
     return _engine(f"sqlite:///{file}", extra, poolclass=_import("sqlalchemy.pool", extra, "sqlalchemy").NullPool)
@@ -771,7 +776,7 @@ class IcebergConfig(CloudConfig):
         folder = _local_root(environ).resolve() / "_iceberg" / name
         folder.mkdir(parents=True, exist_ok=True)
         local = _import("pyiceberg.catalog", "iceberg", "pyiceberg[pyarrow,sql-sqlite]").load_catalog(
-            name, type="sql", uri=f"sqlite:///{folder / 'catalogo.db'}", warehouse=folder.as_uri())
+            name, type="sql", uri=f"sqlite:///{folder / 'catalogo.db'}", warehouse=_warehouse_uri(folder))
         local.engine.dispose()
         local.engine = _sqlite(folder / "catalogo.db", cls.extra)
         return local

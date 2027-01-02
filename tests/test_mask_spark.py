@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from datetime import date
 from decimal import Decimal
 
@@ -26,6 +27,7 @@ from tests.test_cloud_spark import (  # noqa: F401  (fixtures do Spark local, re
     local_client,
     pytestmark,
     seed,
+    spark_writes,
 )
 
 pytestmark = pytestmark  # mesmas condições do Spark local (pyspark e Java)
@@ -183,6 +185,7 @@ def _arquivo_flow(engine_name, client, spark, step_columns=("chave", "valor", "_
     return FlowBuilder(config, steps=[_copia(step_columns)(config.notas)]), ReciboArquivo
 
 
+@spark_writes
 def test_spark_arquivo_is_the_output_name_like_pandas(lib, lake, tmp_path, monkeypatch):  # noqa: F811
     """AUD-51: o _arquivo é o nome da saída, igual no Spark e no pandas, com CPF, e-mail, %20 e [ ] no nome."""
     import re
@@ -324,6 +327,7 @@ def test_spark_truncated_parquet_with_person_name_fails_without_the_name(lib, la
     assert "Ficticia" not in (tmp_path / "run_results" / "run_results.json").read_text(encoding="utf-8")
 
 
+@spark_writes
 def test_spark_reads_file_names_with_glob_characters(lib, lake, tmp_path):  # noqa: F811
     """AUD-55: o Spark lia "[ ]" como padrão de busca do Hadoop (PATH_NOT_FOUND); a URI vai escapada."""
     import polars as pl
@@ -333,7 +337,7 @@ def test_spark_reads_file_names_with_glob_characters(lib, lake, tmp_path):  # no
     from tests.lib_fixtures import NotaFiscalCsv
 
     client = LocalContainer(tmp_path / "contratos", "datalake")
-    names = {"a": f"Contrato [assinado] {_PERSON}.csv", "b": "anexo {v2} 1*2?.csv", "c": "nota_001.csv",
+    names = {"a": f"Contrato [assinado] {_PERSON}.csv", "b": "anexo {v2} 1.csv" if os.name == "nt" else "anexo {v2} 1*2?.csv", "c": "nota_001.csv",
              "d": "nota_002.csv"}
     for chave, name in names.items():
         NotaFiscalCsv(DAY).write_data_by_file(pl.DataFrame({"chave": [chave], "valor": [1.5]}), name, client, MASK)
@@ -347,6 +351,7 @@ def test_spark_reads_file_names_with_glob_characters(lib, lake, tmp_path):  # no
     assert "Ficticia" not in (tmp_path / "run_results" / "run_results.json").read_text(encoding="utf-8")
 
 
+@spark_writes
 def test_spark_uri_error_keeps_the_source_name_hidden(lib, lake, tmp_path, capsys):  # noqa: F811
     """AUD-59: nome com ``\\`` ou caractere de controle; o caminho é registrado antes do spark_uri."""
     from daedaluspy.lib_template.data.base import LocalContainer

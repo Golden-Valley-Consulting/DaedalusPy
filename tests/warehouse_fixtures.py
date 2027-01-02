@@ -53,7 +53,7 @@ class FakeSnowCursor:
             with tempfile.TemporaryDirectory() as folder:
                 file = Path(folder) / "carga.parquet"
                 file.write_bytes(file_stream.read())
-                return self._cursor.execute(sql.replace("file:///carga.parquet", f"file://{file}"))
+                return self._cursor.execute(sql.replace("file:///carga.parquet", f"file://{file.as_posix()}"))
         if sql.startswith("DROP STAGE") or "DATA_RETENTION_TIME_IN_DAYS" in sql:
             return SimpleNamespace(fetchall=lambda: [])
         return self._cursor.execute(sql)
@@ -94,6 +94,9 @@ class FakeSnowConnection:
 @contextmanager
 def fake_snowflake(database: str):
     fakesnow = pytest.importorskip("fakesnow")
+    from fakesnow.transforms import stage
+
+    stage.LOCAL_BUCKET_PATH = Path(stage.LOCAL_BUCKET_PATH).as_posix()  # com "\\" e "/" misturados, o COPY não acha o arquivo
     with fakesnow.patch():
         import snowflake.connector
 
