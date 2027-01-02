@@ -32,6 +32,9 @@ pytestmark = [
     pytest.mark.skipif(importlib.util.find_spec("pyspark") is None, reason="pyspark não instalado (pip install pyspark)"),
     pytest.mark.skipif(not (shutil.which("java") or os.environ.get("JAVA_HOME")), reason="Spark local precisa de Java 17+ (JAVA_HOME)"),
 ]
+# No Windows, o Hadoop do Spark só grava em disco com o winutils.exe, que o pyspark não traz. O CI roda estes testes no Linux.
+spark_writes = pytest.mark.skipif(os.name == "nt" and not os.environ.get("HADOOP_HOME"),
+                                  reason="no Windows, o Spark só grava com o Hadoop (winutils.exe) em HADOOP_HOME")
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "vendas"
 REPO = Path(__file__).resolve().parent.parent
@@ -235,6 +238,7 @@ def _saved(lib, client):
     return with_attrs(frame.sort("id_pedido", "item"), frame_attrs(frame))
 
 
+@spark_writes
 def test_vendas_on_spark_gives_the_same_result_and_tokens_as_polars(lib, lake, tmp_path):
     from corp_data.data.base import LocalContainer
     from corp_data.governance.masks import MASKED_ATTR
@@ -340,6 +344,7 @@ def test_spark_file_layout_marks_the_file_of_each_row(lib, lake, tmp_path):
     assert rows == [("a", 1.5, given["nf1.csv"]), ("b", 2.0, given["nf1.csv"]), ("c", 3.0, given["nf2.csv"])]
 
 
+@spark_writes
 def test_spark_filesystem_honours_the_storage_contract(lib, tmp_path):
     from daedaluspy.lib_template.data.base import LocalStorageProvider, SparkFileSystem
 
@@ -349,6 +354,7 @@ def test_spark_filesystem_honours_the_storage_contract(lib, tmp_path):
     assert not list(base.rglob("*.tmp"))
 
 
+@spark_writes
 def test_spark_filesystem_write_interrupted_leaves_no_temporary(lib, tmp_path):
     from daedaluspy.lib_template.data.base import LocalStorageProvider, SparkFileSystem
 
